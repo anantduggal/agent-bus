@@ -91,10 +91,29 @@ class Direct(Bus):
         self.assertIn("nothing unread", self.ok("bell", "--to", "a"), "the late bell looks again first")
         self.assertEqual((self.bells(), self.cursor()), ([], 1))
 
-    def test_the_bell_rings_for_what_still_waits(self):
+    def test_no_bell_for_what_is_on_its_way(self):
+        """A long command keeps it waiting; the bell would come at the same moment as the message."""
         self.claude.state = "busy"
         self.ok("send", "--to", "a", "--from", "b", "x")
-        self.assertIn("bell rung", self.ok("bell", "--to", "a"), "it is due after the bell interval, and nothing was read")
+        late = self.root / "a/pending_bell"
+        self.assertGreater(float(late.read_text()), time.time() + 590)
+        self.assertIn("nothing unread", self.ok("bell", "--to", "a"))
+        self.assertEqual(self.bells(), [])
+        path = self.root / "a/posted.json"
+        posts = json.loads(path.read_text())
+        path.write_text(json.dumps([{**posts[0], "at": posts[0]["at"] - 601}]))
+        self.assertIn("bell rung", self.ok("bell", "--to", "a"), "it did not come")
+
+    def test_a_late_bell_does_not_hold_back_an_earlier_one(self):
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.state["agents"][0]["agent_session"] = {"value": "gone"}  # such as mail from a sandboxed Codex: only the bell is left
+        self.save()
+        (self.root / "a/last_bell").write_text(str(time.time()))
+        self.cfg["agents"]["a"]["bell_s"] = 100
+        self.save()
+        self.assertIn("rings in", self.ok("send", "--to", "a", "--from", "b", "y"))
+        self.assertLess(float((self.root / "a/pending_bell").read_text()), time.time() + 101)
 
     def test_queue_rows_without_their_text(self):
         """The real ones have it in some sessions and not in others."""
@@ -348,6 +367,47 @@ class Direct(Bus):
         late = self.root / "boss/pending_urgent"
         self.assertTrue(late.exists())
         self.assertGreater(float(late.read_text()), time.time() + 590)
+    def test_a_sandboxed_sender_leaves_the_line_to_the_pinger(self):
+        """Codex's sandbox refuses the connection to the session; without a pane there is no bell in Herdr either."""
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        refused = ("import socket, sys, runpy\ndef no(*a): raise PermissionError(1, 'Operation not permitted')\n"
+                   "socket.socket = type('S', (socket.socket,), {'connect': no})\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
+        send = [sys.executable, "-B", "-c", refused, str(self.tool), "send", "--to", "boss", "--from", "b"]
+        r = subprocess.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertIn("no pinger is running", r.stdout, r.stderr)
+        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "boss", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
+        try:
+            for done in (lambda: (self.root / "pinger.json").exists(), lambda: (self.root / "boss/last_bell").exists()):
+                end = time.time() + 10
+                while not done() and time.time() < end:
+                    time.sleep(0.1)
+            self.assertRegex(self.claude.got[0], r"^bus: 1 unread for boss from b\. Run: ")
+            (self.root / "boss/last_bell").unlink()
+            r = subprocess.run([*send, "hi"], env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertIn("cannot reach its session: the pinger rings the bell", r.stdout, r.stderr)
+            end = time.time() + 5
+            while len(self.claude.got) < 2 and time.time() < end:
+                time.sleep(0.1)
+            self.assertRegex(self.claude.got[1], r"^bus: 2 unread for boss from b\.")
+        finally:
+            p.terminate()
+            p.wait(5)
+
+    def test_the_late_bell_comes_again_for_a_later_message(self):
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.claude.state = "busy"
+        self.ok("send", "--to", "boss", "--from", "b", "x")
+        late = self.root / "boss/pending_bell"
+        self.assertIn("nothing unread", self.ok("bell", "--to", "boss"), "it is still on its way")
+        self.assertTrue(late.exists())
+        self.assertGreater(float(late.read_text()), time.time() + 590, "but the next bell is planned")
+        self.claude.read(self.claude.got[0])
+        self.ok("bell", "--to", "boss")
+        self.assertFalse(late.exists(), "it was read, so nothing is left to ring for")
 
     def test_read_says_what_will_come_a_second_time(self):
         """A busy agent often reads its mail while a message still waits in its session: it should do the work once."""

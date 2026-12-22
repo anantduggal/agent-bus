@@ -222,6 +222,8 @@ class Doorbell(Bus):
         (self.root / "a/last_bell").write_text(str(time.time()))
         self.send()
         self.ok("send", "--to", "a", "--from", "t", "--urgent", "now")
+        waiting = {p.name for p in (self.root / "a").glob("pending_*")}
+        self.assertEqual(waiting, {"pending_bell", "pending_urgent"}, "the pinger must see which one is urgent, should it have to ring it")
         end = time.time() + 8
         while not self.bells() and time.time() < end:
             time.sleep(0.2)

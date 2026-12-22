@@ -152,6 +152,7 @@ EVENT = re.compile(r"T[0-9]{1,9}|topic:[A-Za-z0-9._-]{1,40}|path:[A-Za-z0-9._@+/
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
+BARRED = "this shell may not connect to its session"
 # Said in full because an agent told only to read its mail may read it and stop.
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
@@ -708,9 +709,9 @@ def last_bell(name: str) -> float:
 
 
 def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False) -> None:
-    """Leave one background bell for later, unless one of the same kind is already waiting."""
+    """Leave one background bell for later, unless one of the same kind is already waiting, and not for much later."""
     waiting = waiting_file(name, urgent, joined)
-    if due_time(waiting) + 60 < time.time():
+    if not time.time() - 60 <= due_time(waiting) <= time.time() + due + 5:
         write_file(waiting, str(time.time() + due))
         subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, "--after", str(due), "--held", str(held),
@@ -761,6 +762,20 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
         return ring_locked(name, agent, urgent, held, defer, relay)
 
 
+def ring_session(name: str, text: str) -> str:
+    """The bell of an agent without a pane: one line in the session it registered. Return "", or why not."""
+    about, why = session_of(name)
+    if not about:
+        return why or "no session to put it in"
+    try:
+        put_line(about, text)
+    except PermissionError:  # a sandbox, such as Codex's
+        return BARRED
+    except (OSError, TypeError) as e:
+        return f"its session cannot be reached ({type(e).__name__})"
+    return ""
+
+
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
     wait_s = bell_interval(agent, urgent)
     stamp = agent_dir(name) / "last_bell"
@@ -772,37 +787,32 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         defer_bell(name, due, held, urgent)
         return f"bell held (last {int(time.time() - last)} s ago); a deferred bell rings in {due} s if still unread"
     pane = agent.get("pane")
-    rows = news(name, "read") if pane else news(name, "read", "coming")
+    rows = news(name, "read", "coming")
     if not rows:
+        if defer and news(name, "read"):  # still on its way: look again when it no longer counts as that
+            defer_bell(name, COMING_S, 0, urgent)
         return "nothing unread: no bell"
-    problem = box_problem(name, pane) if pane else ""
+    senders = bell_senders({str(r["from"]) for r in rows})
+    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
+    problem = box_problem(name, pane) if pane else ring_session(name, text)
+    if not pane and problem != BARRED:
+        if not problem:
+            write_file(stamp, str(time.time()))
+        return f"no bell: {problem}" if problem else "bell put in its session"
     if problem:
         if not defer:
             return f"bell held ({problem})"
         if held >= BOX_TRIES:
             return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
-        if problem == NO_HERDR and relay:
+        if problem in (NO_HERDR, BARRED) and relay:
             with open_file(agent_dir(name) / "bell_wanted", "a") as wanted:  # the count goes along, so handing over cannot loop
                 wanted.write(f"{'urgent' if urgent else 'normal'} {held}\n")
             if pinger_running():
-                return "this shell cannot reach Herdr: the pinger rings the bell"
+                return f"this shell cannot reach {'Herdr' if pane else 'its session'}: the pinger rings the bell"
             problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
         due = max(int(wait_s), 1)
         defer_bell(name, due, held + 1, urgent)
         return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
-    senders = bell_senders({str(r["from"]) for r in rows})
-    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
-    if not pane:
-        about, why = session_of(name)
-        try:
-            if about:
-                put_line(about, text)
-        except (OSError, TypeError) as e:
-            why = f"its session cannot be reached ({type(e).__name__})"
-        if not about or why:
-            return f"no bell: {why or 'no session to put it in'}"
-        write_file(stamp, str(time.time()))
-        return "bell put in its session"
     try:
         done = subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
@@ -1020,11 +1030,7 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
         if state == "read":
             return f"{sent}; read by {to}"
         if state == "waiting":
-            agent = config()["agents"].get(to, {})
-            if agent.get("pane"):
-                defer_bell(to, int(bell_interval(agent, urgent)), 0, urgent)
-            elif registered(to):  # that bell does not ring for what is still on its way
-                defer_bell(to, COMING_S, 0, urgent)
+            defer_bell(to, COMING_S, 0, urgent)  # no bell rings for what is still on its way
             return f"{sent}; waiting: {to} is busy and gets it at its next step"
         return f"{sent}; {state + ', so: ' if state else ''}{ring(to, urgent)}"
     except Exception as e:
