@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- `send`, `ask`, `answer` and the first of several notices go straight into a Claude Code agent's session, and the command says
+  whether it was read. When that is not possible the bell rings as before. `agent-bus join NAME --here`, run by the agent
+  itself, makes it work without Herdr.
 - Questions: `agent-bus ask` puts one on the board until the agent says that it used the answer, `answer` sends the answer, and
   `question` lists what is open. `ping --watch` also raises agents that sit on a dialog, and repeats what is still open.
 - `agent-bus join NAME --leads GROUP` names the orchestrator who gets a group's questions, and `--quiet-pane P` names the pane
   where a person chats: nothing of this bus is typed there, whatever config.json says. Both are kept in `~/.config/agent-bus`.
-- `agent-bus wait` returns when there is unread mail. Kept running in the background, it can wake an agent whose program tells it
-  when a background command ends.
+- `agent-bus wait` returns when there is unread mail that is not on its way into the agent's own session. Kept running in the
+  background, it can wake an agent whose program tells it when a background command ends.
 - `agent-bus init` makes a bus, and `agent-bus join NAME` adds an agent or changes one, without editing config.json.
 - `send` and `broadcast` need to know who sends: give `--from NAME` or set `AGENT_BUS_NAME`. Before, the message went out as
   "unknown".

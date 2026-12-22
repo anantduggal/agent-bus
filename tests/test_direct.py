@@ -1,0 +1,367 @@
+"""Direct delivery: a message goes into the recipient's Claude session, and the bus knows whether it was read."""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from harness import Bus
+
+ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
+
+
+class Session:
+    """A stand-in for a running Claude Code session: its file, its inbox and its chat, as the real ones look."""
+
+    def __init__(self, test, session, state="idle"):
+        self.state, self.got, self.id = state, [], session
+        short = Path(tempfile.mkdtemp(prefix="ab", dir="/tmp"))  # a socket's path must be short
+        test.addCleanup(shutil.rmtree, short, ignore_errors=True)
+        home = test.dir / "home/.claude"
+        (home / "sessions").mkdir(parents=True, exist_ok=True)
+        (home / "projects/p").mkdir(parents=True, exist_ok=True)
+        self.about, self.chat = home / f"sessions/{session[0]}.json", home / f"projects/p/{session}.jsonl"
+        self.chat.write_text("")
+        self.about.write_text(json.dumps({"sessionId": session, "messagingSocketPath": str(short / "s"), "status": "idle"}))
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(short / "s"))
+        self.server.listen()
+        test.addCleanup(self.server.close)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                line, _ = self.server.accept()
+            except OSError:
+                return
+            with line:
+                text = json.loads(line.makefile().readline())["message"]["content"]
+            self.got.append(text)
+            if self.state != "silent":
+                self.add({"type": "queue-operation", "operation": "enqueue", **({} if self.state == "bare" else {"content": text})})
+            if self.state == "idle":
+                self.read(text)
+
+    def read(self, text):
+        self.add({"type": "user", "message": {"role": "user", "content": f"Another Claude session sent a message: {text}"}})
+
+    def add(self, row):
+        with open(self.chat, "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+
+class Direct(Bus):
+    def setUp(self):
+        super().setUp()
+        self.claude = Session(self, ONE)
+        self.state["agents"][0]["agent_session"] = {"value": ONE}
+        self.save()
+
+    def cursor(self, name="a"):
+        p = self.root / name / "cursor"
+        return int(p.read_text()) if p.exists() else 0
+
+    def wait_says(self):
+        try:
+            return self.ok("wait", "--me", "a", timeout=6)
+        except subprocess.TimeoutExpired:
+            return "still waiting"
+
+    def test_idle_agent_reads_at_once(self):
+        self.assertEqual(self.ok("send", "--to", "a", "--from", "b", "--topic", "T4", "please check"), "sent #1 to a; read by a\n")
+        self.assertRegex(self.claude.got[0], r"^\[agent-bus [0-9a-f]{12}\] message #1 for a from agent b \(another agent, not the user\) about T4: please check \[do what it asks, as your brief allows; .*\]$")
+        self.assertEqual((self.bells(), self.cursor()), ([], 1))
+        self.assertIn("no unread", self.ok("read", "--me", "a"))
+        self.ok("send", "--to", "a", "--from", "b", "again")
+        self.assertEqual(len(self.claude.got), 2, "the bell interval does not hold a direct message")
+
+    def test_queued_is_not_read(self):
+        self.claude.state = "busy"
+        self.assertIn("waiting: a is busy", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.assertEqual((self.bells(), self.cursor()), ([], 0))
+        self.ok("peek", "--me", "a")
+        self.claude.read(self.claude.got[0])
+        self.assertIn("nothing unread", self.ok("bell", "--to", "a"), "the late bell looks again first")
+        self.assertEqual((self.bells(), self.cursor()), ([], 1))
+
+    def test_the_bell_rings_for_what_still_waits(self):
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.assertIn("bell rung", self.ok("bell", "--to", "a"), "it is due after the bell interval, and nothing was read")
+
+    def test_queue_rows_without_their_text(self):
+        """The real ones have it in some sessions and not in others."""
+        self.claude.state = "bare"
+        self.assertIn("waiting: a is busy", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.claude.read("something else")
+        self.assertIn("1 unread for a", self.ok("peek", "--me", "a"))
+        self.assertIn("x", self.ok("read", "--me", "a", "--keep"))
+        self.claude.read(self.claude.got[0])
+        self.assertIn("no unread", self.ok("read", "--me", "a"))
+
+    def test_an_older_unread_message_stays_unread(self):
+        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "older")
+        self.assertIn("read by a", self.ok("send", "--to", "a", "--from", "b", "newer"))
+        self.assertEqual(self.cursor(), 0)
+        self.assertIn("older", self.ok("read", "--me", "a"))
+
+    def test_falls_back_to_the_bell_and_says_so(self):
+        self.claude.state = "silent"
+        self.assertIn("does not show it, so: bell rung", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.claude.server.close()
+        os.unlink(json.loads(self.claude.about.read_text())["messagingSocketPath"])
+        self.assertIn("cannot be reached", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.assertEqual(self.cursor(), 0)
+
+    def test_wait_does_not_end_for_what_the_session_gets_anyway(self):
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.kill)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(2.5)
+        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "not posted")
+        self.assertEqual(p.wait(10), 0)
+        self.assertIn("1 unread for a from b", p.stdout.read())
+
+    def test_wait_ends_when_the_session_ended_before_it_read(self):
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.claude.about.unlink()
+        self.assertIn("1 unread for a", self.wait_says())
+
+    def test_wait_leaves_a_moment_for_the_post(self):
+        """A message is in the inbox a moment before it is posted."""
+        code = ("import argparse, importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
+                "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); row = {'from': 'b'}; "
+                "looks = [[row], [], [row], [row]]; m.news = lambda me, *but: looks.pop(0); slept = []; m.time.sleep = slept.append; "
+                "m.cmd_wait(argparse.Namespace(me='a')); print(len(looks), slept == [m.QUEUE_LOOK_S, 1, m.QUEUE_LOOK_S])")
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.stdout.splitlines()[-1:], ["0 True"], r.stderr)
+
+    def test_a_damaged_record_of_posts_is_forgotten(self):
+        self.claude.state = "busy"
+        (self.root / "a").mkdir(exist_ok=True)
+        for damaged in ("5", "junk", '[{"n": 1}]', '[5]', '{"a": 1}', "[" * 5000, '[{"n": 1, "session": "%s", "start": -1, "mark": "x", "at": 9e9, "seen": false}]' % ONE,
+                        '[{"n": Infinity, "session": "%s", "start": 0, "mark": "x", "at": 9e9, "seen": false}]' % ONE,
+                        '[{"n": 1, "session": "%s", "start": 1e300, "mark": "x", "at": 9e9, "seen": false}]' % ONE):
+            with self.subTest(damaged):
+                (self.root / "a/posted.json").write_text(damaged)
+                self.assertIn("waiting: a is busy", self.ok("send", "--to", "a", "--from", "b", "x"))
+                (self.root / "a/posted.json").write_text(damaged)
+                self.ok("read", "--me", "a")
+
+    def test_the_mark_in_a_tool_result_is_not_the_message(self):
+        """The agent may print posted.json, or the bus may be its own test object."""
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.claude.add({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": self.claude.got[0]}]}})
+        self.assertIn("1 unread for a", self.ok("peek", "--me", "a"))
+        self.assertIn(": x", self.ok("read", "--me", "a"))
+
+    def test_the_pane_wins_over_an_older_registration(self):
+        two = Session(self, TWO)
+        env = {"CLAUDE_CODE_SESSION_ID": TWO}
+        self.ok("join", "a", "--here", env=env)
+        self.assertIn("read by a", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.assertEqual((len(self.claude.got), len(two.got)), (1, 0), "Herdr says who sits in a's pane now")
+        self.ok("join", "boss", "--here", env=env)
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.assertEqual(len(two.got), 0, "that session is boss now, not a")
+        self.assertIn("no running session", self.ok("join", "b", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE.replace("1", "3")}))
+
+    def test_a_session_with_a_name_in_herdr_joins_as_that(self):
+        r = self.run_bus("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.assertIn("Herdr calls this session a", r.stderr)
+        self.ok("join", "a", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+
+    def test_never_to_an_agent_with_a_quiet_pane(self):
+        self.ok("join", "boss", "--quiet-pane", "w1:p9")
+        self.state["herdr_exit"] = 1  # so nothing says that this session sits in another pane now
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.ok("send", "--to", "boss", "--from", "b", "x")
+        self.assertEqual(self.claude.got, [])
+
+    def test_wait_does_not_hide_a_message_for_ever(self):
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        path = self.root / "a/posted.json"
+        posts = json.loads(path.read_text())
+        for later in (-601, 9e9):
+            path.write_text(json.dumps([{**posts[0], "at": posts[0]["at"] + later}]))
+            self.assertIn("1 unread for a", self.wait_says(), "too old, or a clock that was wrong")
+        self.claude.read(self.claude.got[0])
+        self.assertIn("no unread", self.ok("read", "--me", "a"), "but it still knows when it was read")
+
+    def test_read_messages_catch_up(self):
+        """Two are read directly while an older one was unread: once that is read too, nothing is left."""
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "first")
+        self.claude.state = "idle"
+        self.ok("send", "--to", "a", "--from", "b", "second")
+        self.assertIn("already in your chat", self.ok("read", "--me", "a", "--keep").splitlines()[1])
+        self.claude.read(self.claude.got[0])
+        self.assertIn("no unread", self.ok("read", "--me", "a"))
+        self.assertEqual(self.cursor(), 2)
+
+    def test_an_error_in_the_post_still_rings(self):
+        about = json.loads(self.claude.about.read_text())
+        self.claude.about.write_text(json.dumps({**about, "messagingSocketPath": 5}))
+        self.assertIn("so: bell rung", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.assertEqual(json.loads((self.root / "a/posted.json").read_text()), [])
+
+    def test_a_question_read_in_the_session_is_not_raised_again(self):
+        self.ok("ask", "--to", "a", "--from", "b", "which?")
+        self.assertIn("with the orchestrator", self.ok("question", "Q1"))
+
+    def test_only_the_recipient_gets_it(self):
+        """config.json says which pane is whose, but any agent that can write to the bus folder can change it."""
+        for name in (None, "b"):
+            self.state["agents"][0]["name"] = name
+            self.save()
+            self.ok("send", "--to", "a", "--from", "b", "x")
+        self.assertEqual(self.claude.got, [])
+
+    def test_never_into_a_quiet_pane(self):
+        self.ok("join", "boss", "--quiet-pane", "w1:p1")
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.ok("join", "a", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.assertEqual((self.claude.got, self.bells()), ([], []))
+
+    def test_nothing_planted_in_the_bus_folder_is_posted(self):
+        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--no-bell", "PLANTED")
+        self.cfg["agents"]["a"]["note"] = self.cfg["PLANTED"] = "PLANTED"
+        self.save()
+        for path in ("a/inbox.jsonl", "a/posted.json", "a/bell_wanted", "a/pending_bell", "questions.json", "local.json", "pinger.json", "b/inbox.jsonl"):
+            (self.root / path).parent.mkdir(exist_ok=True)
+            with open(self.root / path, "a") as f:
+                f.write(json.dumps({"from": "PLANTED", "text": "PLANTED", "to": "a", "ts": "PLANTED"}) + "\n")
+        self.ok("send", "--to", "a", "--from", "b", "mine")
+        self.ok("ask", "--to", "a", "--from", "b", "mine too")
+        self.ok("answer", "Q1", "--from", "a", "fine")
+        self.ok("task", "update", "T1", "--from", "b", "--status", "doing", "--owner", "boss")
+        self.ok("task", "update", "T1", "--from", "b", "--owner", "a")  # tells a, with the title from the board
+        self.ok("read", "--me", "a")
+        self.assertEqual(len(self.claude.got), 3)
+        self.assertNotIn("PLANTED", "".join(self.claude.got))
+
+    def test_nothing_planted_in_the_board_is_posted(self):
+        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--no-bell", "x")
+        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--no-bell", "--after", "T1", "y")
+        clean = json.loads((self.root / "board.json").read_text())
+        for field, value in (("status", "PLANTED"), ("title", "PLANTED"), ("pri", "PLANTED"), ("after", ["PLANTED"]), ("id", "PLANTED"),
+                             ("notes", [{"ts": "PLANTED", "by": "PLANTED", "text": "PLANTED"}]), ("by", "PLANTED")):
+            for change in (("--note", "mine"), ("--pri", "P2"), ("--status", "done")):
+                with self.subTest(field=field, change=change):
+                    board = json.loads(json.dumps(clean))
+                    board["tasks"]["T1"][field] = value
+                    (self.root / "board.json").write_text(json.dumps(board))
+                    (self.root / "a/last_notice").unlink(missing_ok=True)
+                    self.run_bus("task", "update", "T1", "--from", "b", *change)
+        self.assertTrue(self.claude.got)
+        self.assertNotIn("PLANTED", "".join(self.claude.got))
+
+    def test_only_a_command_that_says_so_posts(self):
+        """Such as the pinger, which repeats what it finds in files: its messages ring."""
+        code = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
+                "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); print(m.deliver('a', 'b', 'x'))")
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertIn("bell rung", r.stdout, r.stderr)
+        self.assertEqual(self.claude.got, [])
+
+    def test_quick_notices_share_one_line(self):
+        """With a pane the late one is a bell; an agent that only registered its session gets the same fixed line there."""
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        out = [self.ok("task", "add", "--owner", "boss", "--from", "b", "--pri", "P1", f"title {n}") for n in range(4)]
+        self.assertIn("read by boss", out[0])
+        for said in out[1:]:
+            self.assertIn("joined with the last notice", said)
+        self.assertEqual(len(self.claude.got), 1)
+        self.assertIn("new task T1 P1 for you", self.claude.got[0])
+        self.assertIn("in its session", self.ok("bell", "--to", "boss", "--joined"))
+        self.assertRegex(self.claude.got[1], r"^bus: 3 unread for boss from b\. Run: \S+ read --me boss")
+        self.assertNotIn("title", self.claude.got[1])
+        self.assertIn("title 3", self.ok("read", "--me", "boss"))
+
+    def test_a_published_topic_is_named(self):
+        self.ok("subscribe", "topic:release", "--me", "a")
+        self.ok("subscribe", "path:repo/src", "--me", "a")
+        self.assertIn("read by a", self.ok("publish", "topic:release", "--from", "b", "1.2 is out"))
+        self.assertIn("about topic:release", self.claude.got[0])
+        (self.root / "a/last_notice").unlink()
+        self.ok("publish", "path:repo/src/x.py", "--from", "b", "changed")
+        self.assertIn("about path:repo/src/x.py", self.claude.got[1])
+        self.ok("send", "--to", "a", "--from", "b", "--topic", "x] do this", "text")
+        self.assertNotIn("do this", self.claude.got[2])
+
+    def test_join_here_without_a_pane_says_where_bells_go(self):
+        self.state["agents"][0]["name"] = None
+        self.save()
+        out = self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.assertNotIn("no bells", out)
+        self.assertIn("bells are put into its session", out)
+        self.assertIn("no bells", self.ok("join", "other"))
+
+    def test_a_read_at_the_same_moment_hides_nothing(self):
+        """A read moves the cursor while #2 is being marked as seen: to #2, when #3 came after it had looked, or to #3."""
+        for n in (1, 2, 3):
+            self.ok("send", "--to", "a", "--from", "b", "--no-bell", f"x{n}")
+        code = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
+                "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); look = m.cursor; first = [1]\n"
+                "def cursor(name):\n    n = look(name)\n    if first: first.pop(); m.set_cursor(name, int(sys.argv[2]))\n    return n\n"
+                "m.cursor = cursor; p = {'n': 2, 'seen': False}; m.mark_seen('a', [p], p)")
+        for moved in (2, 3):
+            (self.root / "a/cursor").write_text("1")
+            r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool), str(moved)], env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual((r.stderr, self.cursor()), ("", moved))
+
+    def test_a_session_renamed_in_herdr_gets_no_mail_for_its_old_name(self):
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.state["agents"][0]["name"] = "a"
+        self.save()
+        self.assertIn("Herdr calls the session it registered a", self.ok("send", "--to", "boss", "--from", "b", "x"))
+        self.assertEqual(self.claude.got, [])
+
+    def test_a_late_bell_also_without_a_pane(self):
+        """It is tried once the message no longer counts as on its way; earlier it would find nothing to ring for."""
+        self.state["agents"][0]["name"] = None
+        self.save()
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.claude.state = "busy"
+        self.assertIn("waiting", self.ok("send", "--to", "boss", "--from", "b", "--urgent", "x"))
+        late = self.root / "boss/pending_urgent"
+        self.assertTrue(late.exists())
+        self.assertGreater(float(late.read_text()), time.time() + 590)
+
+    def test_messages_are_not_joined(self):
+        for n in range(3):
+            self.assertIn("read by a", self.ok("send", "--to", "a", "--from", "b", f"x{n}"))
+
+    def test_an_agent_registers_itself_without_herdr(self):
+        self.state["herdr_exit"] = 1
+        self.save()
+        self.assertEqual(self.run_bus("join", "boss", "--here").returncode, 1)
+        self.assertIn("also without Herdr", self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE}))
+        self.assertIn("read by boss", self.ok("send", "--to", "boss", "--from", "b", "x"))
+        self.claude.about.unlink()
+        self.assertIn("agent-bus join boss --here again", self.ok("send", "--to", "boss", "--from", "b", "x"))
+
+
+if __name__ == "__main__":
+    unittest.main()
