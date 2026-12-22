@@ -1,6 +1,7 @@
 """A throwaway bus with fake herdr, zoe and swarm commands. No test can reach a real bus: HOME and AGENT_BUS_ROOT are temporary."""
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -132,3 +133,17 @@ class Bus(unittest.TestCase):
 
     def files(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}
+
+    def assertIn(self, member, container, msg=None):
+        self.find_task(super().assertIn, self.assertRegex, member, container, msg)
+
+    def assertNotIn(self, member, container, msg=None):
+        self.find_task(super().assertNotIn, self.assertNotRegex, member, container, msg)
+
+    @staticmethod
+    def find_task(plain, as_word, member, container, msg):
+        """A task's number alone counts only as a word: a time such as 2026-01-05T20:06:26Z has a T2 in it, but only in the evening."""
+        if isinstance(container, str) and isinstance(member, str) and re.fullmatch(r"T\d+", member):
+            as_word(container, rf"\b{member}\b", msg)
+        else:
+            plain(member, container, msg)

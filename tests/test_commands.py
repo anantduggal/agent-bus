@@ -293,6 +293,15 @@ class Commands(Bus):
         r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
+    def test_a_task_is_not_found_in_a_time(self):
+        """The checks of these tests themselves: they must not pass or fail by the hour."""
+        for hour, task in (("10", "T1"), ("20", "T2")):
+            line = f"#1 2026-01-05T{hour}:06:26Z b: hello"
+            self.assertNotIn(task, line)
+            self.assertRaises(AssertionError, self.assertIn, task, line)
+            self.assertIn(task, line + f" [{task}]")
+            self.assertRaises(AssertionError, self.assertNotIn, task, line + f" [{task}]")
+
     def test_empty_board_file_is_an_error_not_a_new_board(self):
         (self.root / "board.json").write_text("")
         self.assertNotEqual(self.run_bus("task", "add", "--owner", "a", "--pri", "P1", "--from", "a", "t").returncode, 0)
