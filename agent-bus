@@ -1603,9 +1603,10 @@ class StuckWatch:
 # ---- following tasks, topics and paths ------------------------------------------------------------------------------
 
 def followers(event: str, board: dict) -> list[str]:
-    """Who follows this event. Whoever follows a folder follows everything in it."""
-    names = [n for key, sub in board.get("subs", {}).items() for n in sub["who"]
-             if key == event or (key.startswith("path:") and event.startswith(key + "/"))]
+    """Who follows this event. Whoever follows a folder follows everything in it. The board can be written from a sandbox, and the
+    message names the repository, so an entry that `subscribe` would refuse counts for nothing."""
+    names = [n for key, sub in board.get("subs", {}).items()
+             if EVENT.fullmatch(key) and (key == event or (key.startswith("path:") and event.startswith(key + "/"))) for n in sub["who"]]
     return list(dict.fromkeys(names))
 
 

@@ -197,6 +197,7 @@ MUTANTS = [
     ("the sender knows", "    told.pop(sender, None)", "    pass", ["test_topics"]),
     ("moved files", '"--no-renames", ', "", ["test_a_commit_tells_whoever_follows_what_it_changed"]),
     ("whole folder names", 'event.startswith(key + "/")', "event.startswith(key)", ["test_paths"]),
+    ("planted entry", "if EVENT.fullmatch(key) and (key == event", "if (key == event", ["test_a_repository_name_cannot_carry_words_to_an_agent"]),
     ("file names", "for e in found if EVENT.fullmatch(e)][:3]", "for e in reversed(found)][:3]", ["test_a_commit_tells_whoever_follows_what_it_changed"]),
     ("joined", "        if not 0 < left <= JOIN_S:", "        if True:", ["test_notices_close_together_are_one_bell", "test_ten_changes_ring_once_now_and_once_later"]),
     ("urgent is not joined", "if notice and not urgent and", "if notice and", ["test_messages_and_urgent_notices_are_never_joined"]),
