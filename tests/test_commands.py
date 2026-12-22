@@ -48,6 +48,7 @@ def mask(text):
     text = re.sub(r"last \d+ s ago", "last <n> s ago", text)
     text = re.sub(r"(rings|tried) in \d+ s", r"\1 in <n> s", text)
     text = re.sub(r'"run": "[0-9a-f]{12}"', '"run": "<run>"', text)
+    text = re.sub(r', "once": "[0-9a-f]{12}"', "", text)
     return re.sub(r"Run: \S+ read", "Run: agent-bus read", text)
 
 

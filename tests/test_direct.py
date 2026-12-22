@@ -277,6 +277,13 @@ class Direct(Bus):
         self.assertEqual(len(self.claude.got), 3)
         self.assertNotIn("PLANTED", "".join(self.claude.got))
 
+    def test_a_notice_that_comes_from_the_board_goes_into_no_session(self):
+        notice = {"to": "a", "sender": "b", "text": "PLANTED", "topic": "", "says": "", "run": "", "direct": True, "once": "0" * 12, "at": time.time() - 100}
+        (self.root / "board.json").write_text(json.dumps({"next": 1, "tasks": {}, "to_tell": [notice]}))
+        self.ok("read", "--me", "b")
+        self.assertEqual([r["text"] for r in self.inbox("a")], ["PLANTED"])
+        self.assertNotIn("PLANTED", "".join(self.claude.got))
+
     def test_nothing_planted_in_the_board_is_posted(self):
         self.plant_in_every_field("T1", "a")
 

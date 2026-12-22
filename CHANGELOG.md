@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- What a changed task means for others is saved in the same step as the change. When `task add`, `task update` or `publish` is stopped before it has told them, the next command that reads or sends, or the pinger, does; before, nobody was told ([#13](https://github.com/anantduggal/agent-bus/pull/13)).
 - Tests now wait for the pinger to finish each step and control when bells ring so a busy machine has time to catch up ([#11](https://github.com/anantduggal/agent-bus/pull/11)).
 - Bell and command tests now control when reminders are due, waits keep the observation that ended them, and dialog examples run separately so a slow machine has time for each ([#10](https://github.com/anantduggal/agent-bus/pull/10)).
 - GitHub now runs the macOS tests nightly and on request so pull requests can finish their Linux checks without waiting for a Mac ([#8](https://github.com/anantduggal/agent-bus/pull/8)).
