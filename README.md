@@ -204,8 +204,11 @@ the sandbox to do what it may not do itself. More under [Limits](#limits).
 A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not
 the receiver is running. Long text goes in a file, and you send its path.
 
-Without the ways below, an agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is
-waiting for you will not notice new mail by itself.** Tell it to check its mail, or use one of these:
+An agent only ever gets its **new** messages into its context, never the file. When it runs `agent-bus read`, its read messages
+older than a week move to a file per month beside it; unread ones never move.
+
+Without the ways below, an agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is waiting for
+you will not notice new mail by itself.** Tell it to check its mail, or use one of these:
 
 ### Claude Code gets the message itself
 
@@ -354,9 +357,10 @@ Esc, when `answer` closes a question or refuses a request for permission there.
 print. A message you send is at most 1,500 characters.
 
 **What is on my disk?** `~/.agent-bus` has a `config.json`, a `board.json` with the tasks, and one folder per agent with
-its `inbox.jsonl`. `~/.config/agent-bus` has the questions, who leads a group, the Claude Code and Codex sessions that joined
-with `--here`, and the panes where nothing is typed. You can read it all with `cat`. To remove agent-bus, delete both folders,
-the command, and the lines you pasted for your agents.
+its `inbox.jsonl` and, for read messages older than a week, `inbox-2026-01.jsonl` and so on. `~/.config/agent-bus` has the
+questions, who leads a group, the Claude Code and Codex sessions that joined with `--here`, and the panes where nothing is
+typed. You can read it all with `cat`. To remove agent-bus, delete both folders, the command, and the lines you pasted for your
+agents.
 
 ## Limits
 

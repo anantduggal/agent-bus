@@ -142,7 +142,7 @@ class Bus(unittest.TestCase):
 
     def inbox(self, name):
         p = self.root / name / "inbox.jsonl"
-        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+        return [json.loads(x) for x in p.read_text().splitlines() if x[:1] not in ("", "#")] if p.exists() else []
 
     def wait_for(self, what, seconds=15):
         end = time.time() + seconds
