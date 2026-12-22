@@ -238,14 +238,14 @@ $ agent-bus read --me boss
 #1 <ts> b (to all): to all
 #2 <ts> a: no pane
 #3 <ts> a (to all): cast
-#4 <ts> a [T2]: task T2 blocked: second | open -> blocked; why
-#5 <ts> a [T1]: task T1 done: first task | doing -> done
+#4 <ts> a [T2]: task T2 blocked: why
+#5 <ts> a [T1]: task T1 done
 [exit 0]
 
 $ agent-bus read --me a
 #6 <ts> boss [T1]: new task T1 P1 for you: first task
 #7 <ts> boss URGENT [T2]: new task T2 P00 for you: second
-#8 <ts> b [T3]: task T3 P2 is now yours: own
+#8 <ts> b [T3]: task T3 is now yours, see agent-bus task show T3
 your open tasks (1):
   T2 P00 a              blocked second  | open -> blocked; why
 [exit 0]
@@ -265,14 +265,14 @@ $ agent-bus nonsense
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "from stdin second line"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T1", "urgent": false, "text": "new task T1 P1 for you: first task"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second"}
-{"ts": "<ts>", "from": "b", "to": "a", "topic": "T3", "urgent": false, "text": "task T3 P2 is now yours: own"}
+{"ts": "<ts>", "from": "b", "to": "a", "topic": "T3", "urgent": false, "text": "task T3 is now yours, see agent-bus task show T3"}
 
 
 == b/inbox.jsonl
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "to the group"}
 {"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast"}
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "cast"}
-{"ts": "<ts>", "from": "a", "to": "b", "topic": "T3", "urgent": false, "text": "task T3 dropped: own | open -> dropped"}
+{"ts": "<ts>", "from": "a", "to": "b", "topic": "T3", "urgent": false, "text": "task T3 dropped"}
 
 
 == board.json
@@ -356,8 +356,8 @@ $ agent-bus nonsense
 {"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all"}
 {"ts": "<ts>", "from": "a", "to": "boss", "topic": "", "urgent": false, "text": "no pane"}
 {"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast"}
-{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T2", "urgent": false, "text": "task T2 blocked: second | open -> blocked; why"}
-{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T1", "urgent": false, "text": "task T1 done: first task | doing -> done"}
+{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T2", "urgent": false, "text": "task T2 blocked: why"}
+{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T1", "urgent": false, "text": "task T1 done"}
 
 
 == bells

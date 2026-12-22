@@ -16,6 +16,7 @@
 - A message is written last, so "FAILED" means that it was not sent, unless the line also says "sent #".
 - `join` refuses names that would clash with another agent, a group or the bus's own files.
 - New bus files can be read only by you.
+- A notice about a task holds its number and the new note, no longer its title: `agent-bus task show T1` shows the task.
 - `now` shows the cost column only when something is billed.
 
 ## 0.1.0

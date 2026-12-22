@@ -61,6 +61,7 @@ MUTANTS = [
     ("count per task", "if live.get(i) == m[\"updated\"]}", "if task and False}" if False else "if False}", ["test_a_detour_does_not_restart_the_count"]),
     ("swarm blind", 'or any(not r.get("pane") for r in mine):', "or False:", ["test_swarm_could_not_see_the_agent"]),
     ("already the owner", 'if owner != before["owner"] and', "if args.owner and", ["test_owner_is_told_only_when_it_changes"]),
+    ("title in a notice", 'text = f"task {tid} {args.status}"', 'text = f"task {tid} {args.status} {task[\'title\']}"', ["test_task_notices_hold_nothing_from_the_board"]),
     ("utf-8", 'open(path.name, mode, encoding="utf-8",', "open(path.name, mode,", ["test_files_are_utf8_whatever_the_locale"]),
     ("misspelled reader", "return me if agent_path(me).is_dir() else known_agent(me)", "return me", ["test_misspelled_reader_is_told"]),
     ("deleted inbox", "if cursor(name) >= n:", "if False:", ["test_mail_after_a_deleted_inbox_is_shown"]),

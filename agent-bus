@@ -909,20 +909,24 @@ def cmd_task_update(args) -> None:
         if args.owner and args.owner != task["owner"]:
             changes.append(f"owner {task['owner']} -> {known_agent(args.owner)}")
             task["owner"] = args.owner
-        if args.note:
-            changes.append(one_line(args.note, MAX_TEXT))
+        note = one_line(args.note, MAX_TEXT) if args.note else ""
+        if note:
+            changes.append(note)
         if not changes:
             sys.exit("nothing to update: give --status, --pri, --owner or --note")
         text = "; ".join(changes)
         task["notes"].append({"ts": utc(), "by": sender, "text": text})
         task["updated"] = utc()
     print(f"updated {task_line(task)}")
-    tid, title, creator, owner = task["id"], task["title"], task["by"], task["owner"]
+    # A notice holds only what this command was given. Titles and old values come from the bus folder, where a sandboxed
+    # agent may write, and a notice can end up in the prompt of an agent outside the sandbox.
+    tid, creator, owner = args.id, task["by"], task["owner"]
     messages = []
     if task["status"] in TELL_CREATOR and task["status"] != before["status"] and creator != sender:
-        messages.append({"to": creator, "sender": sender, "text": f"task {tid} {task['status']}: {title} | {text}", "topic": tid})
+        text = f"task {tid} {args.status}" + (f": {note}" if note else "")
+        messages.append({"to": creator, "sender": sender, "text": text, "topic": tid})
     if owner != before["owner"] and owner not in [sender] + [m["to"] for m in messages]:
-        text = f"task {tid} {task['pri']} is now yours: {title}"
+        text = f"task {tid} is now yours, see agent-bus task show {tid}"
         messages.append({"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": task["pri"] == "P00"})
     deliver_each(messages)
 

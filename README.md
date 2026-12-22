@@ -127,7 +127,7 @@ agent-bus read --me planner
 ```
 
 ```
-#1 2026-01-05T10:00:00Z builder [T1]: task T1 done: write slugify() with a test | open -> done; slug.py, 4 tests pass
+#1 2026-01-05T10:00:00Z builder [T1]: task T1 done: slug.py, 4 tests pass
 ```
 
 ## Give it to your agents
