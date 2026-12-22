@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read messages older than a week move from `inbox.jsonl` to one file per month beside it, and a look reads only from the first new
+  message on. Message numbers stay. After the update, restart a running `ping --watch` or
+  `wait`, and keep only one version installed. Once messages have moved, an older agent-bus cannot read that inbox: most commands
+  stop with an error, but an old `ping --watch` keeps running and wakes nobody there.
 - `task update T5 --with T12` says that two tasks are one problem: each owner is told who the other is, their task, their files and
   how to write to them, and hears when the other's task changes. `--with none` ends it.
 - `task add --files shop/src/cart.py,shop/docs` says which files a task holds while it is open, for looking up: `who`, `graph`,

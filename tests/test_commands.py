@@ -288,7 +288,7 @@ class Commands(Bus):
                 return real(name, flags, *args, **kw)
             os.open = flaky
             bus.append_message("a", {"text": "hi"})
-            assert len(bus.inbox("a")) == 1 and refused == ["inbox.jsonl"] * 3
+            assert len(bus.inbox_after("a", 0)) == 1 and refused == ["inbox.jsonl"] * 3
         """
         r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ""))

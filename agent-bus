@@ -102,7 +102,8 @@ its partners. A link joins whole problems: T5 with T12, then T9 with T5, and all
 again.
 
 Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/inbox.jsonl (appended under a lock),
-<name>/cursor (lines read), <name>/looked.json (how far a lead has looked), board.json (changed under board.lock)
+<name>/inbox-YEAR-MONTH.jsonl (messages that were read and are older than a week; `read --all`, `read --group` and `graph` look there
+too), <name>/cursor (messages read), <name>/looked.json (how far a lead has looked), board.json (changed under board.lock)
 and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}}
@@ -165,6 +166,8 @@ STATUSES = ("open", "doing", "blocked", "done", "dropped")
 LIVE = ("doing", "open", "blocked")
 MAX_FILES = 50  # files and folders one task can hold
 FILES_SHOWN = 5  # of them in a notice or in one line of the map; `task show` has them all
+KEEP_S = 7 * 86400  # read mail older than this leaves the inbox for a file beside it
+MARK_ROWS = 20  # a look that had to pass this many read rows notes the place
 PARTNERS_SHOWN = 5  # in the message about a link
 UNHEARD_KEPT = 200  # announcements that reached nobody
 FIRST_LOOK_H = 1  # how far back a lead's first `read --group` goes
@@ -181,6 +184,8 @@ CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
 TASK_ID = re.compile(r"T[0-9]{1,9}")
 EVENT = re.compile(r"T[0-9]{1,9}|topic:[A-Za-z0-9._-]{1,40}|path:[A-Za-z0-9._@+/-]{1,200}")
+LEFT = re.compile(rb"# the first ([1-9][0-9]{0,6}) messages are in ")
+ARCHIVE = re.compile(r"inbox-\d{4}-\d\d\.jsonl")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
@@ -615,24 +620,152 @@ def read_text(words: list[str]) -> str:
     return sys.stdin.read() if words == ["-"] else " ".join(words)
 
 
+@contextlib.contextmanager
+def locked_inbox(name: str, how: int = fcntl.LOCK_SH):
+    """The agent's inbox, in bytes, under its lock. Tidying puts a new file in its place, so whoever waited for the lock of the
+    old one looks again."""
+    path = (agent_dir(name) if how == fcntl.LOCK_EX else agent_path(name)) / "inbox.jsonl"
+    while True:
+        with locked(path, "r" if how == fcntl.LOCK_SH else "a+", how) as f:
+            with contextlib.suppress(FileNotFoundError), folder_of(path) as folder:
+                if os.stat(path.name, dir_fd=folder, follow_symlinks=False).st_ino == os.fstat(f.fileno()).st_ino:
+                    yield f.buffer
+                    return
+
+
+def left_before(first: bytes) -> int:
+    """How many messages have left the inbox for the archive, by its first line, which `tidy` writes."""
+    found = LEFT.match(first)
+    return int(found[1]) if found else 0
+
+
+def go_to(name: str, f, start: int, mark: bool = False) -> int:
+    """Put an open inbox at the first message after number `start`, and return the number of the one before it: less than `start`
+    when there are not so many. The numbers never change, also not when older messages have left. With `mark` the place is kept,
+    so that the next look does not read what comes before it again."""
+    f.seek(0)
+    n = left_before(f.readline())
+    at = f.tell() if n else 0
+    first, passed, about = n, 0, os.fstat(f.fileno())
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
+        place = read_json(agent_path(name) / "place.json", {})
+        if place["file"] == about.st_ino and first <= place["n"] <= start and at <= place["at"] <= about.st_size:
+            f.seek(max(place["at"] - 1, 0))
+            if not place["at"] or f.read(1) == b"\n":
+                n, at = place["n"], place["at"]
+    f.seek(at)
+    while line := f.readline():
+        if line.strip():
+            if n >= start:
+                break
+            n += 1
+        passed, at = passed + 1, at + len(line)
+    f.seek(at)
+    if mark and passed >= MARK_ROWS:
+        with contextlib.suppress(OSError, ValueError):
+            replace_file(agent_path(name) / "place.json", json.dumps({"n": n, "at": at, "file": about.st_ino}))
+    return n
+
+
+def rows_after(name: str, f, start: int, mark: bool = False) -> list[tuple[int, bytes]]:
+    """(number, line) of each message after number `start` of an open inbox."""
+    n = go_to(name, f, start, mark)
+    return list(enumerate((line for line in f if line.strip()), n + 1))
+
+
 def append_message(name: str, row: dict) -> int:
-    """Add one message to an agent's inbox; return how many it now holds."""
-    with locked(agent_dir(name) / "inbox.jsonl") as f:
-        f.seek(0)
-        n = sum(1 for _ in f) + 1
+    """Add one message to an agent's inbox; return its number."""
+    with locked_inbox(name, fcntl.LOCK_EX) as f:
+        before = cursor(name)
+        n = go_to(name, f, before, mark=True) + sum(1 for line in f if line.strip()) + 1
         # The write comes last: whatever fails before it, nothing was sent.
-        if cursor(name) >= n:  # the inbox was deleted or cut: without this the new message would count as read
+        if before >= n:  # the inbox was deleted or cut: without this the new message would count as read
             set_cursor(name, n - 1)
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            remove_file(agent_path(name) / "place.json")
+        f.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
         return n
 
 
-def inbox(name: str) -> list[dict]:
+def inbox_after(name: str, start: int, mark: bool = False) -> list[tuple[int, dict]]:
+    """(number, message) of what the inbox holds after number `start`."""
     try:
-        with locked(agent_path(name) / "inbox.jsonl", "r", fcntl.LOCK_SH) as f:
-            return [clean(json.loads(row)) for row in f if row.strip()]
+        with locked_inbox(name) as f:
+            return [(n, clean(json.loads(line))) for n, line in rows_after(name, f, start, mark)]
     except FileNotFoundError:
         return []
+
+
+def archives(name: str, since: str = "") -> list[Path]:
+    """The files of messages that left the inbox, by month."""
+    return sorted(p for p in agent_path(name).glob("inbox-*.jsonl") if ARCHIVE.fullmatch(p.name) and p.name[6:13] >= since[:7])
+
+
+def archived(path: Path, last: int) -> list[dict]:
+    """The messages of one archive file up to number `last`. When a tidying was stopped halfway, the ones after that are still in the
+    inbox, and the file may end in the middle of a row, or of a letter."""
+    with locked(path, "r", fcntl.LOCK_SH) as f:
+        rows = [clean(json.loads(line)) for line in f.buffer if line.endswith(b"\n")]
+    return [r for r in rows if r["n"] <= last]
+
+
+def all_mail(name: str, start: int = 0, since: str = "") -> tuple[int, list[tuple[int, dict]]]:
+    """(the last number, the messages after `start`), with the archive where it is needed: `since` is a time before which nobody asks."""
+    try:
+        with locked_inbox(name) as f:
+            f.seek(0)
+            gone = left_before(f.readline())
+            if start > gone and go_to(name, f, start) < start:  # the inbox was deleted or cut
+                start = gone
+            rows, old = rows_after(name, f, start), []
+            for path in archives(name, since) if start < gone else ():
+                old += archived(path, gone)
+            return (rows[-1][0] if rows else max(start, gone)), [(r.pop("n"), r) for r in old if r["n"] > start] + [
+                (n, clean(json.loads(line))) for n, line in rows]
+    except FileNotFoundError:
+        return 0, []
+
+
+def tidy(name: str) -> None:
+    """Move what was read and is older than KEEP_S to an archive file beside the inbox, once a day's worth is there. The archive
+    is written first and the inbox replaced in one step; stopped between the two, the next time does not add a message twice."""
+    old, due = utc(time.time() - KEEP_S), utc(time.time() - KEEP_S - 86400)
+    with locked_inbox(name, fcntl.LOCK_EX) as f:
+        gone = go_to(name, f, 0)
+        first = f.readline()
+        if not first.strip() or str(json.loads(first).get("ts")) >= due:
+            return
+        months, read, last = {}, cursor(name), gone
+        for n, line in rows_after(name, f, gone):
+            row = json.loads(line)
+            if n > read or not isinstance(row, dict) or str(row.get("ts")) >= old:
+                break
+            month = str(row.get("ts"))[:7]
+            month = month if re.fullmatch(r"\d{4}-\d\d", month) else old[:7]
+            months.setdefault(month, []).append(json.dumps({"n": n, **row}, ensure_ascii=False) + "\n")
+            last = n
+        if last == gone:
+            return
+        for month, lines in months.items():
+            add_to_archive(agent_path(name) / f"inbox-{month}.jsonl", lines)
+        # An agent-bus from before this counts lines and reads each as JSON: with an empty line for each message that left it still
+        # numbers new ones rightly, and at the first line it stops with an error, where it would else overlook mail.
+        note = f"# the first {last} messages are in inbox-YEAR-MONTH.jsonl; an older agent-bus cannot read this file\n" + "\n" * (last - 1)
+        rest = b"".join(line for _, line in rows_after(name, f, last))
+        replace_file(agent_path(name) / "inbox.jsonl", note + rest.decode())
+
+
+def add_to_archive(path: Path, lines: list[str]) -> None:
+    with locked(path) as f:
+        f = f.buffer
+        f.seek(0)
+        there = f.read()
+        whole = there[:there.rfind(b"\n") + 1]
+        if whole != there:  # stopped in the middle of a row
+            f.truncate(len(whole))
+        end = whole[whole.rfind(b"\n", 0, -1) + 1:].decode()
+        f.write("".join(lines[lines.index(end) + 1 if end in lines else 0:]).encode())
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def cursor(name: str) -> int:
@@ -645,7 +778,7 @@ def set_cursor(name: str, n: int) -> None:
 
 
 def unread(name: str) -> list[dict]:
-    return inbox(name)[cursor(name):]
+    return [row for _, row in inbox_after(name, cursor(name), mark=True)]
 
 
 # ---- Herdr and the input box -----------------------------------------------------------------------------------------
@@ -967,7 +1100,7 @@ def posted(name: str):
 def mark_seen(name: str, posts: list[dict], p: dict) -> None:
     """The chat shows this message. The cursor moves on over all that are seen, but never over one that is not."""
     p["seen"] = True
-    questions_read(name, inbox(name)[p["n"] - 1:p["n"]])
+    questions_read(name, [row for _, row in inbox_after(name, p["n"] - 1)[:1]])
     at = cursor(name)
     while any(p["seen"] and p["n"] == at + 1 for p in posts):
         at += 1
@@ -997,8 +1130,8 @@ def settle(name: str) -> dict[int, str]:
 
 def news(name: str, *but: str) -> list[dict]:
     """The unread messages, without those that settle() gives one of these words."""
-    known, start = settle(name), cursor(name)
-    return [row for n, row in enumerate(inbox(name)[start:], start + 1) if known.get(n) not in but]
+    known = settle(name)
+    return [row for n, row in inbox_after(name, cursor(name), mark=True) if known.get(n) not in but]
 
 
 def put_line(about: dict, said: str) -> None:
@@ -1107,21 +1240,22 @@ def cmd_read(args) -> None:
         sys.exit("--full and --since work only with --group")
     me = reader(args.me)
     known = settle(me)
-    rows = inbox(me)
     before = cursor(me)
-    start = 0 if args.all else before
-    new = rows[start:]
+    new = all_mail(me)[1] if args.all else inbox_after(me, before, mark=True)
     if not new:
         print(f"no unread for {me}")
-    for i, r in enumerate(new, start + 1):
+    for i, r in new:
         flag = " URGENT" if r.get("urgent") else ""
         topic = f" [{r['topic']}]" if r.get("topic") else ""
         via = f" (to {r['to']})" if r.get("to") and r["to"] != me else ""
         seen = {"read": " (already in your chat)", "coming": " (also on its way into your chat: do it once)"}.get(known.get(i), "")
         print(f"#{i} {r['ts']} {r['from']}{via}{flag}{topic}{seen}: {r['text']}")
     if new and not args.keep and not args.all:
-        set_cursor(me, len(rows))
-        questions_read(me, new)
+        set_cursor(me, new[-1][0])
+        questions_read(me, [r for _, r in new])
+    if not args.keep and not args.all:
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):  # its mail was shown; that counts
+            tidy(me)
     tasks = [t for t in board_tasks() if t["owner"] == me and t["status"] in LIVE]
     print_tasks(f"your open tasks ({len(tasks)}):", tasks)
     if new and not before and not args.all:
@@ -2195,21 +2329,22 @@ def last_look(me: str, group: str) -> tuple[dict, dict]:
     return looked, place if good else {}
 
 
-def group_mail(new) -> list[dict]:
+def group_mail(new, seen: dict, since: str) -> list[dict]:
     """Every new message, the copies of one message as one entry {ts, from, topic, text, to: [names], run, says}, where `says` has
-    the tasks whose change it tells. It looks at the inboxes and changes nothing there. One damaged inbox does not hide the
-    others."""
+    the tasks whose change it tells. `seen` says how many of each source are known, `since` from when on it matters otherwise. It
+    looks at the inboxes and changes nothing there. One damaged inbox does not hide the others."""
     found: dict[tuple, dict] = {}
     for path in sorted(ROOT.glob("*/inbox.jsonl")):
         name = clean(path.parent.name)
         try:
+            last, mail = all_mail(path.parent.name, seen.get(f"mail {name}", 0), since)
             rows = [{"ts": utc(seconds(r["ts"])), "from": str(r["from"]), "topic": str(r.get("topic") or ""), "text": str(r["text"]),
-                     "run": str(r.get("run") or ""), "says": str(r.get("says") or "")} for r in inbox(path.parent.name)]
+                     "run": str(r.get("run") or ""), "says": str(r.get("says") or "")} for _, r in mail]
         except (ValueError, KeyError, TypeError, AttributeError):
             print(f"left out: the inbox of {name} is damaged", file=sys.stderr)
             new(f"mail {name}", None)
             continue
-        for n, r in enumerate(new(f"mail {name}", rows)):
+        for n, r in enumerate(new(f"mail {name}", rows, last)):
             # Copies come from one command. A message of an older version names none, so each of its copies is a line.
             m = found.setdefault((r["run"], r["text"]) if r["run"] else (name, n), {**r, "to": [], "says": set()})
             m["to"].append(name)
@@ -2259,15 +2394,18 @@ def cmd_read_group(args) -> None:
     since = now_s - (args.since or FIRST_LOOK_H) * 3600
     cut, counts = utc(since), {}
 
-    def new(source: str, rows: list[dict] | None) -> list[dict]:
-        """The rows not seen yet: after the last look everything it did not count, else those since `cut`. None: cannot be read."""
+    def new(source: str, rows: list[dict] | None, total: int | None = None) -> list[dict]:
+        """The rows not seen yet: after the last look everything it did not count, else those since `cut`. None: cannot be read.
+        With `total`, their number so far, `rows` are only those after the last look."""
         seen = last.get("seen", {}).get(source, 0)
-        counts[source] = seen if rows is None else len(rows)
+        counts[source] = seen if rows is None else len(rows) if total is None else total
         if not last:
             return [r for r in rows or [] if r["ts"] >= cut]
+        if total is not None:
+            return rows or []
         return (rows or [])[seen if seen <= counts[source] else 0:]
 
-    mail = group_mail(new)
+    mail = group_mail(new, last.get("seen", {}), "" if last else cut)
     board = board_load()
     shown = [m for m in mail if me not in (m["from"], *m["to"]) and members.intersection((m["from"], *m["to"]))]
     own = [m for m in mail if me in m["to"]]
@@ -2424,7 +2562,7 @@ def graph_data(since_h: float, group: str | None) -> tuple[dict, dict]:
     edges: dict[tuple[str, str], dict] = {}
     for path in sorted(ROOT.glob("*/inbox.jsonl")):
         to = clean(path.parent.name)
-        for r in inbox(path.parent.name):
+        for _, r in all_mail(path.parent.name, since=cut)[1]:
             if r["ts"] >= cut and (not group or to in inside or r["from"] in inside):
                 e = edges.setdefault((r["from"], to), {"n": 0, "topic": ""})
                 e["n"] += 1
