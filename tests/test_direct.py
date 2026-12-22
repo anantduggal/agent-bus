@@ -349,6 +349,15 @@ class Direct(Bus):
         self.assertTrue(late.exists())
         self.assertGreater(float(late.read_text()), time.time() + 590)
 
+    def test_read_says_what_will_come_a_second_time(self):
+        """A busy agent often reads its mail while a message still waits in its session: it should do the work once."""
+        self.claude.state = "busy"
+        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "y")
+        first, second = self.ok("read", "--me", "a").splitlines()[:2]
+        self.assertIn("(also on its way into your chat: do it once): x", first)
+        self.assertNotIn("(", second)
+
     def test_messages_are_not_joined(self):
         for n in range(3):
             self.assertIn("read by a", self.ok("send", "--to", "a", "--from", "b", f"x{n}"))

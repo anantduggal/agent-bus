@@ -1067,7 +1067,7 @@ def cmd_read(args) -> None:
         flag = " URGENT" if r.get("urgent") else ""
         topic = f" [{r['topic']}]" if r.get("topic") else ""
         via = f" (to {r['to']})" if r.get("to") and r["to"] != me else ""
-        seen = " (already in your chat)" if known.get(i) == "read" else ""
+        seen = {"read": " (already in your chat)", "coming": " (also on its way into your chat: do it once)"}.get(known.get(i), "")
         print(f"#{i} {r['ts']} {r['from']}{via}{flag}{topic}{seen}: {r['text']}")
     if new and not args.keep and not args.all:
         set_cursor(me, len(rows))
