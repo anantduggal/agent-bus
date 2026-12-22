@@ -20,9 +20,10 @@ Messages
 
 Task board (one shared list of priorities and tasks)
   agent-bus board [--all]                                            open tasks by priority, then blocked, then done in 24 h
-  agent-bus task add --owner NAME --pri P00|P0|P1|P2|P3 [--pr N] [--from NAME] [--no-bell] TITLE
+  agent-bus task add --owner NAME --pri P00|P0|P1|P2|P3 [--after IDS] [--pr N] [--from NAME] [--no-bell] TITLE
   agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
-  agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--note TEXT] [--from NAME]
+  agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--after IDS|none] [--note TEXT]
+                        [--from NAME]
   agent-bus task show ID                                             one task with its notes
 
 Ask, and do not get stuck
@@ -57,6 +58,10 @@ MAIN task = the agent's first open or doing task in board order (priority, then 
 Blocked tasks are skipped, so "blocked" plus a note is how an agent says it is waiting.
 
 A new task tells its owner on the bus. A task that becomes blocked, done or dropped tells the agent that added it.
+
+--after T4,T7 makes a task wait: it is blocked until all of those are done, then it opens by itself and its owner is told. When
+one of them is blocked or dropped instead, or taken up again, the owners of all tasks behind it are told and nothing opens. A
+task that somebody also set to blocked stays blocked: only --status open ends that.
 
 Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/inbox.jsonl (appended under a lock),
 <name>/cursor (lines read), board.json (changed under board.lock) and config.json, written by init and join, or by hand:
@@ -113,7 +118,7 @@ MAX_TITLE = 300
 PRIORITIES = ("P00", "P0", "P1", "P2", "P3")
 STATUSES = ("open", "doing", "blocked", "done", "dropped")
 LIVE = ("doing", "open", "blocked")
-TELL_CREATOR = ("blocked", "done", "dropped")
+TELL_CREATOR = ("blocked", "waiting", "done", "dropped")
 BOX_TRIES = 30  # deferred bells in a row that may find the input box busy before we stop trying
 DIM_TEXT = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")  # placeholder text in an empty box is dim
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -121,6 +126,7 @@ BOX_MARKS = {"claude": "❯", "codex": "›"}  # what each agent draws at the st
 CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 # Control characters, and what breaks a line, changes its reading order or hides text from a person.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
+TASK_ID = re.compile(r"T[0-9]{1,9}")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
@@ -845,8 +851,56 @@ def board_order(t: dict) -> tuple:
 
 
 def board_tasks() -> list[dict]:
-    """Every task, in board order."""
-    return sorted(board_load()["tasks"].values(), key=board_order)
+    """Every task, in board order, with what it still waits for."""
+    tasks = board_load()["tasks"]
+    return sorted((with_waits(t, tasks) for t in tasks.values()), key=board_order)
+
+
+def unfinished(t: dict, tasks: dict) -> list[str]:
+    """The tasks this one comes after that are not done."""
+    return [i for i in t.get("after", []) if i in tasks and tasks[i]["status"] != "done"]
+
+
+def with_waits(t: dict, tasks: dict) -> dict:
+    """A copy to show, with "waits": the tasks that hold it up and who has them."""
+    ids = unfinished(t, tasks) if t["status"] == "blocked" else []
+    return {**t, "waits": [f"{i} ({'dropped' if tasks[i]['status'] == 'dropped' else tasks[i]['owner']})" for i in ids]}
+
+
+def state(t: dict) -> str:
+    """The status, but "waiting" for a task that only --after holds back: that one opens by itself."""
+    if t["status"] == "blocked" and t.get("waiting"):
+        return "waiting"
+    return t["status"] if t["status"] in STATUSES else "unknown"  # never any other word: notices say it
+
+
+def set_state(t: dict, new: str) -> None:
+    t.pop("waiting", None)
+    t["status"] = "blocked" if new == "waiting" else new
+    if new == "waiting":
+        t["waiting"] = True
+
+
+def behind(tid: str, tasks: dict) -> list[str]:
+    """Every task that comes after this one, directly or through others."""
+    found = [tid]
+    for parent in found:  # grows while it runs
+        found += [i for i, t in tasks.items() if TASK_ID.fullmatch(i) and parent in t.get("after", []) and i not in found]
+    return found[1:]
+
+
+def after_ids(spec: str, tid: str, tasks: dict) -> list[str]:
+    """What --after names; refused when the task could never open."""
+    ids = [] if spec == "none" else list(dict.fromkeys(i.strip() for i in spec.split(",")))
+    later = [tid, *behind(tid, tasks)]
+    for i in ids:
+        if not TASK_ID.fullmatch(i) or i not in tasks:
+            sys.exit(f"no task {i or repr(i)}; see agent-bus task list --all")
+        if tasks[i]["status"] == "dropped":
+            sys.exit(f"{i} is dropped, so {tid} would wait for ever")
+        if i in later:
+            sys.exit(f"{tid} cannot come after {i}: {i} is {tid} or already waits for it")
+    return ids
 
 
 def main_task(tasks: list[dict]) -> dict | None:
@@ -856,8 +910,9 @@ def main_task(tasks: list[dict]) -> dict | None:
 
 def task_line(t: dict) -> str:
     pr = f" #{t['pr']}" if t.get("pr") and f"#{t['pr']}" not in t["title"] else ""
+    waits = f"  waits for {', '.join(t['waits'])}" if t.get("waits") else ""
     last = f"  | {t['notes'][-1]['text']}" if t.get("notes") else ""
-    return f"{t['id']:>4} {t['pri']:3} {t['owner']:14} {t['status']:7}{pr} {t['title']}{last}"
+    return f"{t['id']:>4} {t['pri']:3} {t['owner']:14} {t['status']:7}{pr} {t['title']}{waits}{last}"
 
 
 def print_tasks(title: str, tasks: list[dict]) -> None:
@@ -886,23 +941,87 @@ def cmd_task_add(args) -> None:
         board["next"] += 1
         task = {"id": tid, "pri": args.pri, "owner": owner, "title": title, "status": "open", "pr": args.pr or "",
                 "by": sender, "created": utc(), "updated": utc(), "notes": []}
+        if args.after is not None:
+            task["after"] = after_ids(args.after, tid, board["tasks"])
+        waits = unfinished(task, board["tasks"])
+        if waits:
+            set_state(task, "waiting")
         board["tasks"][tid] = task
-    print(f"added {task_line(task)}")
+        shown = with_waits(task, board["tasks"])
+    print(f"added {task_line(shown)}")
     if owner != sender:
-        text = f"new task {tid} {args.pri} for you: {title}"
-        deliver_each([{"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": args.pri == "P00",
+        text = f"new task {tid} {args.pri} for you" + (f", after {', '.join(waits)}" if waits else "") + f": {title}"
+        deliver_each([{"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": args.pri == "P00" and not waits,
                        "bell": not args.no_bell}])
+
+
+def set_after(task: dict, args, tasks: dict) -> str:
+    """Do what `task update --after` asks; return the change in words, "" for none."""
+    ids = after_ids(args.after, args.id, tasks)
+    if ids and (task["status"] not in LIVE or args.status not in (None, "blocked")):
+        sys.exit("--after makes a task wait: only for a task that is not closed, and without another --status")
+    if ids == task.get("after", []) and not (unfinished(task, tasks) and task["status"] != "blocked"):
+        return ""
+    task["after"] = ids
+    if not unfinished(task, tasks):
+        if state(task) == "waiting":
+            set_state(task, "open")
+    elif task["status"] != "blocked":
+        set_state(task, "waiting")
+    return f"after {', '.join(ids) or 'nothing'}"
+
+
+def set_status(task: dict, new: str, tasks: dict) -> str:
+    """Do what `task update --status` asks; return the change in words, "" for none."""
+    old = state(task)
+    if new == old:
+        return ""
+    set_state(task, new)
+    if unfinished(task, tasks) and new == "open" and old != "waiting":
+        set_state(task, "waiting")  # the hold by hand is over, the wait is not
+    elif unfinished(task, tasks) and new in ("open", "doing") and old not in ("open", "doing"):
+        gone, task["after"] = task["after"], []  # somebody goes on without waiting
+        return f"{old} -> {new}, no longer after {', '.join(gone)}"
+    return f"{old} -> {state(task)}"
+
+
+def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
+    """What a task's new state means for the tasks behind it: opens those that waited only for it. Returns what to tell each
+    owner, as {owner: {news: [their tasks, if it needs naming them]}}, and the ids of the opened tasks."""
+    new, told, opened = state(tasks[tid]), {}, []
+    # A wait is planned and ends by itself, so entering or leaving one is no news for the tasks behind.
+    if new == old or (new in ("open", "doing", "waiting") and old in ("open", "doing", "waiting")):
+        return told, opened
+    for i in behind(tid, tasks):
+        t = tasks[i]
+        if t["status"] not in LIVE:
+            continue
+        news = "Comes after it"
+        if new == "done":
+            if tid not in t["after"] or unfinished(t, tasks):
+                continue
+            if state(t) == "waiting":
+                set_state(t, "open")
+                t["updated"] = utc()
+                t["notes"].append({"ts": utc(), "by": "agent-bus", "text": f"{tid} done: opened"})
+                opened.append(i)
+                news = "Open now"
+            elif t["status"] == "blocked":
+                news = "Still blocked by hand"
+        told.setdefault(t["owner"], {}).setdefault(news, []).append(i)
+        if new == "dropped" and tid in t["after"] and t["status"] == "blocked":  # it would wait for ever
+            rest = [p for p in unfinished(t, tasks) if TASK_ID.fullmatch(p) and tasks[p]["status"] != "dropped"]
+            told[t["owner"]][f"To go on without it: agent-bus task update {i} --after {','.join(rest) or 'none'}"] = []
+    return told, opened
 
 
 def cmd_task_update(args) -> None:
     sender = who_am_i(args.sender)
     with board_change() as board:
         task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
-        before = dict(task)
-        changes = []
-        if args.status and args.status != task["status"]:
-            changes.append(f"{task['status']} -> {args.status}")
-            task["status"] = args.status
+        before, old = dict(task), state(task)
+        moved = set_after(task, args, board["tasks"]) if args.after is not None else ""
+        changes = [c for c in (moved, set_status(task, args.status, board["tasks"]) if args.status else "") if c]
         if args.pri and args.pri != task["pri"]:
             changes.append(f"{task['pri']} -> {args.pri}")
             task["pri"] = args.pri
@@ -913,22 +1032,37 @@ def cmd_task_update(args) -> None:
         if note:
             changes.append(note)
         if not changes:
-            sys.exit("nothing to update: give --status, --pri, --owner or --note")
+            sys.exit("nothing to update: give --status, --pri, --owner, --after or --note")
         text = "; ".join(changes)
         task["notes"].append({"ts": utc(), "by": sender, "text": text})
         task["updated"] = utc()
-    print(f"updated {task_line(task)}")
+        told, opened = pass_on(args.id, old, board["tasks"])
+        shown = [with_waits(board["tasks"][i], board["tasks"]) for i in [args.id, *opened]]
+    print(f"updated {task_line(shown[0])}", *(f"opened  {task_line(t)}" for t in shown[1:]), sep="\n")
     # A notice holds only what this command was given. Titles and old values come from the bus folder, where a sandboxed
     # agent may write, and a notice can end up in the prompt of an agent outside the sandbox.
-    tid, creator, owner = args.id, task["by"], task["owner"]
-    messages = []
-    if task["status"] in TELL_CREATOR and task["status"] != before["status"] and creator != sender:
-        text = f"task {tid} {args.status}" + (f": {note}" if note else "")
-        messages.append({"to": creator, "sender": sender, "text": text, "topic": tid})
-    if owner != before["owner"] and owner not in [sender] + [m["to"] for m in messages]:
-        text = f"task {tid} is now yours, see agent-bus task show {tid}"
-        messages.append({"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": task["pri"] == "P00"})
-    deliver_each(messages)
+    tid, creator, owner = args.id, str(task["by"]), task["owner"]
+    new = state(task)
+    again = " again" if new in ("open", "doing") and old in ("blocked", "done", "dropped") else ""
+    ids = ", ".join(i for i in task.get("after", []) if TASK_ID.fullmatch(i))
+    head = f"task {tid} " + (f"waits for {ids}" if new == "waiting" else new + again) + (f": {note}" if note else "")
+    parts: dict[str, list[str]] = {}  # one message for each agent, with everything this command means for it
+    if new in TELL_CREATOR and new != old:
+        parts[creator] = [head]
+    if moved:  # its owner may be at work on it
+        parts[owner] = [head]
+    if owner != before["owner"]:
+        parts.setdefault(owner, [head] if new != old else []).append(f"task {tid} is now yours, see agent-bus task show {tid}")
+    for name, news in told.items():
+        means = [what + (f": your {', '.join(ids)}" if ids else "") for what, ids in news.items()]
+        parts.setdefault(name, [head]).extend(means)
+        if name == sender and set(news) != {"Open now"}:  # opened ones are printed above; nobody gets a message from themselves
+            print("for you: " + ". ".join(means))
+    urgent = {board["tasks"][i]["owner"] for i in opened if board["tasks"][i]["pri"] == "P00"}
+    if owner != before["owner"] and task["pri"] == "P00" and new != "waiting":
+        urgent.add(owner)
+    deliver_each([{"to": name, "sender": sender, "text": ". ".join(said), "topic": tid, "urgent": name in urgent}
+                  for name, said in parts.items() if name != sender])
 
 
 def cmd_task_list(args) -> None:
@@ -1652,6 +1786,7 @@ EXAMPLES = {
     "board": ["agent-bus board", "agent-bus board --all"],
     "task": ['agent-bus task add --owner builder --pri P0 --from planner "make the build faster"',
              'agent-bus task update T4 --status blocked --note "waiting on planner: plan sent" --from builder',
+             'agent-bus task add --owner tester --pri P1 --after T4 --from planner "test the build"    # opens when T4 is done',
              "agent-bus task list --owner builder", "agent-bus task show T4"],
     "now": ["agent-bus now --group team", "agent-bus now --watch 10"],
     "look": ["agent-bus look builder", "agent-bus look builder --open"],
@@ -1735,12 +1870,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pr")
     p.add_argument("--from", dest="sender")
     p.add_argument("--no-bell", action="store_true")
+    p.add_argument("--after", metavar="IDS", help="wait until these tasks are done, such as T4,T7")
     p.add_argument("title", nargs="+")
     p = command("update", cmd_task_update, task)
     p.add_argument("id")
     p.add_argument("--status", choices=STATUSES)
     p.add_argument("--pri", choices=PRIORITIES)
     p.add_argument("--owner")
+    p.add_argument("--after", metavar="IDS|none", help="wait until these tasks are done; none: wait no longer")
     p.add_argument("--note")
     p.add_argument("--from", dest="sender")
     p = command("list", cmd_task_list, task)

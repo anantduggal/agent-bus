@@ -165,7 +165,7 @@ updated   T1 P1  a              doing   #12 first task  | open -> doing
 [exit 0]
 
 $ agent-bus task update T1 --from a
-nothing to update: give --status, --pri, --owner or --note
+nothing to update: give --status, --pri, --owner, --after or --note
 [exit 1]
 
 $ agent-bus task update T2 --status blocked --note why --from a
