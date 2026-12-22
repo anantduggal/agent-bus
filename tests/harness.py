@@ -13,6 +13,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 TOOL = Path(os.environ.get("AGENT_BUS_TOOL", REPO / "agent-bus")).resolve()
 RULE = "─" * 40
+HERE_SCREENS = Path(__file__).resolve().parent / "screens"
 
 FAKE = r'''#!%s
 import json, os, sys

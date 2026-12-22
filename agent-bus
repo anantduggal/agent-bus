@@ -3,10 +3,12 @@
 
 Set up
   agent-bus init                                  make the bus folder and an empty config.json; changes nothing that exists
-  agent-bus join NAME [--pane P|none] [--group G] [--ping on|off]
+  agent-bus join NAME [--pane P|none] [--group G] [--ping on|off] [--leads GROUP|none] [--quiet-pane P|none]
         add an agent, or change one. --pane is its Herdr pane, where bells ring; without one it reads its mail when it
         looks. If Herdr has a name for the agent, NAME must be the same, or no bell rings. --ping off: never remind it
-        (for the pane where a person chats)
+        (for the pane where a person chats). --leads GROUP: it is that group's orchestrator and gets its agents'
+        questions (GROUP may be all). --quiet-pane P: a person chats with it in pane P, so nothing of this
+        bus is ever typed there
 
 Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
@@ -22,6 +24,18 @@ Task board (one shared list of priorities and tasks)
   agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
   agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--note TEXT] [--from NAME]
   agent-bus task show ID                                             one task with its notes
+
+Ask, and do not get stuck
+  agent-bus ask [--to NAME] [--options "a|b"] [--from NAME] TEXT|-
+        a question that stays on the board until you say that you used the answer. Without --to it goes to your orchestrator
+  agent-bus answer ID [--from NAME] TEXT|-         send the answer to who asked
+  agent-bus question [ID] [--with-person | --close | --used] [--from NAME]
+        the open questions, or one of them. --with-person: the orchestrator has passed it on and waits for a person.
+        --used: said by who asked, when the answer has been used
+  agent-bus wait [--me NAME]                       return when there is unread mail. Kept running in the background, it can wake an
+        agent whose program tells it when a background command ends; no Herdr needed
+        `ping --watch` also asks for the agents in its --to that sit on a dialog in Herdr: their orchestrator gets what the
+        dialog shows. It also repeats what is still open, after 5 minutes and then every 15
 
 See the work
   agent-bus now [--group G] [--json] [--watch SECS]
@@ -51,6 +65,8 @@ Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/i
   pane      the agent's Herdr pane; null means no bell, the agent reads its mail when it looks
   bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set
   ping      false: never remind this agent (use it for the pane where a person chats)
+Who leads a group, the quiet panes and the questions are kept outside the bus folder, in ~/.config/agent-bus, so that an agent
+that can only write to the bus folder cannot change them.
 Bells need Herdr (herdr.dev). A send types one short line into the recipient's pane, never the message itself, and only when
 the bell interval has passed. The bell is held while the input box holds text or a dialog is open, and tried again up to
 30 times. Claude Code and Codex boxes are read; any other agent's bell is held only while its pane is focused or shows a
@@ -111,6 +127,11 @@ NO_HERDR = "Herdr cannot be reached"
 # Said in full because an agent told only to read its mail may read it and stop.
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
 PINGER = "pinger"  # the name reminders are sent from
+LOCAL = Path.home() / ".config/agent-bus"  # for what must not be changed by whoever can only write to the bus folder
+UNANSWERED = ("raised", "with the orchestrator", "with the person")
+FORGET_S = 7 * 86400  # finished questions are kept this long
+ASK_AGAIN_S = (300, 900)  # repeat a question, or an answer that was not read: first after 5 minutes, then every 15
+STUCK_LOOK_S = 5  # how often the pinger looks for dialogs; it raises one that it sees twice
 PING_TASK_AGE_S = 600  # leave a task alone this long after it was added or updated
 PING_IDLE_S = 300  # the agent must have been idle without a break this long
 PING_BACKOFF_S = (900, 1800, 3600)  # wait after ping 1, 2 and 3; after the last one the task's creator is told
@@ -233,6 +254,9 @@ def clean(value):
 
 
 def plain(e: Exception) -> str:
+    if isinstance(e, PermissionError) and str(e.filename).startswith(str(LOCAL)):
+        return clean(f"cannot write {e.filename}: it is kept from agents that may only write to the bus folder. Send the text with "
+                     "agent-bus send, or have the command run outside this sandbox")
     if isinstance(e, PermissionError):
         return clean(f"cannot write {e.filename}: let this agent write to the bus folder {ROOT} (Codex: codex --add-dir {ROOT})")
     return clean(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}")
@@ -279,6 +303,79 @@ def config_change():
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
 
 
+def read_all_local(file: str) -> dict:
+    """What is kept outside the bus folder, so that whoever can only write to the folder cannot change it. One file holds it
+    for every bus of this user, by the folder's path."""
+    path = LOCAL / file
+    try:
+        found = clean(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise Damaged(f"{path}: not valid JSON ({e})") from e
+    parts = found.values() if isinstance(found, dict) else [None]
+    if not all(isinstance(part, dict) and all(isinstance(x, dict) for x in part.values()) for part in parts):
+        raise Damaged(f"{path}: not in the form that agent-bus writes; move it away and set it up again")
+    return found
+
+
+def this_bus(found: dict) -> str:
+    """Its key there. The same folder may be reached by another path: moved away with a link in its place, or in other letters."""
+    here = str(ROOT.resolve())
+    if here in found or not ROOT.exists():
+        return here
+    return next((path for path in found if os.path.exists(path) and os.path.samefile(path, ROOT)), here)
+
+
+def read_local(file: str) -> dict:
+    found = read_all_local(file)
+    return found.get(this_bus(found), {})
+
+
+def private(path: str, flags: int) -> int:
+    """An opener for files that only their owner can read."""
+    return os.open(path, flags, 0o600)
+
+
+@contextlib.contextmanager
+def local_change(file: str):
+    """That part, locked, to change; saved when the block ends without an error."""
+    path = LOCAL / file
+    try:
+        LOCAL.mkdir(parents=True, exist_ok=True)
+        lock = open(LOCAL / f"{file}.lock", "a", opener=private)
+    except OSError as e:
+        if e.errno == errno.EROFS:  # how a sandbox on Linux may refuse
+            raise PermissionError(errno.EACCES, e.strerror, e.filename) from e
+        raise
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine = read_local(file)
+        yield mine
+        everything = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        everything[this_bus(everything)] = mine
+        tmp = path.with_name(f"{file}.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8", opener=private) as f:
+            f.write(json.dumps(everything, indent=1, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+
+
+def orchestrator_of(name: str) -> str | None:
+    groups = config().get("groups", {})
+    leads = read_local("local.json").get("orchestrators", {})
+    return next((who for group, who in leads.items() if who != name and (group == "all" or name in groups.get(group, []))), None)
+
+
+def quiet_panes() -> list[dict]:
+    """The panes where a person chats, of every bus: such a pane is quiet for all of them."""
+    return [q for part in read_all_local("local.json").values() for q in part.get("quiet", {}).values()]
+
+
+def person_chats_in(quiet: list[dict], pane: str, session: str | None) -> bool:
+    """True for a pane where a person chats with an agent, by the pane's id or by the session in it."""
+    return any(pane == q.get("pane") or (session and session == q.get("session")) for q in quiet)
+
+
 def cmd_init(_args) -> None:
     if (ROOT / "config.json").exists():
         print(f"the bus is already set up in {ROOT}: {len(config()['agents'])} agents, see agent-bus who")
@@ -293,8 +390,9 @@ def cmd_join(args) -> None:
     for word in filter(None, (name, args.group)):
         if not BELL_NAME.fullmatch(word):
             sys.exit(f"{word!r}: a name is at most 40 letters, digits, '.', '_' and '-'")
-    if args.pane and args.pane != "none" and not PANE_ID.fullmatch(args.pane):
-        sys.exit(f"{args.pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
+    for pane in filter(None, (args.pane, args.quiet_pane)):
+        if pane != "none" and not PANE_ID.fullmatch(pane):
+            sys.exit(f"{pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
     agent_path(name)
     if name.lower().endswith((".json", ".lock", ".tmp")):  # an agent's folder must not take the place of a bus file
         sys.exit(f"{name!r} looks like one of the bus's own files: choose another name")
@@ -328,6 +426,29 @@ def cmd_join(args) -> None:
             agent.pop("ping", None)
         if args.group and name not in groups.setdefault(args.group, []):
             groups[args.group].append(name)
+        if args.leads and args.leads not in ("all", "none") and args.leads not in groups:
+            sys.exit(f"unknown group {args.leads!r} (groups: {', '.join(sorted(groups)) or 'none'})")
+    if args.leads:
+        with local_change("local.json") as local:
+            leads = local.setdefault("orchestrators", {})
+            before = leads.get(args.leads, name)
+            if args.leads == "none":
+                local["orchestrators"] = {group: who for group, who in leads.items() if who != name}
+            else:
+                leads[args.leads] = name
+        print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
+    if args.quiet_pane:
+        session = ((herdr_agents() or {}).get(args.quiet_pane, {}).get("agent_session") or {}).get("value")
+        with local_change("local.json") as local:
+            quiet = local.setdefault("quiet", {})
+            quiet.pop(name, None)
+            if args.quiet_pane != "none":
+                quiet[name] = {"pane": args.quiet_pane, "session": session}
+        if args.quiet_pane == "none":
+            print(f"{name} has no quiet pane any more")
+        else:
+            print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session else
+                  ". CHECK the pane id: Herdr shows no agent session there"))
     print(f"{name} {'joined' if new else 'is updated'}: " + (f"bells ring in pane {agent['pane']}" if agent.get("pane") else "no pane, so no bells"))
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
@@ -484,6 +605,7 @@ def other_agent(name: str, seen: dict) -> str:
 def box_problem(name: str, pane: str) -> str:
     """"" when a prompt for `name` may be typed into the pane, else why not. Claude and Codex: their input box must be empty. Any
     other agent: no dialog open and nobody looking at the pane, since its box cannot be read."""
+    quiet = quiet_panes()  # outside the try: when it is damaged, no bell at all
     try:
         got = ask_herdr("pane", "get", pane)
         if got.returncode:
@@ -491,6 +613,8 @@ def box_problem(name: str, pane: str) -> str:
         info = json.loads(got.stdout)["result"]["pane"]
         if info.get("pane_id") != pane:  # Herdr also takes other words for a pane; the name check below needs the id
             return "its pane in config.json is not a pane id"
+        if person_chats_in(quiet, pane, (info.get("agent_session") or {}).get("value")):  # config.json may say otherwise
+            return "a person chats in that pane: nothing is ever typed there"
         agents = herdr_agents()  # `pane get` does not tell the agent's name
         if agents is None:
             return NO_HERDR
@@ -672,8 +796,11 @@ def cmd_read(args) -> None:
         print(f"#{i} {r['ts']} {r['from']}{via}{flag}{topic}: {r['text']}")
     if new and not args.keep and not args.all:
         set_cursor(me, len(rows))
+        questions_read(me, new)
     tasks = [t for t in board_tasks() if t["owner"] == me and t["status"] in LIVE]
     print_tasks(f"your open tasks ({len(tasks)}):", tasks)
+    if (agent_path(me) / "wait.lock").exists() and config()["agents"].get(me, {}).get("pane") is None and not someone_waits(me):
+        print(f"nobody waits for your mail now; run this again in the background: {this_command()} wait --me {me}")
 
 
 def cmd_peek(args) -> None:
@@ -741,6 +868,7 @@ def print_tasks(title: str, tasks: list[dict]) -> None:
 def cmd_board(args) -> None:
     tasks, day_ago = board_tasks(), utc(time.time() - 86400)
     live = [t for t in tasks if t["status"] in ("doing", "open")]
+    print_questions(open_questions())
     print("TOP PRIORITIES (open and doing, highest first)" if live else "no open tasks")
     for pri in PRIORITIES:
         print_tasks(pri, [t for t in live if t["pri"] == pri])
@@ -810,6 +938,244 @@ def cmd_task_show(args) -> None:
     print(f"added by {task['by']} at {task['created']}; updated {task['updated']}")
     for n in task["notes"]:
         print(f"  {n['ts']} {n['by']}: {n['text']}")
+
+
+# ---- questions -------------------------------------------------------------------------------------------------------
+
+def open_questions(questions: dict | None = None) -> list[dict]:
+    """The questions that still need something: an answer, or the word that it was used."""
+    found = (read_local("questions.json") if questions is None else questions).values()
+    return sorted((q for q in found if q["state"] in (*UNANSWERED, "answered")), key=lambda q: int(q["id"][1:]))
+
+
+def print_questions(questions: list[dict]) -> None:
+    if questions:
+        print("QUESTIONS (not finished)")
+    for q in questions:
+        where = f" (dialog in pane {q['pane']})" if q["pane"] else ""
+        print(f"  {q['id']} {q['from']} -> {q['to']}  {q['state']}{where}  {clip(q['text'], 100)}")
+    for name in sorted({q["to"] for q in questions if q["state"] == "raised"}):
+        if config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name):
+            print(f"  nobody waits for {name}'s mail: it should keep agent-bus wait --me {name} running in the background")
+
+
+def question_change(questions: dict, qid: str, **new) -> dict:
+    q = questions.get(qid) or sys.exit(f"no question {qid}; see agent-bus question")
+    q.update(new, updated=utc())
+    return q
+
+
+def new_question(sender: str, to: str, text: str, pane: str | None = None, dialog: list | None = None, short: str = "") -> dict | None:
+    """Record a question. One dialog is one question, however many pingers or passes see it, also after a --close by hand."""
+    with local_change("questions.json") as questions:
+        if dialog and any(q["dialog"] == dialog for q in questions.values()):
+            return None
+        qid = f"Q{max((int(old[1:]) for old in questions), default=0) + 1}"
+        for q in list(questions.values()):
+            if q["state"] in ("used", "closed") and not q["dialog"] and time.time() - seconds(q["updated"]) > FORGET_S:
+                del questions[q["id"]]
+        questions[qid] = {"id": qid, "from": sender, "to": to, "text": text, "short": short, "pane": pane, "dialog": dialog, "state": "raised",
+                          "answer": "", "created": utc(), "updated": utc(), "told": time.time(), "times": 1}
+        return questions[qid]
+
+
+def question_message(q: dict) -> dict:
+    """What brings the question to who must answer it."""
+    if q["pane"]:
+        how = f"it is stuck on a dialog in pane {q['pane']}, answer it there. The bus never presses a choice"
+        if q["short"]:
+            how += f". More of its text: agent-bus question {q['id']}"
+    else:
+        how = f'answer with: agent-bus answer {q["id"]} --from {q["to"]} "..."'
+    return {"to": q["to"], "sender": q["from"], "topic": q["id"], "text": f"question {q['id']} ({how}): {clip(q['short'] or q['text'], 1200)}"}
+
+
+def used_hint(q: dict) -> str:
+    return f"When you have used it: agent-bus question {q['id']} --used --from {q['from']}"
+
+
+def questions_read(me: str, rows: list[dict]) -> None:
+    """Reading the mail that carries a question moves it on."""
+    ids = {r.get("topic") for r in rows}
+    if not any(re.fullmatch(r"Q\d+", str(x)) for x in ids):
+        return
+    with contextlib.suppress(PermissionError), local_change("questions.json") as questions:  # a sandbox cannot write there
+        for q in open_questions(questions):
+            if q["id"] in ids and q["state"] == "raised" and q["to"] == me:
+                question_change(questions, q["id"], state="with the orchestrator")
+
+
+def cmd_ask(args) -> None:
+    sender = who_am_i(args.sender)
+    to = known_agent(args.to) if args.to else orchestrator_of(sender)
+    if not to:
+        sys.exit("say who should answer: --to NAME (or set your group's orchestrator: agent-bus join NAME --leads GROUP)")
+    if to == sender:
+        sys.exit("you cannot ask yourself")
+    text = one_line(read_text(args.text), 1200)
+    if args.options:
+        text = one_line(f"{text} [{' | '.join(x.strip() for x in args.options.split('|'))}]", 1200)
+    try:
+        q = new_question(sender, to, text)
+    except PermissionError:  # in a sandbox: the question still arrives, but nobody can keep it open
+        print("asked as plain mail: this shell cannot write to the list of questions, so it will not be repeated")
+        deliver_each([{"to": to, "sender": sender, "text": f"question, answer with agent-bus send --to {sender}: {text}"}])
+        return
+    print(f"asked {q['id']}; go on with other work, the answer comes as mail")
+    deliver_each([question_message(q)])
+
+
+def cmd_answer(args) -> None:
+    sender = who_am_i(args.sender)
+    text = one_line(read_text(args.text), 1200)
+    with local_change("questions.json") as questions:
+        q = question_change(questions, args.id)
+        if q["state"] not in (*UNANSWERED, "answered"):
+            sys.exit(f"{args.id} is {q['state']}: ask or send instead")
+        if q["pane"]:
+            sys.exit(f"{args.id} is a dialog: answer it in pane {q['pane']}")
+        question_change(questions, args.id, state="answered", answer=text, to=sender, told=time.time(), times=1)
+    print(f"answered {args.id}")
+    deliver_each([{"to": q["from"], "sender": sender, "topic": q["id"], "text": f"answer to your question {q['id']}: {text} . {used_hint(q)}"}])
+
+
+def cmd_question(args) -> None:
+    if not args.id:
+        found = open_questions()
+        print_questions(found) if found else print("no open questions")
+        return
+    if args.with_person or args.close or args.used:
+        me = who_am_i(args.sender)
+        with local_change("questions.json") as questions:
+            q = question_change(questions, args.id)
+            if q["state"] not in (("answered",) if args.used else UNANSWERED):
+                sys.exit(f"{args.id} is {q['state']}")
+            if args.used and me != q["from"]:
+                sys.exit(f"only {q['from']} can say that the answer was used")
+            question_change(questions, args.id, state="used" if args.used else "closed" if args.close else "with the person")
+    q = read_local("questions.json").get(args.id) or sys.exit(f"no question {args.id}; see agent-bus question")
+    print(f"{q['id']} {q['state']}: {q['from']} asked {q['to']} at {q['created']}" + (f", in pane {q['pane']}" if q["pane"] else ""))
+    print(f"  {q['text']}")
+    if q["answer"]:
+        print(f"  answer: {q['answer']}")
+
+
+def someone_waits(name: str) -> bool:
+    try:
+        with open_file(agent_path(name) / "wait.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except (Unsafe, OSError):  # none there, or somebody put something else in its place
+        return False
+    return False
+
+
+def cmd_wait(args) -> None:
+    me, parent = reader(args.me), os.getppid()
+    with open_file(agent_dir(me) / "wait.lock", "a") as lock:
+        while True:
+            with contextlib.suppress(BlockingIOError):  # held, so that the board can say whether anybody waits; mail matters more
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if new := unread(me):
+                break
+            if os.getppid() != parent:  # whoever started it is gone
+                return
+            time.sleep(1)
+    print(f"{len(new)} unread for {me} from {bell_senders({str(r['from']) for r in new})}. Run: {this_command()} read --me {me} , "
+          "then start this wait again in the background")
+
+
+def dialog_text(screen: str) -> tuple[str, str, str]:
+    """What an open dialog says, from the line above it down to its last choice; a person's draft may stand where it was.
+    Second, the same with only the first line of a long command, or "": mail lies in the bus folder, and a command may hold a secret.
+    Third, what it asks, to know it again: without the choices, which change while somebody moves through them, and without spaces
+    and line ends, which change with the width of the pane."""
+    raw = [ANSI.sub("", row).replace("\xa0", " ") for row in screen.splitlines()]  # lines of the dialog itself start at the left edge
+    rows = [row.strip() for row in raw]
+    first = max((i for i, row in enumerate(rows) if re.match(r"([❯›] ?)?1\. ", row)), default=len(rows))
+    last = max((i for i in range(first, len(rows)) if re.search("esc to cancel", " ".join(rows[i:]), re.I)), default=None)
+    if last is None:  # no dialog, or none that is known: other text on the screen is nobody's business
+        return "its text could not be read", "", ""
+    top = max((i for i in range(first) if raw[i].startswith("───")), default=max(first - 12, 0) - 1)
+    end = next((i for i in range(first, last) if raw[i].startswith("───")), last)
+    fences = [i for i in range(top + 1, first) if raw[i].startswith("╌")]  # Claude draws one above and one below a command
+    dollar = [i for i in range(top + 1, first) if rows[i].startswith("$ ")]
+    start, stop = (fences[0] + 1 if len(fences) > 1 else top + 1, fences[-1]) if fences else (dollar[0], first) if dollar else (first, first)
+
+    def said(kept: list[str], most: int = 1200) -> str:
+        return clip(clean(" / ".join(re.sub(r"^[❯›] ?", "", row) for row in kept if row and not row.startswith("╌"))), most)
+
+    command = [row for row in rows[start:stop] if row]
+    short = said([*rows[top + 1:start], clip(command[0], 300), "[cut]", *rows[stop:end]]) if len(" ".join(command)) > 300 else ""
+    return said(rows[top + 1:end], 8000), short, re.sub(r"[\s/]", "", said(rows[top + 1:first], 8000))
+
+
+class StuckWatch:
+    """Raises the dialogs that agents sit on, and repeats what nobody has answered or read."""
+
+    def __init__(self, spec: str):
+        self.spec = spec
+        self.before: dict[str, list] = {}
+
+    def look(self) -> list[tuple[str, str]]:
+        herdr = herdr_agents()
+        if herdr is None:
+            return self.repeat()
+        out, agents, quiet = [], config()["agents"], quiet_panes()
+        raised = [q for q in read_local("questions.json").values() if q["dialog"]]  # also those that were closed by hand
+        for name in dict.fromkeys([*targets(self.spec, PINGER), *(q["from"] for q in raised)]):
+            try:
+                pane = agents.get(name, {}).get("pane")
+                seen, mine = herdr.get(pane) or {}, [q for q in raised if q["from"] == name]
+                session, dialog, text, short = (seen.get("agent_session") or {}).get("value"), None, "", ""
+                if seen.get("agent_status") == "blocked" and not other_agent(name, seen) and not person_chats_in(quiet, pane, session):
+                    text, short, asks = dialog_text(ask_herdr("pane", "read", pane, "--source", "visible", "--format", "ansi").stdout)
+                    dialog = [pane, session, seen.get("state_change_seq")]  # this stays the same when one dialog follows another
+                    dialog.append(asks or next((q["dialog"][3] for q in mine if q["dialog"][:3] == dialog), ""))
+                steady = self.before.get(name) == dialog  # seen twice: one look may catch a screen that is half drawn
+                for q in mine:
+                    if steady and q["dialog"] != dialog:
+                        with local_change("questions.json") as questions:
+                            question_change(questions, q["id"], state="closed", dialog=None)
+                        if q["state"] != "closed":
+                            out.append((name, f"RAISED: {q['id']} is closed, its dialog is gone"))
+                if dialog and steady and not any(q["dialog"] == dialog for q in mine):
+                    out.append((name, self.raise_it(name, pane, dialog, text, short)))
+                self.before[name] = dialog
+            except Exception as e:  # one agent's bad config or file must not hide the others' dialogs
+                out.append((name, f"FAILED to look for a dialog: {type(e).__name__}: {e}"))
+        return out + self.repeat()
+
+    @staticmethod
+    def raise_it(name: str, pane: str, dialog: list, text: str, short: str) -> str:
+        to = orchestrator_of(name)
+        if not to:
+            return "STUCK: a dialog is open in its pane, but its group has no orchestrator: agent-bus join NAME --leads GROUP"
+        q = new_question(name, to, text, pane, dialog, short)
+        return f"RAISED: {q['id']}: {deliver(**question_message(q))}" if q else "STUCK: its dialog was raised already"
+
+    @staticmethod
+    def repeat() -> list[tuple[str, str]]:
+        out = []
+        for q in open_questions():
+            if time.time() - q["told"] < ASK_AGAIN_S[min(q["times"], len(ASK_AGAIN_S)) - 1]:
+                continue
+            message = question_message(q)
+            if q["state"] == "answered":  # its text is not sent again, only where to find it
+                message = {"to": q["from"], "sender": q["to"], "topic": q["id"], "text": f"your question {q['id']} was answered, see: "
+                           f"agent-bus question {q['id']} . {used_hint(q)}"}
+            try:
+                with local_change("questions.json") as questions:
+                    question_change(questions, q["id"], told=time.time(), times=q["times"] + 1)
+                if any(r.get("topic") == q["id"] for r in unread(message["to"])):  # still in the inbox: no second copy
+                    said = ring(message["to"], False)
+                else:
+                    said = deliver(**{**message, "text": f"still open: {message['text']}"[:MAX_TEXT]})
+                out.append((message["to"], f"RAISED: {q['id']} again: {said}"))
+            except Exception as e:
+                out.append((message["to"], f"FAILED to repeat {q['id']}: {type(e).__name__}: {e}"))
+        return out
 
 
 # ---- seeing the work: now, look, graph -------------------------------------------------------------------------------
@@ -1192,14 +1558,15 @@ def cmd_ping(args) -> None:
         sys.exit("ping never goes to all: name an agent or a group")
     targets(args.to, PINGER)  # an unknown name stops here, before the loop
     lock = None if args.dry_run else take_ping_lock(bool(args.watch))
-    pinger, said = Pinger(args.to, args.dry_run), {}
+    pinger, stuck, said = Pinger(args.to, args.dry_run), StuckWatch(args.to), {}
 
     def log(results: list[tuple[str, str]]) -> None:
         for name, text in results:
             shape = re.sub(r"\d+ (s|min|h)\b", "", text)  # the log shows changes, not every pass
-            if said.get(name) != shape or text.startswith(("PING", "TOLD", "WOULD", "RELAY")):
+            about = (name, text.split(":")[0])
+            if said.get(about) != shape or text.startswith(("PING", "TOLD", "WOULD", "RELAY", "RAISED")):
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {name:14} {text}", flush=True)
-            said[name] = shape
+            said[about] = shape
 
     def attempt(work) -> list[tuple[str, str]]:
         try:
@@ -1219,10 +1586,13 @@ def cmd_ping(args) -> None:
                 failed = "; ".join(f"{n} {t.removeprefix('FAILED: ')}" for n, t in results if t.startswith("FAILED"))
                 beat = {"at": time.time(), "every": args.watch, "to": args.to, "pid": os.getpid(), "failed": failed}
                 replace_file(ROOT / "pinger.json", json.dumps(beat))
-            end = time.time() + args.watch
+            end, look = time.time() + args.watch, 0.0
             while (left := end - time.time()) > 0:
                 if lock:
                     log(attempt(relay_bells))
+                    if time.time() >= look:
+                        log(attempt(stuck.look))
+                        look = time.time() + STUCK_LOOK_S
                 time.sleep(min(1, left))
     except KeyboardInterrupt:
         pass
@@ -1248,7 +1618,9 @@ WHICH COMMAND
   who is doing what right now?            now
   what is happening inside one agent?     look NAME          (--open for the live graph in a tab)
   who talks to whom, who owns what?       graph
-  what matters most?                      board
+  what matters most?                      board              (open questions come first)
+  you need a decision, and can go on?     ask --from <you> "question" --options "a|b"
+  you lead, and an agent asked?           answer Q3 --from <you> "text"
   tell one agent or a group something     send --to NAME|GROUP --from <you> "one line"   (long text: a file, send its path)
   give someone work                       task add --owner NAME --pri P0 --from <you> "title"
   remind idle agents of their main task   ping --to NAME|GROUP --watch 60   (keep it running; --dry-run shows what it would do)
@@ -1269,6 +1641,10 @@ EXAMPLES = {
     "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing"],
     "peek": ["agent-bus peek --me builder"],
     "who": ["agent-bus who"],
+    "ask": ['agent-bus ask --options "keep it|drop it" --from builder "the old export has no users left: keep it?"'],
+    "answer": ['agent-bus answer Q3 --from planner "drop it"'],
+    "question": ["agent-bus question", "agent-bus question Q3 --with-person --from planner"],
+    "wait": ["agent-bus wait --me planner"],
     "board": ["agent-bus board", "agent-bus board --all"],
     "task": ['agent-bus task add --owner builder --pri P0 --from planner "make the build faster"',
              'agent-bus task update T4 --status blocked --note "waiting on planner: plan sent" --from builder',
@@ -1309,6 +1685,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pane", metavar="P|none", help="its Herdr pane, such as w1:p2")
     p.add_argument("--group", metavar="G", help="also put it in this group, made when new")
     p.add_argument("--ping", choices=("on", "off"), help="off: never remind it")
+    p.add_argument("--leads", metavar="GROUP", help="it is this group's orchestrator, or everybody's with all")
+    p.add_argument("--quiet-pane", metavar="P", help="a person chats with it in this pane: never type anything there")
 
     for name, default_to in (("send", None), ("broadcast", "all")):
         p = command(name, cmd_send)
@@ -1325,6 +1703,24 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("peek", cmd_peek)
     p.add_argument("--me")
     command("who", cmd_who)
+    p = command("ask", cmd_ask)
+    p.add_argument("--to", metavar="NAME", help="who should answer; default: your orchestrator")
+    p.add_argument("--options", metavar='"a|b"', help="the choices, separated by |")
+    p.add_argument("--from", dest="sender")
+    p.add_argument("text", nargs="+")
+    p = command("answer", cmd_answer)
+    p.add_argument("id")
+    p.add_argument("--from", dest="sender")
+    p.add_argument("text", nargs="+")
+    p = command("question", cmd_question)
+    p.add_argument("id", nargs="?")
+    state = p.add_mutually_exclusive_group()
+    state.add_argument("--with-person", action="store_true", help="passed on: a person must decide")
+    state.add_argument("--used", action="store_true", help="you asked, and you have used the answer")
+    state.add_argument("--close", action="store_true", help="no answer is needed any more")
+    p.add_argument("--from", dest="sender")
+    p = command("wait", cmd_wait)
+    p.add_argument("--me")
     p = command("board", cmd_board)
     p.add_argument("--all", action="store_true", help="every closed task, not only the last 24 h")
 
