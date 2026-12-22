@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex is woken by its own command, `codex queue`, also without Herdr: `agent-bus join NAME --here`, run by the agent, or `--codex
+  SESSION` from outside its sandbox. In Herdr this replaces the typed line, but not for urgent mail.
 - `task update T5 --with T12` says that two tasks are one problem: each owner is told who the other is, their task, their files and
   how to write to them, and hears when the other's task changes. `--with none` ends it.
 - `task add --files shop/src/cart.py,shop/docs` says which files a task holds while it is open, for looking up: `who`, `graph`,
