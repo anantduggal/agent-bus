@@ -5,7 +5,7 @@ import sys
 import time
 import unittest
 
-from harness import agent
+from harness import agent, cases
 from test_direct import ONE, Session
 from test_questions import PERMISSION, QUESTION, Asking
 
@@ -106,24 +106,17 @@ class Dialogs(Asking):
                 self.assertEqual((self.claude.got, self.inbox("a"), self.state_of()), ([], [], "raised"))
         self.assertEqual(len(self.keys()), 2, "one Esc for each command, never a second try")
 
-    def test_only_claude_codes_own_note_says_that_esc_closed_it(self):
-        """A person may choose at the same moment. Then their choice counts: nothing goes to the agent, and who answered is told."""
-        stopped = result(toolDenialKind="user-rejected")  # their Yes, and our Esc stopped the command at work
-        chosen, next_one = result(), result("t2", toolDenialKind="user-rejected", toolDenialBeforeRun=True)
-        still_open = {"agents": [{**agent("a", "w1:p1", "blocked"), "state_change_seq": 7, "agent_session": {"value": ONE}}]}
+    def esc_without_proof(self, rows, after):
+        """A person may choose at the same moment. Their choice counts, and the agent must get no text."""
+        # The second question follows an open first one in the same session.
         for qid, screen, waits_for, how in (("Q1", PERMISSION, "permission prompt", ["--close", "I run it"]), ("Q2", QUESTION, "input needed", ["blue"])):
-            for rows, after in (([], {}), ([], still_open), ([stopped], {}), ([{**REFUSED, "toolDenialBeforeRun": False}], {}), ([chosen], {}),
-                                ([{**REFUSED, "toolDenialKind": "permission-rule"}], {}), ([{**REFUSED, "isSidechain": True}], {}),
-                                ([{"type": "assistant", "message": {"content": json.dumps(REFUSED)}}, 7, None], {}),
-                                ([chosen, next_one], {}), ([next_one, stopped], {}), ([called("t1", "t2"), next_one], {}),  # Esc met the next dialog
-                                (["{half a row", REFUSED], {}), (["[" * 99999, REFUSED], {})):
-                with self.subTest(waits_for=waits_for, rows=rows, after=after):
-                    self.claude.add(REFUSED)  # an older one does not count
-                    self.sits_on(screen, waits_for)
-                    self.state.update(chat_rows=rows, after_esc=after)
-                    self.save()
-                    self.assertIn("A person may have been faster, and then their choice counts", self.answer_quickly(*how, qid=qid))
-                    self.assertEqual((self.claude.got, self.inbox("a"), self.state_of(qid)), ([], [], "raised"))
+            with self.subTest(waits_for=waits_for):
+                self.claude.add(REFUSED)  # an older one does not count
+                self.sits_on(screen, waits_for)
+                self.state.update(chat_rows=rows, after_esc=after)
+                self.save()
+                self.assertIn("A person may have been faster, and then their choice counts", self.answer_quickly(*how, qid=qid))
+                self.assertEqual((self.claude.got, self.inbox("a"), self.state_of(qid)), ([], [], "raised"))
 
     def test_no_key_when_a_person_was_faster(self):
         self.sits_on(PERMISSION, "permission prompt")
@@ -234,6 +227,26 @@ w.before['a'] = None; m.targets = answered; w.look()""")
         self.age(901)
         self.look()
         self.assertEqual(len([r for r in self.inbox("boss") if "has not said that it used the answer to Q1" in r["text"]]), 1, "once is enough")
+
+
+stopped = result(toolDenialKind="user-rejected")  # their Yes, and our Esc stopped the command at work
+chosen, next_one = result(), result("t2", toolDenialKind="user-rejected", toolDenialBeforeRun=True)
+still_open = {"agents": [{**agent("a", "w1:p1", "blocked"), "state_change_seq": 7, "agent_session": {"value": ONE}}]}
+cases(Dialogs, "esc_without_proof", Dialogs.esc_without_proof, {
+    "older_refusal": ([], {}),
+    "still_open": ([], still_open),
+    "stopped": ([stopped], {}),
+    "ran": ([{**REFUSED, "toolDenialBeforeRun": False}], {}),
+    "chosen": ([chosen], {}),
+    "rule": ([{**REFUSED, "toolDenialKind": "permission-rule"}], {}),
+    "sidechain": ([{**REFUSED, "isSidechain": True}], {}),
+    "copied": ([{"type": "assistant", "message": {"content": json.dumps(REFUSED)}}, 7, None], {}),
+    "chosen_then_refused": ([chosen, next_one], {}),
+    "refused_then_stopped": ([next_one, stopped], {}),
+    "unsettled": ([called("t1", "t2"), next_one], {}),
+    "partial": (["{half a row", REFUSED], {}),
+    "too_deep": (["[" * 99999, REFUSED], {}),
+})
 
 
 if __name__ == "__main__":

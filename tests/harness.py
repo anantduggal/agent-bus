@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from functools import partialmethod
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -83,6 +84,15 @@ def agent(name, pane, state="idle", **kw):
             "state_change_seq": 5, "agent_session": {"agent": "claude", "kind": "id", "value": f"sid-{name}"}, **kw}
 
 
+def cases(cls, name, check, examples):
+    """Give each independent example a unittest ID, a process and a fresh bus."""
+    for label, args in examples.items():
+        method = f"test_{name}_{label}"
+        if hasattr(cls, method):
+            raise ValueError(f"Duplicate test {method}")
+        setattr(cls, method, partialmethod(check, *args))
+
+
 class Bus(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="agent-bus-test-"))
@@ -108,6 +118,20 @@ class Bus(unittest.TestCase):
     def save(self):
         (self.dir / "state.json").write_text(json.dumps(self.state))
         (self.root / "config.json").write_text(json.dumps(self.cfg))
+
+    def hold_clock(self):
+        """Only the tool and its children see this clock. Test deadlines still use real time."""
+        shutil.copy(Path(__file__).with_name("bell_clock.py"), self.dir)
+        source = self.tool.read_text()
+        self.assertEqual(source.count("\nimport time\n"), 1)
+        self.tool.write_text(source.replace("\nimport time\n", "\nimport bell_clock as time\n"))
+        self.set_clock(time.time())
+
+    def set_clock(self, now):
+        self.now = now
+        temp = self.dir / "next"
+        temp.write_text(str(now))
+        temp.replace(self.dir / "now")
 
     @staticmethod
     def stop_deferred(tool):
@@ -146,9 +170,11 @@ class Bus(unittest.TestCase):
 
     def wait_for(self, what, seconds=15):
         end = time.time() + seconds
-        while not what() and time.time() < end:
+        while True:
+            seen = what()
+            if seen or time.time() >= end:
+                return seen
             time.sleep(0.1)
-        return what()
 
     def files(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}

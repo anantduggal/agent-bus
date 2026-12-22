@@ -53,6 +53,7 @@ def mask(text):
 
 class Commands(Bus):
     def play(self, bell_s, prompt_exit):
+        self.hold_clock()  # the entire transcript happens before the joined notices ring
         self.cfg["agents"]["a"]["bell_s"] = self.cfg["agents"]["b"]["bell_s"] = bell_s
         self.state["prompt_exit"] = prompt_exit
         self.save()

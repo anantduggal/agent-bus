@@ -105,15 +105,27 @@ class Codex(Bus):
         self.assertIn("bell rung on w1:p2", self.send(to="b"))
 
     def sleepers(self):
-        out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+        out = subprocess.run(["ps", "-ww", "-axo", "command="], capture_output=True, text=True).stdout
         return [x for x in out.splitlines() if f"{self.tool.parent.name}/agent-bus bell" in x]
 
     def due(self):
         p = self.root / "cx/pending_bell"
-        return float(p.read_text() or 0) if p.exists() else 0
+        try:
+            return float(p.read_text() or 0)
+        except FileNotFoundError:
+            return 0
+
+    def one_late_bell(self):
+        # The queue records a call before the short-lived bell has started its replacement.
+        due = self.due()
+        if due <= self.now + 60:
+            return False
+        sleepers = self.sleepers()
+        return len(sleepers) == 1 and sleepers[0].split()[-2:] == ["--mark", str(due)]
 
     def test_one_late_bell_sleeps_however_much_mail_comes(self):
         """Every line that is queued leaves a look after ten minutes, and mail in between a short wait: each of them a process."""
+        self.hold_clock()
         self.join()
         for busy in (False, True):
             with self.subTest(busy=busy):
@@ -123,8 +135,12 @@ class Codex(Bus):
                     self.send()
                     self.assertIn("a deferred bell", self.send())
                     before = len(self.queued())
-                    self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > time.time() + 60, 12))
-                self.assertTrue(self.wait_for(lambda: len(self.sleepers()) == 1, 6), self.sleepers())
+                    due = self.due()
+                    self.assertTrue(self.now < due < self.now + 60, due)
+                    self.assertTrue(self.wait_for((self.dir / f"started-{due}").exists))
+                    self.set_clock(due)
+                    self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > self.now + 60, 12))
+                self.assertTrue(self.wait_for(self.one_late_bell, 6), self.sleepers())
 
     def test_a_queue_that_fails_once_is_tried_again(self):
         """Its database is locked, or Codex is being updated: also when it is a late bell, which has taken the place of the one before."""
