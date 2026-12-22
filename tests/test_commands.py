@@ -22,7 +22,8 @@ SCRIPT = [
     ("send", "--to", "a", "--from", "t", "--urgent", "--topic", "X", "urgent one"),
     ("send", "--to", "g", "--from", "a", "to the group"), ("send", "--to", "all", "--from", "b", "--no-bell", "to all"),
     ("send", "--to", "a,b,a", "no sender"), ("send", "--to", "boss", "--from", "a", "no pane"),
-    ("send", "--to", "nobody", "x"), ("send", "--to", "a", "x" * 1501), ("send", "--to", "a", "  "), ("send", "x"),
+    ("send", "--to", "nobody", "--from", "t", "x"), ("send", "--to", "a", "--from", "t", "x" * 1501), ("send", "--to", "a", "--from", "t", "  "),
+    ("send", "x"),
     ("send", "--to", "a", "--from", "t", "-"), ("broadcast", "--from", "a", "cast"), ("broadcast", "--to", "g", "--from", "a", "cast"),
     ("who",), ("peek", "--me", "a"), ("read", "--me", "a", "--keep"), ("read", "--me", "a"), ("read", "--me", "a"),
     ("read", "--me", "a", "--all"), ("bell", "--to", "a"), ("bell", "--to", "b"), ("bell", "--to", "boss"),
@@ -98,7 +99,7 @@ class Commands(Bus):
 
     def test_first_use_without_a_folder(self):
         r = self.run_bus("task", "update", "T1", "--note", "x", "--from", "a", env={"AGENT_BUS_ROOT": str(self.dir / "new/bus")})
-        self.assertEqual((r.returncode, r.stderr), (1, "no task T1\n"))
+        self.assertEqual((r.returncode, r.stderr), (1, "no task T1; see agent-bus task list --all\n"))
 
     @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
     def test_folder_without_access_is_one_plain_line(self):
@@ -198,7 +199,37 @@ class Commands(Bus):
         self.cfg["groups"]["g"] = ["a", "@lead"]
         self.save()
         self.assertEqual(self.run_bus("send", "--to", "g", "--from", "b", "hi").returncode, 1)
+        self.assertEqual(self.run_bus("task", "add", "--owner", "@lead", "--pri", "P1", "--from", "b", "t").returncode, 1)
         self.assertEqual(sorted(self.files()), ["config.json"])
+
+    def test_creator_with_an_unusable_name_does_not_stop_an_update(self):
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "t")
+        board = json.loads((self.root / "board.json").read_text())
+        board["tasks"]["T1"]["by"] = "@lead"  # as an older version saved it
+        (self.root / "board.json").write_text(json.dumps(board))
+        r = self.run_bus("task", "update", "T1", "--status", "blocked", "--owner", "b", "--from", "a")
+        self.assertIn("FAILED for @lead", r.stderr)
+        self.assertIn("is now yours", self.inbox("b")[0]["text"])
+
+    def test_pipes_and_hard_links_are_refused(self):
+        outside = self.dir / "outside"
+        for name, command in (("a/inbox.jsonl", ("send", "--to", "a", "--from", "b", "hi")), ("a/last_bell", ("send", "--to", "a", "--from", "b", "hi")),
+                              ("a/ping.json", ("ping", "--to", "a")), ("a/cursor", ("read", "--me", "a")),
+                              ("a/pending_urgent", ("send", "--to", "a", "--from", "b", "--urgent", "hi"))):
+            for plant in (os.mkfifo, lambda path: os.link(outside, path)):
+                with self.subTest(name=name, plant=plant):
+                    shutil.rmtree(self.root)
+                    (self.root / "a").mkdir(parents=True)
+                    self.cfg["agents"]["a"]["bell_s"] = 0
+                    self.save()
+                    if name == "a/pending_urgent":  # written, not read first: it must not be emptied either
+                        (self.root / "a/last_bell").write_text(str(time.time()))
+                    outside.write_text("precious")
+                    plant(self.root / name)
+                    r = self.run_bus(*command, timeout=10)
+                    if name != "a/ping.json":  # that one is replaced, never written through
+                        self.assertIn("ordinary file", r.stdout + r.stderr)
+                    self.assertEqual(outside.read_text(), "precious")
 
     def test_bus_folder_itself_may_be_a_link(self):
         link = self.dir / "link"

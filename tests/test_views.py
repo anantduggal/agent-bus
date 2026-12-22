@@ -37,6 +37,15 @@ class Views(Bus):
         self.assertIn("herdr did not answer", out)
         self.assertIn("swarm command did not answer", out)
 
+    def test_cost_column_only_where_something_is_billed(self):
+        self.assertIn("COST", self.ok("now"))
+        for row in self.state["swarm"][0]["rows"]:
+            row["ours"] = 0.0
+        self.save()
+        out = self.ok("now")
+        self.assertNotIn("COST", out)
+        self.assertNotIn("$", out)
+
     def test_graph(self):
         before = self.files()
         out = self.ok("graph")

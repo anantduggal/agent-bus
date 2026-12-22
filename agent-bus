@@ -52,9 +52,9 @@ dialog, so a draft there can go unnoticed. The message is saved even when the be
 Codex in its sandbox needs two things: write access to the bus folder (codex --add-dir ~/.agent-bus), and a running
 `agent-bus ping --to NAME|GROUP --watch 60` outside the sandbox, which rings the bells that Codex cannot ring itself.
 Whoever can write to the bus folder can send as any name and change its files, and the other agents act on what they read:
-give access only to agents you trust. Symbolic links inside the bus folder are refused, so a planted one cannot make
-agent-bus write elsewhere. That does not cover the bus folder itself: it may be a link, and whoever can replace it can make
-agent-bus write its files in another folder. An agent name starts with a letter or digit and has no slash.
+give access only to agents you trust. Links and pipes inside the bus folder are refused, so a planted one cannot make
+agent-bus write elsewhere or wait for ever. That does not cover the bus folder itself: it may be a link, and whoever can replace
+it can make agent-bus write its files in another folder. An agent name starts with a letter or digit and has no slash.
 
 $AGENT_BUS_SWARM is optional: a command that reports context, cost and subagents, for `now` and `ping`. It prints JSON:
 [{"rows": [{"name", "pane", "sid", "own", "pct", "ours", "tool", "subs"}]}]; "own": "self" marks an orchestrator, which is
@@ -77,6 +77,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -140,11 +141,25 @@ def folder_of(path: Path):
             fd = inner
         yield fd
     except OSError as e:
-        if e.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise Unsafe(f"{path} is a link or not a folder: agent-bus does not follow links inside the bus folder") from e
+        if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENXIO):
+            raise Unsafe(f"{path} is a link, a pipe or not in a folder: agent-bus uses only ordinary files") from e
         raise
+    except Unsafe as e:
+        raise Unsafe(f"{path}: {e}") from e
     finally:
         os.close(fd)
+
+
+def regular_file(fd: int, flags: int) -> int:
+    """Refuse a named pipe, which would wait for ever, and a hard link, which may be a file from outside the bus folder.
+    Only then empty the file, if it was opened to be written anew."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        os.close(fd)
+        raise Unsafe("not an ordinary file, or it has a second name elsewhere (a hard link)")
+    if flags & os.O_TRUNC:
+        os.ftruncate(fd, 0)
+    return fd
 
 
 def open_file(path: Path, mode: str = "r"):
@@ -152,7 +167,8 @@ def open_file(path: Path, mode: str = "r"):
         def opener(name: str, flags: int) -> int:
             for tries_left in range(CREATE_TRIES, -1, -1):
                 try:
-                    return os.open(name, flags | os.O_NOFOLLOW, 0o666, dir_fd=folder)
+                    fd = os.open(name, flags & ~os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=folder)
+                    return regular_file(fd, flags)
                 except FileNotFoundError:  # macOS also says this when another process creates the file at the same moment
                     if not flags & os.O_CREAT or not tries_left:
                         raise
@@ -242,19 +258,18 @@ def config() -> dict:
     return read_json(ROOT / "config.json", {"agents": {}})
 
 
-def who_am_i(name: str | None, required: bool = True) -> str:
+def who_am_i(name: str | None) -> str:
     me = name or os.environ.get("AGENT_BUS_NAME")
-    if me:
-        agent_path(me)  # refuse an unusable name before anything is saved under it
-        return me
-    if required:
+    if not me:
         sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME")
-    return "unknown"
+    agent_path(me)  # refuse an unusable name before anything is saved under it
+    return me
 
 
 def known_agent(name: str) -> str:
     if name not in config()["agents"]:
         sys.exit(f"unknown agent {name!r}; see agent-bus who")
+    agent_path(name)  # refuse an unusable name before a task is saved for it
     return name
 
 
@@ -293,8 +308,6 @@ def targets(spec: str, sender: str) -> list[str]:
         out += [n for n in names if n not in out]
     if not out:
         sys.exit(f"{spec!r} names nobody but the sender")
-    for name in out:  # all names before the first delivery, so that a bad one cannot stop a send halfway
-        agent_path(name)
     return out
 
 
@@ -328,10 +341,10 @@ def append_message(name: str, row: dict) -> int:
     with locked(agent_dir(name) / "inbox.jsonl") as f:
         f.seek(0)
         n = sum(1 for _ in f) + 1
-        read = cursor(name)  # before the write: a damaged file must fail with nothing sent
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
-        if read >= n:  # the inbox was deleted or cut: without this the new message would count as read
+        # The write comes last: whatever fails before it, nothing was sent.
+        if cursor(name) >= n:  # the inbox was deleted or cut: without this the new message would count as read
             set_cursor(name, n - 1)
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
         return n
 
 
@@ -517,7 +530,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         defer_bell(name, due, held + 1, urgent)
         return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
     senders = bell_senders({str(r["from"]) for r in rows})
-    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {shlex.quote(name)}{BELL_ADVICE}"
+    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
     try:
         done = subprocess.run(["herdr", "agent", "prompt", agent["pane"], text], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
@@ -552,17 +565,19 @@ def deliver_each(messages: list[dict]) -> None:
     failed = False
     for message in messages:
         try:
-            print(deliver(**message))
+            said = deliver(**message)
         except Exception as e:
             failed = True
             print(f"FAILED for {message['to']}: {plain(e)}", file=sys.stderr)
+        else:  # outside the try: a line that cannot be printed is not a failed delivery
+            print(said)
     if failed:
         sys.exit(1)
 
 
 def cmd_send(args) -> None:
     text = one_line(read_text(args.text), MAX_TEXT)
-    sender = who_am_i(args.sender, required=False)
+    sender = who_am_i(args.sender)
     # A misspelled name in a group stops here, before any delivery.
     names = [known_agent(name) for name in targets(args.to, sender)]
     deliver_each([{"to": to, "sender": sender, "text": text, "topic": args.topic or "", "urgent": args.urgent,
@@ -680,7 +695,7 @@ def cmd_task_add(args) -> None:
 def cmd_task_update(args) -> None:
     sender = who_am_i(args.sender)
     with board_change() as board:
-        task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}")
+        task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
         before = dict(task)
         changes = []
         if args.status and args.status != task["status"]:
@@ -716,7 +731,7 @@ def cmd_task_list(args) -> None:
 
 
 def cmd_task_show(args) -> None:
-    task = board_load()["tasks"].get(args.id) or sys.exit(f"no task {args.id}")
+    task = board_load()["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
     print(task_line(task))
     print(f"added by {task['by']} at {task['created']}; updated {task['updated']}")
     for n in task["notes"]:
@@ -790,13 +805,14 @@ def now_view(args) -> str:
     rows, missing = now_rows(args.group)
     if args.json:
         return json.dumps({"agents": rows, "pinger": pinger_line(), "missing": missing}, indent=1, ensure_ascii=False)
-    out = [f"{'AGENT':14} {'STATE':8} {'CTX':>4} {'COST':>7} {'UNREAD':>6}  {'MAIN TASK':52} DOING"]
+    billed = any(r["usd"] for r in rows)  # on a subscription every cost is 0: no column then
+    out = [f"{'AGENT':14} {'STATE':8} {'CTX':>4} {'COST ' if billed else '':>{8 * billed}}{'UNREAD':>6}  {'MAIN TASK':52} DOING"]
     for r in rows:
         t = r["main"]
         task = f"{t['id']} {t['pri']} {t['status']} {t['title']}" if t else f"none ({r['open_tasks']} blocked)" if r["open_tasks"] else "none"
         ctx = "—" if r["context_pct"] is None else f"{r['context_pct']}%"
-        cost = "—" if r["usd"] is None else f"${r['usd']:.2f}"
-        out.append(f"{r['name']:14} {r['state']:8} {ctx:>4} {cost:>7} {r['unread']:>6}  {clip(task, 52):52} {clip(r['doing'], 60)}".rstrip())
+        cost = "" if not billed else "— " if r["usd"] is None else f"${r['usd']:.2f} "
+        out.append(f"{r['name']:14} {r['state']:8} {ctx:>4} {cost:>{8 * billed}}{r['unread']:>6}  {clip(task, 52):52} {clip(r['doing'], 60)}".rstrip())
     return "\n".join(out + [pinger_line()] + missing)
 
 

@@ -97,6 +97,14 @@ class Ping(Bus):
         self.ping()
         self.assertEqual((len(self.bells()), self.calls("swarm")), (1, []))
 
+    def test_unusable_name_stops_only_its_own_reminder(self):
+        self.cfg["agents"]["@lead"] = {"pane": "w1:p2"}
+        self.cfg["groups"]["g"] = ["@lead", "a"]
+        self.save()
+        out = self.ok("ping", "--to", "g")
+        self.assertIn("FAILED: Unsafe", out)
+        self.assertEqual(len(self.bells()), 1)
+
     def test_registered_orchestrator(self):
         self.state["swarm"] = [{"rows": [{"name": "whatever", "own": "self", "pane": "w1:p1"}]}]
         self.skipped("its session is an orchestrator")

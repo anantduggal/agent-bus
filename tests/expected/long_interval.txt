@@ -51,23 +51,22 @@ sent #1 to boss; no bell asked
 [exit 0]
 
 $ agent-bus send --to a,b,a no sender
-sent #5 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
-sent #2 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
-[exit 0]
+say who you are: --me/--from NAME or AGENT_BUS_NAME
+[exit 1]
 
 $ agent-bus send --to boss --from a no pane
 sent #2 to boss; no pane configured: no bell
 [exit 0]
 
-$ agent-bus send --to nobody x
+$ agent-bus send --to nobody --from t x
 unknown agent or group 'nobody'; see agent-bus who (groups: g)
 [exit 1]
 
-$ agent-bus send --to a <1501 chars>
+$ agent-bus send --to a --from t <1501 chars>
 text is 1501 chars; keep it under 1500: write detail to a file and send its path
 [exit 1]
 
-$ agent-bus send --to a   
+$ agent-bus send --to a --from t   
 empty text
 [exit 1]
 
@@ -76,27 +75,27 @@ $ agent-bus send x
 [exit 2]
 
 $ agent-bus send --to a --from t -
-sent #6 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #5 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus broadcast --from a cast
-sent #3 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #2 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 sent #3 to boss; no pane configured: no bell
 [exit 0]
 
 $ agent-bus broadcast --to g --from a cast
-sent #4 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #3 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus who
-a                pane=w1:p1    bell_s=600 urgent_s=60 unread=6 tasks=0
-b                pane=w1:p2    bell_s=600 urgent_s=60 unread=4 tasks=0
+a                pane=w1:p1    bell_s=600 urgent_s=60 unread=5 tasks=0
+b                pane=w1:p2    bell_s=600 urgent_s=60 unread=3 tasks=0
 boss             pane=none     bell_s=600 urgent_s=60 unread=3 tasks=0
 group g: a, b
 [exit 0]
 
 $ agent-bus peek --me a
-6 unread for a: b 1, t 4, unknown 1
+5 unread for a: b 1, t 4
 [exit 0]
 
 $ agent-bus read --me a --keep
@@ -104,8 +103,7 @@ $ agent-bus read --me a --keep
 #2 <ts> t: again
 #3 <ts> t URGENT [X]: urgent one
 #4 <ts> b (to all): to all
-#5 <ts> unknown (to a,b,a): no sender
-#6 <ts> t: from stdin second line
+#5 <ts> t: from stdin second line
 [exit 0]
 
 $ agent-bus read --me a
@@ -113,8 +111,7 @@ $ agent-bus read --me a
 #2 <ts> t: again
 #3 <ts> t URGENT [X]: urgent one
 #4 <ts> b (to all): to all
-#5 <ts> unknown (to a,b,a): no sender
-#6 <ts> t: from stdin second line
+#5 <ts> t: from stdin second line
 [exit 0]
 
 $ agent-bus read --me a
@@ -126,8 +123,7 @@ $ agent-bus read --me a --all
 #2 <ts> t: again
 #3 <ts> t URGENT [X]: urgent one
 #4 <ts> b (to all): to all
-#5 <ts> unknown (to a,b,a): no sender
-#6 <ts> t: from stdin second line
+#5 <ts> t: from stdin second line
 [exit 0]
 
 $ agent-bus bell --to a
@@ -144,12 +140,12 @@ no pane configured: no bell
 
 $ agent-bus task add --owner a --pri P1 --from boss --pr 12 first task
 added   T1 P1  a              open    #12 first task
-sent #7 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #6 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus task add --owner a --pri P00 --from boss second
 added   T2 P00 a              open    second
-sent #8 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #7 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus task add --owner b --pri P0 --from b own
@@ -179,11 +175,11 @@ sent #4 to boss; no pane configured: no bell
 
 $ agent-bus task update T3 --owner a --pri P2 --from b
 updated   T3 P2  a              open    own  | P0 -> P2; owner b -> a
-sent #9 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #8 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus task update T9 --note x --from a
-no task T9
+no task T9; see agent-bus task list --all
 [exit 1]
 
 $ agent-bus task update T1 --status done --from a
@@ -193,7 +189,7 @@ sent #5 to boss; no pane configured: no bell
 
 $ agent-bus task update T3 --status dropped --from a
 updated   T3 P2  a              dropped own  | open -> dropped
-sent #5 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #4 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
 [exit 0]
 
 $ agent-bus task show T2
@@ -203,7 +199,7 @@ added by boss at <ts>; updated <ts>
 [exit 0]
 
 $ agent-bus task show T9
-no task T9
+no task T9; see agent-bus task list --all
 [exit 1]
 
 $ agent-bus task list
@@ -247,9 +243,9 @@ $ agent-bus read --me boss
 [exit 0]
 
 $ agent-bus read --me a
-#7 <ts> boss [T1]: new task T1 P1 for you: first task
-#8 <ts> boss URGENT [T2]: new task T2 P00 for you: second
-#9 <ts> b [T3]: task T3 P2 is now yours: own
+#6 <ts> boss [T1]: new task T1 P1 for you: first task
+#7 <ts> boss URGENT [T2]: new task T2 P00 for you: second
+#8 <ts> b [T3]: task T3 P2 is now yours: own
 your open tasks (1):
   T2 P00 a              blocked second  | open -> blocked; why
 [exit 0]
@@ -259,14 +255,13 @@ $ agent-bus nonsense
 [exit 2]
 
 == a/cursor
-9
+8
 
 == a/inbox.jsonl
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "hello there"}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "again"}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "X", "urgent": true, "text": "urgent one"}
 {"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all"}
-{"ts": "<ts>", "from": "unknown", "to": "a,b,a", "topic": "", "urgent": false, "text": "no sender"}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "from stdin second line"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T1", "urgent": false, "text": "new task T1 P1 for you: first task"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second"}
@@ -275,7 +270,6 @@ $ agent-bus nonsense
 
 == b/inbox.jsonl
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "to the group"}
-{"ts": "<ts>", "from": "unknown", "to": "a,b,a", "topic": "", "urgent": false, "text": "no sender"}
 {"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast"}
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "cast"}
 {"ts": "<ts>", "from": "a", "to": "b", "topic": "T3", "urgent": false, "text": "task T3 dropped: own | open -> dropped"}
