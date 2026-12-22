@@ -46,7 +46,7 @@ def mask(text):
         return "<usage>\n"
     text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "<ts>", text)
     text = re.sub(r"last \d+ s ago", "last <n> s ago", text)
-    text = re.sub(r"rings in \d+ s", "rings in <n> s", text)
+    text = re.sub(r"(rings|tried) in \d+ s", r"\1 in <n> s", text)
     return re.sub(r"Run: \S+ read", "Run: agent-bus read", text)
 
 
@@ -61,7 +61,7 @@ class Commands(Bus):
             shown = " ".join(x if len(x) < 99 else f"<{len(x)} chars>" for x in args)
             out.append(f"$ agent-bus {shown}\n{mask(r.stdout)}{mask(r.stderr)}[exit {r.returncode}]\n")
         for name, data in sorted(self.files().items()):
-            if not name.endswith(("config.json", "last_bell", "pending_bell", "pending_urgent", "bell.lock")):
+            if not name.endswith(("config.json", "last_bell", "last_notice", "pending_bell", "pending_urgent", "pending_notice", "bell.lock")):
                 out.append(f"== {name}\n{mask(data.decode())}\n")
         out.append("== bells\n" + "".join(mask(" ".join(c)) + "\n" for c in self.bells()))
         return "\n".join(out)

@@ -175,7 +175,7 @@ sent #4 to boss; no pane configured: no bell
 
 $ agent-bus task update T3 --owner a --pri P2 --from b
 updated   T3 P2  a              open    own  | P0 -> P2; owner b -> a
-sent #8 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #8 to a; joined with the last notice, one bell for all is tried in <n> s if still unread
 [exit 0]
 
 $ agent-bus task update T9 --note x --from a

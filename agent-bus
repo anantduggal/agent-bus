@@ -65,6 +65,9 @@ Blocked tasks are skipped, so "blocked" plus a note is how an agent says it is w
 
 A new task tells its owner on the bus. A task that becomes blocked, done or dropped tells the agent that added it.
 
+Notices to one agent that follow within 20 seconds share one more bell, rung after those 20 seconds or when bell_s allows it,
+whichever is later. The same goes for what `publish` sends. Each is in the inbox at once. Urgent notices and `send` do not wait.
+
 --after T4,T7 makes a task wait: it is blocked until all of those are done, then it opens by itself and its owner is told. When
 one of them is blocked or dropped instead, or taken up again, the owners of all tasks behind it are told and nothing opens. A
 task that somebody also set to blocked stays blocked: only --status open ends that.
@@ -125,6 +128,7 @@ PRIORITIES = ("P00", "P0", "P1", "P2", "P3")
 STATUSES = ("open", "doing", "blocked", "done", "dropped")
 LIVE = ("doing", "open", "blocked")
 TELL_CREATOR = ("blocked", "waiting", "done", "dropped")
+JOIN_S = 20  # notices to one agent that come closer together than this share one bell
 BOX_TRIES = 30  # deferred bells in a row that may find the input box busy before we stop trying
 DIM_TEXT = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")  # placeholder text in an empty box is dim
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -651,9 +655,10 @@ def box_problem(name: str, pane: str) -> str:
 
 # ---- the doorbell ----------------------------------------------------------------------------------------------------
 
-def waiting_file(name: str, urgent: bool) -> Path:
-    """Says when the agent's deferred bell is due. Normal and urgent mail have one each, so neither can cancel the other."""
-    return agent_path(name) / ("pending_urgent" if urgent else "pending_bell")
+def waiting_file(name: str, urgent: bool, joined: bool = False) -> Path:
+    """Says when the agent's deferred bell is due. Normal mail, urgent mail and joined notices have one each, so none can
+    cancel another."""
+    return agent_path(name) / ("pending_notice" if joined else "pending_urgent" if urgent else "pending_bell")
 
 
 def due_time(waiting: Path) -> float:
@@ -663,14 +668,14 @@ def due_time(waiting: Path) -> float:
         return 0.0
 
 
-def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False) -> None:
+def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False) -> None:
     """Leave one background bell for later, unless one of the same kind is already waiting."""
-    waiting = waiting_file(name, urgent)
+    waiting = waiting_file(name, urgent, joined)
     if due_time(waiting) + 60 < time.time():
         write_file(waiting, str(time.time() + due))
         subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, "--after", str(due), "--held", str(held),
-             *(["--urgent"] if urgent else [])],
+             *(["--urgent"] if urgent else []), *(["--joined"] if joined else [])],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
 
@@ -752,20 +757,41 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
     return f"bell failed (exit {done.returncode})"
 
 
+def join_notice(name: str) -> int:
+    """0 when a notice may try to ring now; else the seconds until one bell is tried for all notices since that one. bell_s
+    still holds for both. Only the bell waits: each notice is in the inbox already, and its text is not kept to be sent later."""
+    if not (config()["agents"].get(name) or {}).get("pane"):
+        return 0
+    with locked(agent_dir(name) / "bell.lock"):
+        stamp = agent_dir(name) / "last_notice"
+        left = due_time(stamp) + JOIN_S - time.time()
+        if not 0 < left <= JOIN_S:
+            write_file(stamp, str(time.time()))
+            return 0
+        due = int(left) + 1
+        defer_bell(name, due, joined=True)
+        return due
+
+
 def cmd_bell(args) -> None:
     time.sleep(args.after)
-    remove_file(waiting_file(args.to, args.urgent))
+    remove_file(waiting_file(args.to, args.urgent, args.joined))
+    if args.joined:
+        write_file(agent_dir(args.to) / "last_notice", str(time.time()))
     print(ring(args.to, args.urgent, args.held))
 
 
 # ---- messages --------------------------------------------------------------------------------------------------------
 
 def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool = True,
-            addressed_to: str | None = None) -> str:
-    """Put a message in one inbox and ring; `addressed_to` is what the sender typed, such as a group."""
+            addressed_to: str | None = None, notice: bool = False) -> str:
+    """Put a message in one inbox and ring; `addressed_to` is what the sender typed, such as a group. A notice is what a
+    command says by itself, such as a changed task: many can come at once, so those that are not urgent share a bell."""
     row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text}
     sent = f"sent #{append_message(to, row)} to {to}"
     try:
+        if bell and notice and not urgent and (due := join_notice(to)):
+            return f"{sent}; joined with the last notice, one bell for all is tried in {due} s if still unread"
         return f"{sent}; {ring(to, urgent) if bell else 'no bell asked'}"
     except Exception as e:
         raise ValueError(f"{sent}, but no bell: {type(e).__name__}: {e}") from e
@@ -959,7 +985,7 @@ def cmd_task_add(args) -> None:
     if owner != sender:
         text = f"new task {tid} {args.pri} for you" + (f", after {', '.join(waits)}" if waits else "") + f": {title}"
         deliver_each([{"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": args.pri == "P00" and not waits,
-                       "bell": not args.no_bell}])
+                       "bell": not args.no_bell, "notice": True}])
 
 
 def set_after(task: dict, args, tasks: dict) -> str:
@@ -1079,7 +1105,8 @@ def cmd_task_update(args) -> None:
     urgent = {board["tasks"][i]["owner"] for i in opened if board["tasks"][i]["pri"] == "P00"}
     if owner != before["owner"] and task["pri"] == "P00" and new != "waiting":
         urgent.add(owner)
-    deliver_each([{"to": name, "sender": sender, "text": ". ".join(said), "topic": tid, "urgent": name in urgent}
+    deliver_each([{"to": name, "sender": sender, "text": ". ".join(said), "topic": tid, "urgent": name in urgent,
+                   "notice": True}
                   for name, said in parts.items() if name != sender])
 
 
@@ -1429,7 +1456,8 @@ def cmd_publish(args) -> None:
             shown = [e.split("/", 1)[1] for e in found if EVENT.fullmatch(e)][:3]
             more = len(found) - len(shown)
             text = f"commit {sha} in {repo} changed " + ", ".join(shown + ([f"{more} more"] if more else []))
-        messages.append({"to": name, "sender": sender, "text": text, "topic": f"path:{repo}" if commit else events[0]})
+        messages.append({"to": name, "sender": sender, "text": text, "topic": f"path:{repo}" if commit else events[0],
+                         "notice": True})
     if not messages:
         print("nobody else follows " + (f"what {sha} changed in path:{repo}" if commit else events[0]))
     deliver_each(messages)
@@ -1780,8 +1808,8 @@ def bells_to_relay(name: str) -> list[tuple[bool, int]]:
             asked = [row.split() for row in read_file(wanted).splitlines()]
             remove_file(wanted)
         found.append((any(kind == "urgent" for kind, _ in asked), min((int(n) for _, n in asked), default=0)))
-    for urgent in (True, False):
-        waiting = waiting_file(name, urgent)
+    for urgent, joined in ((True, False), (False, False), (False, True)):
+        waiting = waiting_file(name, urgent, joined)
         if waiting.exists() and time.time() > due_time(waiting) + 30:
             remove_file(waiting)
             found.append((urgent, 0))
@@ -2032,6 +2060,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--held", type=int, default=0, help="bells in a row already held by a busy input box")
     p.add_argument("--urgent", action="store_true")
+    p.add_argument("--joined", action="store_true", help="one bell for the notices of the last seconds")
 
     p = command("now", cmd_now)
     p.add_argument("--group")

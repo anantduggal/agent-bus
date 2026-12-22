@@ -175,7 +175,7 @@ sent #4 to boss; no pane configured: no bell
 
 $ agent-bus task update T3 --owner a --pri P2 --from b
 updated   T3 P2  a              open    own  | P0 -> P2; owner b -> a
-sent #8 to a; bell failed (exit 4)
+sent #8 to a; joined with the last notice, one bell for all is tried in <n> s if still unread
 [exit 0]
 
 $ agent-bus task update T9 --note x --from a
@@ -371,5 +371,4 @@ herdr agent prompt w1:p2 bus: 3 unread for b from a. Run: agent-bus read --me b 
 herdr agent prompt w1:p2 bus: 3 unread for b from a. Run: agent-bus read --me b , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
 herdr agent prompt w1:p1 bus: 1 unread for a from boss. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
 herdr agent prompt w1:p1 bus: 2 unread for a from boss. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
-herdr agent prompt w1:p1 bus: 3 unread for a from b, boss. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
 herdr agent prompt w1:p2 bus: 4 unread for b from a. Run: agent-bus read --me b , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer

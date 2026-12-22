@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 from harness import Bus
@@ -280,7 +281,116 @@ class Follow(Events):
             self.update("T1", "--status", "doing")
             self.update("T1", "--status", "open")
         self.assertEqual((len(self.inbox("a")), len(self.bells())), (10, 1))
-        self.assertTrue((self.root / "a/pending_bell").exists())
+        self.assertTrue((self.root / "a/pending_notice").exists())
+        self.assertFalse((self.root / "a/pending_bell").exists())
+
+    def quick(self, join_s):
+        """Bells may ring at any time here, so only the joining holds them; `join_s` replaces its 20 s."""
+        for a in ("a", "b"):
+            self.cfg["agents"][a]["bell_s"] = self.cfg["agents"][a]["urgent_s"] = 0
+        self.save()
+        source = self.tool.read_text()
+        self.assertEqual(source.count("JOIN_S = 20 "), 1)
+        self.tool.write_text(source.replace("JOIN_S = 20 ", f"JOIN_S = {join_s} "))
+
+    def wait_for(self, what, seconds=15):
+        end = time.time() + seconds
+        while not what() and time.time() < end:
+            time.sleep(0.1)
+        return what()
+
+    def test_notices_close_together_are_one_bell(self):
+        self.quick(3)
+        self.follow("a", "topic:x")
+        for i in range(4):
+            out = self.ok("publish", "topic:x", "--from", "b", f"n{i}")
+        self.assertIn("joined with the last notice", out)
+        self.assertEqual((len(self.inbox("a")), len(self.bells())), (4, 1))
+        self.assertTrue(self.wait_for(lambda: len(self.bells()) == 2))
+        self.assertIn("4 unread for a", self.bells()[1][-1])
+        self.ok("publish", "topic:x", "--from", "b", "right after the joined bell")
+        self.assertEqual(len(self.bells()), 2, "a joined bell starts a new wait")
+        self.ok("read", "--me", "a")
+        self.assertTrue(self.wait_for(lambda: not (self.root / "a/pending_notice").exists()))
+        time.sleep(1)
+        self.assertEqual(len(self.bells()), 2, "read in the meantime: no bell")
+
+    def test_a_joined_bell_keeps_to_the_bell_interval(self):
+        self.quick(1)
+        self.cfg["agents"]["a"]["bell_s"] = 600
+        self.save()
+        self.follow("a", "topic:x")
+        for _ in range(3):
+            self.ok("publish", "topic:x", "--from", "b", "x")
+        self.assertTrue(self.wait_for((self.root / "a/pending_bell").exists))
+        self.assertGreater(float((self.root / "a/pending_bell").read_text()), time.time() + 500)
+        self.assertEqual(len(self.bells()), 1)
+
+    def test_messages_and_urgent_notices_are_never_joined(self):
+        self.quick(60)
+        self.follow("a", "topic:x")
+        self.ok("publish", "topic:x", "--from", "b", "one")
+        self.ok("publish", "topic:x", "--from", "b", "two")
+        self.ok("send", "--to", "a", "--from", "b", "a message")
+        self.assertEqual(len(self.bells()), 2)
+        self.ok("task", "add", "--owner", "a", "--pri", "P00", "--from", "b", "now")
+        self.assertEqual(len(self.bells()), 3)
+        self.ok("task", "add", "--owner", "b", "--pri", "P1", "--from", "a", "another agent has its own wait")
+        self.assertEqual(len(self.bells()), 4)
+        self.ok("ask", "--to", "a", "--from", "b", "red or blue?")
+        self.assertEqual(len(self.bells()), 5)
+
+    def test_without_a_pane_nothing_waits(self):
+        self.follow("c", "topic:x")
+        for _ in range(2):
+            self.assertIn("no pane configured", self.ok("publish", "topic:x", "--from", "b", "x"))
+        self.assertFalse((self.root / "c/pending_notice").exists())
+
+    def test_two_notices_at_once_ring_once(self):
+        self.quick(60)
+        self.follow("a", "topic:x")
+        ps = [subprocess.Popen([sys.executable, str(self.tool), "publish", "topic:x", "--from", "b", str(i)], env=self.env, stdout=subprocess.DEVNULL) for i in range(4)]
+        self.assertEqual([p.wait(20) for p in ps], [0] * 4)
+        self.assertEqual((len(self.bells()), len(self.inbox("a"))), (1, 4))
+
+    def test_two_notices_at_the_same_moment_do_not_both_ring(self):
+        code = """if 1:
+            import importlib.machinery, importlib.util, sys, time
+            loader = importlib.machinery.SourceFileLoader("bus", sys.argv[1])
+            bus = importlib.util.module_from_spec(importlib.util.spec_from_loader("bus", loader))
+            loader.exec_module(bus)
+            real = bus.read_file
+            def slow(path, *args):
+                text = real(path, *args)
+                time.sleep(0.8 if path.name == "last_notice" else 0)
+                return text
+            bus.read_file = slow
+            print(bus.join_notice("a"))
+        """
+        ps = [subprocess.Popen([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        waits = sorted(int(p.communicate(timeout=20)[0]) for p in ps)
+        self.assertEqual(waits[0], 0)
+        self.assertGreater(waits[1], 0)
+
+    def test_a_damaged_stamp_does_not_stop_the_bells(self):
+        self.quick(60)
+        self.follow("a", "topic:x")
+        (self.root / "a").mkdir()
+        for junk in ("junk", "inf", "nan", "9e99"):
+            (self.root / "a/last_notice").write_text(junk)
+            self.assertIn("bell rung", self.ok("publish", "topic:x", "--from", "b", "x"), junk)
+
+    def test_pinger_rings_for_a_joined_bell_whose_process_is_gone(self):
+        self.quick(60)
+        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "hi")
+        (self.root / "a/pending_notice").write_text(str(time.time() - 40))
+        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "b", "--watch", "60"], env=self.env, stdout=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_for(self.bells))
+        finally:
+            p.terminate()
+            p.wait(5)
+        self.assertFalse((self.root / "a/pending_notice").exists())
 
     def test_topics(self):
         self.assertIn("nobody else follows topic:release", self.ok("publish", "topic:release", "--from", "a", "2.0"))
