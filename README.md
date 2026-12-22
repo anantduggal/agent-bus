@@ -233,6 +233,7 @@ there, so no bell rings there either. Each agent can have one such pane.
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
 | `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 gets stuck, the owner hears that too |
+| `subscribe T4`, `publish topic:release "text"` | hear when a task, a topic or a path changes; tell everyone who follows it |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open |
 | `wait --me NAME` | return as soon as there is new mail; for an agent whose program tells it when a background command ends |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |

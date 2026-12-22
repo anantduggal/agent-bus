@@ -38,6 +38,12 @@ Ask, and do not get stuck
         `ping --watch` also asks for the agents in its --to that sit on a dialog in Herdr: their orchestrator gets what the
         dialog shows. It also repeats what is still open, after 5 minutes and then every 15
 
+Follow what matters to you: one message when it changes, instead of asking again and again
+  agent-bus subscribe [EVENT] [--me NAME]         EVENT is a task (T4), topic:NAME or path:REPO/FOLDER; without one: list yours
+  agent-bus unsubscribe EVENT [--me NAME]
+  agent-bus publish EVENT [--from NAME] TEXT|-    tell everyone who follows this topic or path; a task tells its followers itself
+  agent-bus publish commit REF [--from NAME]      run in a repository: tell everyone who follows a path that this commit changed
+
 See the work
   agent-bus now [--group G] [--json] [--watch SECS]
         one row per agent: state, context, cost, unread, MAIN task, what it is doing; then whether the pinger is running
@@ -127,6 +133,7 @@ CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 # Control characters, and what breaks a line, changes its reading order or hides text from a person.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
 TASK_ID = re.compile(r"T[0-9]{1,9}")
+EVENT = re.compile(r"T[0-9]{1,9}|topic:[A-Za-z0-9._-]{1,40}|path:[A-Za-z0-9._@+/-]{1,200}")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
@@ -1037,6 +1044,7 @@ def cmd_task_update(args) -> None:
         task["notes"].append({"ts": utc(), "by": sender, "text": text})
         task["updated"] = utc()
         told, opened = pass_on(args.id, old, board["tasks"])
+        follow = {i: followers(i, board) for i in [args.id, *opened]}
         shown = [with_waits(board["tasks"][i], board["tasks"]) for i in [args.id, *opened]]
     print(f"updated {task_line(shown[0])}", *(f"opened  {task_line(t)}" for t in shown[1:]), sep="\n")
     # A notice holds only what this command was given. Titles and old values come from the bus folder, where a sandboxed
@@ -1045,7 +1053,10 @@ def cmd_task_update(args) -> None:
     new = state(task)
     again = " again" if new in ("open", "doing") and old in ("blocked", "done", "dropped") else ""
     ids = ", ".join(i for i in task.get("after", []) if TASK_ID.fullmatch(i))
-    head = f"task {tid} " + (f"waits for {ids}" if new == "waiting" else new + again) + (f": {note}" if note else "")
+    head = f"task {tid} " + (f"waits for {ids}" if new == "waiting" else new + again)
+    head += f", now {args.pri}" if task["pri"] != before["pri"] else ""
+    head += f", now with {args.owner}" if owner != before["owner"] else ""
+    head += f": {note}" if note else ""
     parts: dict[str, list[str]] = {}  # one message for each agent, with everything this command means for it
     if new in TELL_CREATOR and new != old:
         parts[creator] = [head]
@@ -1058,6 +1069,13 @@ def cmd_task_update(args) -> None:
         parts.setdefault(name, [head]).extend(means)
         if name == sender and set(news) != {"Open now"}:  # opened ones are printed above; nobody gets a message from themselves
             print("for you: " + ". ".join(means))
+    if (new, owner, task["pri"]) != (old, before["owner"], before["pri"]):  # a note alone is no news
+        for name in follow[tid]:
+            parts.setdefault(name, [head])
+    for i in opened:
+        for name in follow[i]:
+            if name != board["tasks"][i]["owner"]:
+                parts.setdefault(name, []).append(f"task {i} open")
     urgent = {board["tasks"][i]["owner"] for i in opened if board["tasks"][i]["pri"] == "P00"}
     if owner != before["owner"] and task["pri"] == "P00" and new != "waiting":
         urgent.add(owner)
@@ -1316,6 +1334,107 @@ class StuckWatch:
         return out
 
 
+# ---- following tasks, topics and paths ------------------------------------------------------------------------------
+
+def followers(event: str, board: dict) -> list[str]:
+    """Who follows this event. Whoever follows a folder follows everything in it."""
+    names = [n for key, sub in board.get("subs", {}).items() for n in sub["who"]
+             if key == event or (key.startswith("path:") and event.startswith(key + "/"))]
+    return list(dict.fromkeys(names))
+
+
+def event_name(text: str) -> str:
+    event = text.rstrip("/")
+    if not EVENT.fullmatch(event):
+        sys.exit(f"{text!r} is not an event: give a task (T4), topic:NAME or path:REPO/FOLDER, in letters, digits and ._@+-")
+    return event
+
+
+def cmd_subscribe(args) -> None:
+    me = known_agent(who_am_i(args.me))
+    if not args.event:
+        mine = sorted(key for key, sub in board_load().get("subs", {}).items() if me in sub["who"])
+        print(*mine or [f"{me} follows nothing"], sep="\n")
+        return
+    event = event_name(args.event)
+    with board_change() as board:
+        if TASK_ID.fullmatch(event) and event not in board["tasks"]:
+            sys.exit(f"no task {event}; see agent-bus task list --all")
+        sub = board.setdefault("subs", {}).setdefault(event, {"who": []})
+        if me not in sub["who"]:
+            sub["who"].append(me)
+        task, last = board["tasks"].get(event), sub.get("last")
+    print(f"{me} follows {event}")
+    if task:
+        print(f"now: {task_line(task)}")
+    elif last:  # only to the one who asks: this text comes from the bus folder
+        print(f"last: {last['ts']} {last['by']}: {last['text']}")
+
+
+def cmd_unsubscribe(args) -> None:
+    me, event = who_am_i(args.me), event_name(args.event)
+    with board_change() as board:
+        sub = board.get("subs", {}).get(event, {"who": []})
+        if me not in sub["who"]:
+            sys.exit(f"{me} does not follow {event}")
+        sub["who"].remove(me)
+        if not sub["who"] and "last" not in sub:
+            del board["subs"][event]
+    print(f"{me} no longer follows {event}")
+
+
+def git(*args: str) -> str:
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        sys.exit(f"git did not answer: {type(e).__name__}")
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def commit_paths(ref: str) -> tuple[str, str, list[str]]:
+    """(repository, short id, changed files) of a commit in this folder. The repository has the name of its origin, so that
+    every clone and worktree says the same; without an origin, the name of its main folder."""
+    sha = git("rev-parse", "--short", "--verify", "--end-of-options", ref + "^{commit}")
+    if not sha:
+        sys.exit(f"no commit {ref!r} here: run this inside the repository")
+    home = git("remote", "get-url", "origin") or str(Path(git("rev-parse", "--git-common-dir")).resolve().parent)
+    repo = re.split(r"[/:]", home.rstrip("/"))[-1].removesuffix(".git")
+    files = git("log", "-1", "--first-parent", "-m", "--no-renames", "--name-only", "--format=", "-z", sha).split("\0")
+    return repo, sha, [f.strip() for f in files if f.strip()]
+
+
+def cmd_publish(args) -> None:
+    sender = who_am_i(args.sender)
+    told: dict[str, list[str]] = {}  # name -> the events it follows
+    commit = args.event == "commit"
+    text = one_line(read_text(args.text), MAX_TEXT)
+    if commit:
+        repo, sha, files = commit_paths(text)
+        events = [f"path:{repo}/{f}" for f in files]
+    else:
+        events = [event_name(args.event)]
+        if TASK_ID.fullmatch(events[0]):
+            sys.exit(f"a task tells its followers itself: agent-bus task update {events[0]}")
+    with board_change() as board:
+        subs = board.setdefault("subs", {})
+        for event in events:
+            for name in followers(event, board):
+                told.setdefault(name, []).append(event)
+        if not commit and (told or events[0].startswith("topic:")):
+            subs.setdefault(events[0], {"who": []})["last"] = {"ts": utc(), "by": sender, "text": text}
+    told.pop(sender, None)
+    messages = []
+    for name, found in told.items():
+        if commit:
+            shown = [e.split("/", 1)[1] for e in found if EVENT.fullmatch(e)][:3]
+            more = len(found) - len(shown)
+            text = f"commit {sha} in {repo} changed " + ", ".join(shown + ([f"{more} more"] if more else []))
+        messages.append({"to": name, "sender": sender, "text": text, "topic": f"path:{repo}" if commit else events[0]})
+    if not messages:
+        print("nobody else follows " + (f"what {sha} changed in path:{repo}" if commit else events[0]))
+    deliver_each(messages)
+
+
 # ---- seeing the work: now, look, graph -------------------------------------------------------------------------------
 
 def swarm_rows() -> list[dict] | None:
@@ -1470,6 +1589,10 @@ def print_mermaid(edges: dict, work: dict) -> None:
         for t in tasks:
             label = f"{t['id']} {t['pri']} {t['status']}: {mermaid_text(clip(t['title'], 60))}"
             print(f'  {ids[n]} --- {t["id"]}["{label}"]:::{t["status"]}')
+    drawn = {t["id"] for tasks in work.values() for t in tasks}
+    for t in (t for tasks in work.values() for t in tasks):
+        for first in sorted(drawn.intersection(t.get("after", []))):
+            print(f"  {first} -.-> {t['id']}")
     print("  classDef doing fill:#cfe8ff\n  classDef open fill:#ffffff\n  classDef blocked fill:#ffd9d9")
     print("  classDef done fill:#d9f2d9\n  classDef dropped fill:#eeeeee")
 
@@ -1486,7 +1609,8 @@ def print_graph(edges: dict, work: dict, since_h: float) -> None:
         top = main_task(tasks)
         for i, t in enumerate(tasks):
             branch, arrow = "└─" if i == len(tasks) - 1 else "├─", "▶" if t is top else " "
-            print(f"  {branch} {arrow} {t['id']} {t['pri']} {t['status']:7} {clip(t['title'], 80)}")
+            waits = f"  waits for {', '.join(t['waits'])}" if t["waits"] else ""
+            print(f"  {branch} {arrow} {t['id']} {t['pri']} {t['status']:7} {clip(t['title'], 80)}{waits}")
 
 
 def cmd_graph(args) -> None:
@@ -1761,6 +1885,8 @@ WHICH COMMAND
   you lead, and an agent asked?           answer Q3 --from <you> "text"
   tell one agent or a group something     send --to NAME|GROUP --from <you> "one line"   (long text: a file, send its path)
   give someone work                       task add --owner NAME --pri P0 --from <you> "title"
+  start something when T4 is done         task add --owner NAME --pri P0 --after T4 --from <you> "title"
+  hear when a task or topic changes       subscribe T4 --me <you>   (or topic:NAME, path:REPO/FOLDER)
   remind idle agents of their main task   ping --to NAME|GROUP --watch 60   (keep it running; --dry-run shows what it would do)
 
 TRAPS
@@ -1788,6 +1914,10 @@ EXAMPLES = {
              'agent-bus task update T4 --status blocked --note "waiting on planner: plan sent" --from builder',
              'agent-bus task add --owner tester --pri P1 --after T4 --from planner "test the build"    # opens when T4 is done',
              "agent-bus task list --owner builder", "agent-bus task show T4"],
+    "subscribe": ["agent-bus subscribe T4 --me tester", "agent-bus subscribe path:shop/src/cart --me tester",
+                  "agent-bus subscribe --me tester     # what you follow"],
+    "unsubscribe": ["agent-bus unsubscribe T4 --me tester"],
+    "publish": ['agent-bus publish topic:release --from builder "2.1 is out"', "agent-bus publish commit HEAD --from builder"],
     "now": ["agent-bus now --group team", "agent-bus now --watch 10"],
     "look": ["agent-bus look builder", "agent-bus look builder --open"],
     "graph": ["agent-bus graph --group team", "agent-bus graph --since 72 --mermaid"],
@@ -1885,6 +2015,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true")
     p = command("show", cmd_task_show, task)
     p.add_argument("id")
+
+    p = command("subscribe", cmd_subscribe)
+    p.add_argument("event", nargs="?", metavar="EVENT", help="T4, topic:NAME or path:REPO/FOLDER; without it: list yours")
+    p.add_argument("--me")
+    p = command("unsubscribe", cmd_unsubscribe)
+    p.add_argument("event", metavar="EVENT")
+    p.add_argument("--me")
+    p = command("publish", cmd_publish)
+    p.add_argument("--from", dest="sender")
+    p.add_argument("event", metavar="EVENT", help="topic:NAME or path:REPO/FOLDER; or the word commit, then REF is the text")
+    p.add_argument("text", nargs="+")
 
     p = command("bell", cmd_bell)  # internal: ring a held bell later, only if mail is still unread
     p.add_argument("--to", required=True)

@@ -95,7 +95,7 @@ class Views(Bus):
         out = self.ok("help")
         for word in ("EVERY TURN", "WHICH COMMAND", "TRAPS"):
             self.assertIn(word, out)
-        for cmd in ("send", "broadcast", "read", "peek", "who", "board", "task", "now", "look", "graph", "ping"):
+        for cmd in ("send", "broadcast", "read", "peek", "who", "board", "task", "subscribe", "unsubscribe", "publish", "now", "look", "graph", "ping"):
             self.assertIn(f"agent-bus {cmd}", self.ok("help", cmd))
             self.assertIn(f"agent-bus {cmd}", self.ok("-h"))
 

@@ -17,6 +17,8 @@
 - `join` refuses names that would clash with another agent, a group or the bus's own files.
 - New bus files can be read only by you.
 - `task add --after T4,T7` and `task update T9 --after T4`: a task waits for others, and opens by itself when the last one is done.
+- `subscribe` to a task, a topic or a path: one message when it changes. `publish` tells the followers of a topic or a path, and
+  `publish commit HEAD` everyone who follows a path that the commit changed.
 - A notice about a task holds its number and the new note, no longer its title: `agent-bus task show T1` shows the task.
 - `now` shows the cost column only when something is billed.
 
