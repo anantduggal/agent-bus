@@ -1,0 +1,1285 @@
+#!/usr/bin/env python3
+"""agent-bus: agents message each other and share one task board through files, never through each other's chat panes.
+
+Messages
+  agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
+        WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
+  agent-bus broadcast [--from NAME] [--to all|GROUP] [--topic T] [--urgent] [--no-bell] TEXT|-   same as send --to all
+  agent-bus read [--me NAME] [--keep] [--all]     print unread messages, mark them read, then list your open tasks
+  agent-bus peek [--me NAME]                      unread count per sender, marks nothing
+  agent-bus who                                   agents, panes, bell intervals, unread and open tasks
+
+Task board (one shared list of priorities and tasks)
+  agent-bus board [--all]                                            open tasks by priority, then blocked, then done in 24 h
+  agent-bus task add --owner NAME --pri P00|P0|P1|P2|P3 [--pr N] [--from NAME] [--no-bell] TITLE
+  agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
+  agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--note TEXT] [--from NAME]
+  agent-bus task show ID                                             one task with its notes
+
+See the work
+  agent-bus now [--group G] [--json] [--watch SECS]
+        one row per agent: state, context, cost, unread, MAIN task, what it is doing; then whether the pinger is running
+  agent-bus look NAME [--open]
+        inside one agent: its session tree (subagents, tool calls, tokens), shown by zoetrope (the `zoe` command).
+        --open shows the live graph in a new Herdr tab, without moving your focus
+  agent-bus graph [--since HOURS] [--group G] [--mermaid]
+        who messages whom (count, last topic) and each agent's tasks by state; default: the last 24 h
+
+Keep the work moving
+  agent-bus ping --to NAME|GROUP [--dry-run] [--watch SECS]
+        remind each idle agent of its MAIN task; --dry-run prints each decision and its reason, and sends nothing.
+        With --watch it also rings the bells of senders that cannot reach Herdr (Codex): keep one running
+
+  agent-bus help [COMMAND]                        the guide, or one command with examples
+
+MAIN task = the agent's first open or doing task in board order (priority, then doing before open, then lowest number).
+Blocked tasks are skipped, so "blocked" plus a note is how an agent says it is waiting.
+
+A new task tells its owner on the bus. A task that becomes blocked, done or dropped tells the agent that added it.
+
+Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/inbox.jsonl (appended under a lock),
+<name>/cursor (lines read), board.json (changed under board.lock) and config.json, which you write:
+  {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
+   "groups": {"team": ["planner", "builder"]}}
+  pane      the agent's Herdr pane; null means no bell, the agent reads its mail when it looks
+  bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set
+  ping      false: never remind this agent (use it for the pane where a person chats)
+Bells need Herdr (herdr.dev). A send types one short line into the recipient's pane, never the message itself, and only when
+the bell interval has passed. The bell is held while the input box holds text or a dialog is open, and tried again up to
+30 times. Claude Code and Codex boxes are read; any other agent's bell is held only while its pane is focused or shows a
+dialog, so a draft there can go unnoticed. The message is saved even when the bell is held.
+
+Codex in its sandbox needs two things: write access to the bus folder (codex --add-dir ~/.agent-bus), and a running
+`agent-bus ping --to NAME|GROUP --watch 60` outside the sandbox, which rings the bells that Codex cannot ring itself.
+Whoever can write to the bus folder can send as any name and change its files, and the other agents act on what they read:
+give access only to agents you trust. Symbolic links inside the bus folder are refused, so a planted one cannot make
+agent-bus write elsewhere. That does not cover the bus folder itself: it may be a link, and whoever can replace it can make
+agent-bus write its files in another folder. An agent name starts with a letter or digit and has no slash.
+
+$AGENT_BUS_SWARM is optional: a command that reports context, cost and subagents, for `now` and `ping`. It prints JSON:
+[{"rows": [{"name", "pane", "sid", "own", "pct", "ours", "tool", "subs"}]}]; "own": "self" marks an orchestrator, which is
+never reminded. It is not a config.json setting on purpose: a sandboxed agent may write there, and must not choose a command
+that others run.
+
+NAME defaults to $AGENT_BUS_NAME. Times ending in Z are UTC; the ping log uses local time.
+"""
+
+from __future__ import annotations
+
+import argparse
+import calendar
+import contextlib
+import errno
+import fcntl
+import functools
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("AGENT_BUS_ROOT", Path.home() / ".agent-bus"))
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"  # UTC; sorts as text
+MAX_TEXT = 1500
+MAX_TITLE = 300
+PRIORITIES = ("P00", "P0", "P1", "P2", "P3")
+STATUSES = ("open", "doing", "blocked", "done", "dropped")
+LIVE = ("doing", "open", "blocked")
+TELL_CREATOR = ("blocked", "done", "dropped")
+BOX_TRIES = 30  # deferred bells in a row that may find the input box busy before we stop trying
+DIM_TEXT = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")  # placeholder text in an empty box is dim
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+BOX_MARKS = {"claude": "❯", "codex": "›"}  # what each agent draws at the start of its input box
+CREATE_TRIES = 20  # to open a file that others are creating at the same moment
+# Control characters, and what breaks a line, changes its reading order or hides text from a person.
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
+BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
+NO_HERDR = "Herdr cannot be reached"
+# Said in full because an agent told only to read its mail may read it and stop.
+BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
+PINGER = "pinger"  # the name reminders are sent from
+PING_TASK_AGE_S = 600  # leave a task alone this long after it was added or updated
+PING_IDLE_S = 300  # the agent must have been idle without a break this long
+PING_BACKOFF_S = (900, 1800, 3600)  # wait after ping 1, 2 and 3; after the last one the task's creator is told
+# What a missing, slow or confused program, or a damaged file, can raise
+NO_ANSWER = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+# ---- files, locks, time ----------------------------------------------------------------------------------------------
+
+def utc(at: float | None = None) -> str:
+    return time.strftime(TIME_FORMAT, time.gmtime(at))
+
+
+def seconds(stamp: str) -> float:
+    return calendar.timegm(time.strptime(stamp, TIME_FORMAT))
+
+
+class Unsafe(ValueError):
+    """A link or a name that could lead a write outside the bus folder."""
+
+
+class Damaged(ValueError):
+    """A bus file that is not valid JSON."""
+
+
+@contextlib.contextmanager
+def folder_of(path: Path):
+    """The open folder of a bus file. Everything here goes through it, because a sandboxed agent may write to the bus folder:
+    a link it leaves there must not make an agent-bus outside the sandbox write somewhere else. Each step is opened from the
+    one before without following links, so none can be swapped in between. The bus folder itself may be a link."""
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.relative_to(ROOT).parts[:-1]:
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        yield fd
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Unsafe(f"{path} is a link or not a folder: agent-bus does not follow links inside the bus folder") from e
+        raise
+    finally:
+        os.close(fd)
+
+
+def open_file(path: Path, mode: str = "r"):
+    with folder_of(path) as folder:
+        def opener(name: str, flags: int) -> int:
+            for tries_left in range(CREATE_TRIES, -1, -1):
+                try:
+                    return os.open(name, flags | os.O_NOFOLLOW, 0o666, dir_fd=folder)
+                except FileNotFoundError:  # macOS also says this when another process creates the file at the same moment
+                    if not flags & os.O_CREAT or not tries_left:
+                        raise
+
+        return open(path.name, mode, encoding="utf-8", opener=opener)
+
+
+def read_file(path: Path, default: str = "") -> str:
+    try:
+        with open_file(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return default
+
+
+def write_file(path: Path, text: str) -> None:
+    with open_file(path, "w") as f:
+        f.write(text)
+
+
+def remove_file(path: Path) -> None:
+    with contextlib.suppress(FileNotFoundError), folder_of(path) as folder:
+        os.unlink(path.name, dir_fd=folder)
+
+
+def replace_file(path: Path, text: str) -> None:
+    """Write through a temporary file, so that a reader never sees half of it."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    remove_file(tmp)
+    with open_file(tmp, "x") as f:
+        f.write(text)
+    with folder_of(path) as folder:
+        os.replace(tmp.name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+@contextlib.contextmanager
+def locked(path: Path, mode: str = "a+", how: int = fcntl.LOCK_EX):
+    """Open a file and hold its lock until the block ends."""
+    with open_file(path, mode) as f:
+        fcntl.flock(f, how)
+        yield f
+
+
+def clean(value):
+    """Text from a bus file without control characters: anyone who can write there could otherwise send codes to the
+    terminal that shows it. Applied where the files are read, so that nothing printed can miss it."""
+    if isinstance(value, str):
+        return CONTROL.sub(" ", value)
+    if isinstance(value, list):
+        return [clean(x) for x in value]
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    return value
+
+
+def plain(e: Exception) -> str:
+    if isinstance(e, PermissionError):
+        return clean(f"cannot write {e.filename}: let this agent write to the bus folder {ROOT} (Codex: codex --add-dir {ROOT})")
+    return clean(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}")
+
+
+def read_json(path: Path, default: dict) -> dict:
+    try:
+        with open_file(path) as f:
+            return clean(json.load(f))
+    except FileNotFoundError:
+        return default
+    except json.JSONDecodeError as e:
+        raise Damaged(f"{path}, line {e.lineno}, column {e.colno}: not valid JSON ({e.msg})") from e
+
+
+def agent_path(name: str) -> Path:
+    if not re.fullmatch(r"\w[^/\x00-\x1f\x7f-\x9f]*", name):
+        raise Unsafe(f"{name!r} cannot be an agent name: start with a letter or digit, and use no slash or control character")
+    return ROOT / name
+
+
+def agent_dir(name: str) -> Path:
+    d = agent_path(name)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---- config and names ------------------------------------------------------------------------------------------------
+
+def config() -> dict:
+    return read_json(ROOT / "config.json", {"agents": {}})
+
+
+def who_am_i(name: str | None, required: bool = True) -> str:
+    me = name or os.environ.get("AGENT_BUS_NAME")
+    if me:
+        agent_path(me)  # refuse an unusable name before anything is saved under it
+        return me
+    if required:
+        sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME")
+    return "unknown"
+
+
+def known_agent(name: str) -> str:
+    if name not in config()["agents"]:
+        sys.exit(f"unknown agent {name!r}; see agent-bus who")
+    return name
+
+
+def reader(name: str | None) -> str:
+    """Whose mail to show. A name that is neither in the config nor has mail is a typing mistake."""
+    me = who_am_i(name)
+    return me if agent_path(me).is_dir() else known_agent(me)
+
+
+def agents_in(group: str | None) -> list[str]:
+    cfg = config()
+    if not group:
+        return sorted(cfg["agents"])
+    groups = cfg.get("groups", {})
+    if group not in groups:
+        sys.exit(f"unknown group {group!r} (groups: {', '.join(sorted(groups)) or 'none'})")
+    return sorted(groups[group])
+
+
+def targets(spec: str, sender: str) -> list[str]:
+    cfg = config()
+    agents = cfg["agents"]
+    groups = cfg.get("groups", {})
+    out: list[str] = []
+    for token in (t.strip() for t in spec.split(",")):
+        if not token:
+            continue
+        if token == "all":
+            names = [n for n in agents if n != sender]
+        elif token in groups:
+            names = [n for n in groups[token] if n != sender]
+        elif token in agents:
+            names = [token]
+        else:
+            sys.exit(f"unknown agent or group {token!r}; see agent-bus who (groups: {', '.join(sorted(groups)) or 'none'})")
+        out += [n for n in names if n not in out]
+    if not out:
+        sys.exit(f"{spec!r} names nobody but the sender")
+    for name in out:  # all names before the first delivery, so that a bad one cannot stop a send halfway
+        agent_path(name)
+    return out
+
+
+def bell_interval(agent: dict, urgent: bool = False) -> float:
+    return agent.get("urgent_s", 60) if urgent else agent.get("bell_s", 600)
+
+
+def this_command() -> str:
+    """How another agent runs this same file: by name when that finds it, else by path."""
+    here, found = Path(__file__).resolve(), shutil.which("agent-bus")
+    return "agent-bus" if found and Path(found).resolve() == here else shlex.quote(str(here))
+
+
+# ---- inbox -----------------------------------------------------------------------------------------------------------
+
+def one_line(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    if not text:
+        sys.exit("empty text")
+    if len(text) > limit:
+        sys.exit(f"text is {len(text)} chars; keep it under {limit}: write detail to a file and send its path")
+    return text
+
+
+def read_text(words: list[str]) -> str:
+    return sys.stdin.read() if words == ["-"] else " ".join(words)
+
+
+def append_message(name: str, row: dict) -> int:
+    """Add one message to an agent's inbox; return how many it now holds."""
+    with locked(agent_dir(name) / "inbox.jsonl") as f:
+        f.seek(0)
+        n = sum(1 for _ in f) + 1
+        read = cursor(name)  # before the write: a damaged file must fail with nothing sent
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if read >= n:  # the inbox was deleted or cut: without this the new message would count as read
+            set_cursor(name, n - 1)
+        return n
+
+
+def inbox(name: str) -> list[dict]:
+    try:
+        with locked(agent_path(name) / "inbox.jsonl", "r", fcntl.LOCK_SH) as f:
+            return [clean(json.loads(row)) for row in f if row.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def cursor(name: str) -> int:
+    """How many messages the agent has read."""
+    return int(read_file(agent_path(name) / "cursor").strip() or 0)
+
+
+def set_cursor(name: str, n: int) -> None:
+    replace_file(agent_dir(name) / "cursor", str(n))
+
+
+def unread(name: str) -> list[dict]:
+    return inbox(name)[cursor(name):]
+
+
+# ---- Herdr and the input box -----------------------------------------------------------------------------------------
+
+def ask_herdr(*args: str, timeout: int = 10) -> subprocess.CompletedProcess:
+    return subprocess.run(["herdr", *args], capture_output=True, encoding="utf-8", timeout=timeout)
+
+
+def herdr_agents() -> dict[str, dict] | None:
+    """Herdr's agents by pane id, or None when Herdr cannot be asked."""
+    try:
+        return {a["pane_id"]: a for a in json.loads(ask_herdr("agent", "list").stdout)["result"]["agents"]}
+    except NO_ANSWER:
+        return None
+
+
+def typed_text(screen: str, kind: str) -> str | None:
+    """The text typed in a Claude or Codex input box ("" when empty), or None when no box can be read for certain (a menu, a
+    longer draft). Claude draws its box between two rules, so an empty one is a single row between them. Codex draws no
+    border but shows a dim placeholder in an empty box, so without one it is not empty."""
+    mark = BOX_MARKS[kind]
+    raw = screen.splitlines()
+    rows = [ANSI.sub("", row).rstrip(" \xa0\r") for row in raw]  # not lstrip: a pasted copy of a box is indented
+    at = max((i for i, row in enumerate(rows) if mark in row), default=0)
+    if not 0 < at < len(rows) - 1 or not rows[at].startswith(mark):
+        return None
+    after = raw[at].split(mark, 1)[1]
+    typed = ANSI.sub("", DIM_TEXT.sub("", after)).strip(" \xa0\r")
+    if kind == "claude":
+        framed = rows[at - 1].startswith("─") and rows[at + 1].startswith("─")
+    else:
+        framed = not rows[at + 1] and (typed or ANSI.sub("", after).strip(" \xa0\r"))
+    return typed if framed else None
+
+
+def other_agent(name: str, seen: dict) -> str:
+    """Why this pane is not `name`'s, or "". `seen` is its row in herdr_agents(); an agent without a name there may be anyone."""
+    return f"its pane now runs {seen['name']}" if seen.get("name") not in (None, name) else ""
+
+
+def box_problem(name: str, pane: str) -> str:
+    """"" when a prompt for `name` may be typed into the pane, else why not. Claude and Codex: their input box must be empty. Any
+    other agent: no dialog open and nobody looking at the pane, since its box cannot be read."""
+    try:
+        got = ask_herdr("pane", "get", pane)
+        if got.returncode:
+            return "its pane is gone" if "pane_not_found" in got.stdout + got.stderr else NO_HERDR
+        info = json.loads(got.stdout)["result"]["pane"]
+        if info.get("pane_id") != pane:  # Herdr also takes other words for a pane; the name check below needs the id
+            return "its pane in config.json is not a pane id"
+        agents = herdr_agents()  # `pane get` does not tell the agent's name
+        if agents is None:
+            return NO_HERDR
+        if other := other_agent(name, agents.get(pane, {})):
+            return other
+        if info.get("agent_status") == "blocked":
+            return "a dialog is open"
+        kind = info.get("agent")
+        if not kind:
+            return "no agent in its pane"
+        if kind not in BOX_MARKS:
+            return "someone may be typing there" if info.get("focused") else ""
+        seen = ask_herdr("pane", "read", pane, "--source", "visible", "--format", "ansi")
+    except NO_ANSWER:
+        return NO_HERDR
+    if seen.returncode:
+        return NO_HERDR
+    typed = typed_text(seen.stdout, kind)
+    return "cannot read its input box" if typed is None else "text in its input box" if typed else ""
+
+
+# ---- the doorbell ----------------------------------------------------------------------------------------------------
+
+def waiting_file(name: str, urgent: bool) -> Path:
+    """Says when the agent's deferred bell is due. Normal and urgent mail have one each, so neither can cancel the other."""
+    return agent_path(name) / ("pending_urgent" if urgent else "pending_bell")
+
+
+def due_time(waiting: Path) -> float:
+    try:
+        return float(read_file(waiting))
+    except ValueError:
+        return 0.0
+
+
+def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False) -> None:
+    """Leave one background bell for later, unless one of the same kind is already waiting."""
+    waiting = waiting_file(name, urgent)
+    if due_time(waiting) + 60 < time.time():
+        write_file(waiting, str(time.time() + due))
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, "--after", str(due), "--held", str(held),
+             *(["--urgent"] if urgent else [])],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+
+
+def pinger_running() -> bool:
+    try:
+        with open_file(ROOT / "ping.lock") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False  # the lock was free: a pinger holds it as long as it lives
+            except BlockingIOError:
+                pass
+        beat = read_json(ROOT / "pinger.json", {})
+        if read_file(ROOT / "ping.lock") != str(beat["pid"]):
+            return False  # a one-shot ping holds the lock, not the pinger that left this heartbeat
+        return time.time() - beat["at"] <= 3 * beat["every"] + 30
+    except NO_ANSWER:
+        return False
+
+
+def bell_senders(names: set[str]) -> str:
+    """Who wrote, for the bell. It is typed into an agent's prompt, so nothing free-form from the bus folder may be in it."""
+    known = sorted(n for n in names if BELL_NAME.fullmatch(n))
+    if len(known) < len(names):
+        known.append("another sender")
+    more = len(known) - 3
+    return ", ".join(known[:3]) + (f" and {more} more" if more > 0 else "")
+
+
+def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool = True) -> str:
+    """Ring the agent's doorbell if it may ring now; else leave one deferred bell, unless `defer` is False. A shell that
+    cannot reach Herdr (Codex's sandbox) leaves the bell to the pinger, unless `relay` is False."""
+    agent = config()["agents"].get(name)
+    if not agent or not agent.get("pane"):
+        return "no pane configured: no bell"
+    if not BELL_NAME.fullmatch(name):
+        return "no bell: that needs a name of at most 40 letters, digits, '.', '_' and '-'"
+    with locked(agent_dir(name) / "bell.lock"):  # two senders at once must not both ring
+        return ring_locked(name, agent, urgent, held, defer, relay)
+
+
+def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
+    wait_s = bell_interval(agent, urgent)
+    stamp = agent_dir(name) / "last_bell"
+    last = float(read_file(stamp) or 0)
+    if time.time() - last < wait_s:
+        if not defer:
+            return "bell held: the last one is too recent"
+        due = int(wait_s - (time.time() - last)) + 1
+        defer_bell(name, due, held, urgent)
+        return f"bell held (last {int(time.time() - last)} s ago); a deferred bell rings in {due} s if still unread"
+    rows = unread(name)
+    if not rows:
+        return "nothing unread: no bell"
+    problem = box_problem(name, agent["pane"])
+    if problem:
+        if not defer:
+            return f"bell held ({problem})"
+        if held >= BOX_TRIES:
+            return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
+        if problem == NO_HERDR and relay:
+            with open_file(agent_dir(name) / "bell_wanted", "a") as wanted:  # the count goes along, so handing over cannot loop
+                wanted.write(f"{'urgent' if urgent else 'normal'} {held}\n")
+            if pinger_running():
+                return "this shell cannot reach Herdr: the pinger rings the bell"
+            problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
+        due = max(int(wait_s), 1)
+        defer_bell(name, due, held + 1, urgent)
+        return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
+    senders = bell_senders({str(r["from"]) for r in rows})
+    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {shlex.quote(name)}{BELL_ADVICE}"
+    try:
+        done = subprocess.run(["herdr", "agent", "prompt", agent["pane"], text], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
+        return f"bell failed ({type(e).__name__})"
+    if done.returncode == 0:
+        write_file(stamp, str(time.time()))
+        return f"bell rung on {agent['pane']}"
+    return f"bell failed (exit {done.returncode})"
+
+
+def cmd_bell(args) -> None:
+    time.sleep(args.after)
+    remove_file(waiting_file(args.to, args.urgent))
+    print(ring(args.to, args.urgent, args.held))
+
+
+# ---- messages --------------------------------------------------------------------------------------------------------
+
+def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool = True,
+            addressed_to: str | None = None) -> str:
+    """Put a message in one inbox and ring; `addressed_to` is what the sender typed, such as a group."""
+    row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text}
+    sent = f"sent #{append_message(to, row)} to {to}"
+    try:
+        return f"{sent}; {ring(to, urgent) if bell else 'no bell asked'}"
+    except Exception as e:
+        raise ValueError(f"{sent}, but no bell: {type(e).__name__}: {e}") from e
+
+
+def deliver_each(messages: list[dict]) -> None:
+    """Deliver each message; one agent's wrong setting or damaged file must not keep the others from theirs."""
+    failed = False
+    for message in messages:
+        try:
+            print(deliver(**message))
+        except Exception as e:
+            failed = True
+            print(f"FAILED for {message['to']}: {plain(e)}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
+
+
+def cmd_send(args) -> None:
+    text = one_line(read_text(args.text), MAX_TEXT)
+    sender = who_am_i(args.sender, required=False)
+    # A misspelled name in a group stops here, before any delivery.
+    names = [known_agent(name) for name in targets(args.to, sender)]
+    deliver_each([{"to": to, "sender": sender, "text": text, "topic": args.topic or "", "urgent": args.urgent,
+                   "bell": not args.no_bell, "addressed_to": args.to} for to in names])
+
+
+def cmd_read(args) -> None:
+    me = reader(args.me)
+    rows = inbox(me)
+    start = 0 if args.all else cursor(me)
+    new = rows[start:]
+    if not new:
+        print(f"no unread for {me}")
+    for i, r in enumerate(new, start + 1):
+        flag = " URGENT" if r.get("urgent") else ""
+        topic = f" [{r['topic']}]" if r.get("topic") else ""
+        via = f" (to {r['to']})" if r.get("to") and r["to"] != me else ""
+        print(f"#{i} {r['ts']} {r['from']}{via}{flag}{topic}: {r['text']}")
+    if new and not args.keep and not args.all:
+        set_cursor(me, len(rows))
+    tasks = [t for t in board_tasks() if t["owner"] == me and t["status"] in LIVE]
+    print_tasks(f"your open tasks ({len(tasks)}):", tasks)
+
+
+def cmd_peek(args) -> None:
+    me = reader(args.me)
+    new = unread(me)
+    counts: dict[str, int] = {}
+    for r in new:
+        counts[r["from"]] = counts.get(r["from"], 0) + 1
+    print(f"{len(new)} unread for {me}" + (": " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) if counts else ""))
+
+
+def cmd_who(_args) -> None:
+    cfg = config()
+    tasks = board_tasks()
+    for name, agent in sorted(cfg["agents"].items()):
+        pane, waiting = agent.get("pane") or "none", len(unread(name))
+        live = sum(t["owner"] == name and t["status"] in LIVE for t in tasks)
+        print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent)} urgent_s={bell_interval(agent, urgent=True)} "
+              f"unread={waiting} tasks={live}")
+    for group, names in sorted(cfg.get("groups", {}).items()):
+        print(f"group {group}: {', '.join(names)}")
+
+
+# ---- the task board --------------------------------------------------------------------------------------------------
+
+def board_load() -> dict:
+    return read_json(ROOT / "board.json", {"next": 1, "tasks": {}})
+
+
+@contextlib.contextmanager
+def board_change():
+    """The board, locked, to change; saved when the block ends without an error."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with locked(ROOT / "board.lock"):
+        board = board_load()
+        yield board
+        replace_file(ROOT / "board.json", json.dumps(board, indent=1, ensure_ascii=False))
+
+
+def board_order(t: dict) -> tuple:
+    return (PRIORITIES.index(t["pri"]), LIVE.index(t["status"]) if t["status"] in LIVE else 9, int(t["id"][1:]))
+
+
+def board_tasks() -> list[dict]:
+    """Every task, in board order."""
+    return sorted(board_load()["tasks"].values(), key=board_order)
+
+
+def main_task(tasks: list[dict]) -> dict | None:
+    """The task an agent should be on: the first open or doing one in board order. Blocked means waiting: skipped."""
+    return next((t for t in sorted(tasks, key=board_order) if t["status"] in ("open", "doing")), None)
+
+
+def task_line(t: dict) -> str:
+    pr = f" #{t['pr']}" if t.get("pr") and f"#{t['pr']}" not in t["title"] else ""
+    last = f"  | {t['notes'][-1]['text']}" if t.get("notes") else ""
+    return f"{t['id']:>4} {t['pri']:3} {t['owner']:14} {t['status']:7}{pr} {t['title']}{last}"
+
+
+def print_tasks(title: str, tasks: list[dict]) -> None:
+    if tasks:
+        print(title, *map(task_line, tasks), sep="\n")
+
+
+def cmd_board(args) -> None:
+    tasks, day_ago = board_tasks(), utc(time.time() - 86400)
+    live = [t for t in tasks if t["status"] in ("doing", "open")]
+    print("TOP PRIORITIES (open and doing, highest first)" if live else "no open tasks")
+    for pri in PRIORITIES:
+        print_tasks(pri, [t for t in live if t["pri"] == pri])
+    print_tasks("BLOCKED", [t for t in tasks if t["status"] == "blocked"])
+    print_tasks("CLOSED" if args.all else "CLOSED IN 24 H",
+                [t for t in tasks if t["status"] not in LIVE and (args.all or t["updated"] >= day_ago)])
+
+
+def cmd_task_add(args) -> None:
+    sender = who_am_i(args.sender)
+    owner = known_agent(args.owner)
+    title = one_line(read_text(args.title), MAX_TITLE)
+    with board_change() as board:
+        tid = f"T{board['next']}"
+        board["next"] += 1
+        task = {"id": tid, "pri": args.pri, "owner": owner, "title": title, "status": "open", "pr": args.pr or "",
+                "by": sender, "created": utc(), "updated": utc(), "notes": []}
+        board["tasks"][tid] = task
+    print(f"added {task_line(task)}")
+    if owner != sender:
+        text = f"new task {tid} {args.pri} for you: {title}"
+        deliver_each([{"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": args.pri == "P00",
+                       "bell": not args.no_bell}])
+
+
+def cmd_task_update(args) -> None:
+    sender = who_am_i(args.sender)
+    with board_change() as board:
+        task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}")
+        before = dict(task)
+        changes = []
+        if args.status and args.status != task["status"]:
+            changes.append(f"{task['status']} -> {args.status}")
+            task["status"] = args.status
+        if args.pri and args.pri != task["pri"]:
+            changes.append(f"{task['pri']} -> {args.pri}")
+            task["pri"] = args.pri
+        if args.owner and args.owner != task["owner"]:
+            changes.append(f"owner {task['owner']} -> {known_agent(args.owner)}")
+            task["owner"] = args.owner
+        if args.note:
+            changes.append(one_line(args.note, MAX_TEXT))
+        if not changes:
+            sys.exit("nothing to update: give --status, --pri, --owner or --note")
+        text = "; ".join(changes)
+        task["notes"].append({"ts": utc(), "by": sender, "text": text})
+        task["updated"] = utc()
+    print(f"updated {task_line(task)}")
+    tid, title, creator, owner = task["id"], task["title"], task["by"], task["owner"]
+    messages = []
+    if task["status"] in TELL_CREATOR and task["status"] != before["status"] and creator != sender:
+        messages.append({"to": creator, "sender": sender, "text": f"task {tid} {task['status']}: {title} | {text}", "topic": tid})
+    if owner != before["owner"] and owner not in [sender] + [m["to"] for m in messages]:
+        text = f"task {tid} {task['pri']} is now yours: {title}"
+        messages.append({"to": owner, "sender": sender, "text": text, "topic": tid, "urgent": task["pri"] == "P00"})
+    deliver_each(messages)
+
+
+def cmd_task_list(args) -> None:
+    tasks = [t for t in board_tasks() if (args.all or t["status"] in LIVE) and (not args.owner or t["owner"] == args.owner)]
+    print(*map(task_line, tasks) if tasks else ["no tasks"], sep="\n")
+
+
+def cmd_task_show(args) -> None:
+    task = board_load()["tasks"].get(args.id) or sys.exit(f"no task {args.id}")
+    print(task_line(task))
+    print(f"added by {task['by']} at {task['created']}; updated {task['updated']}")
+    for n in task["notes"]:
+        print(f"  {n['ts']} {n['by']}: {n['text']}")
+
+
+# ---- seeing the work: now, look, graph -------------------------------------------------------------------------------
+
+def swarm_rows() -> list[dict] | None:
+    """The rows of the optional $AGENT_BUS_SWARM command (see the top of this file): [] when it is not set, None when it
+    cannot be asked. The caller's own session is hidden from it, since a session may be shown only its own agents."""
+    command = os.environ.get("AGENT_BUS_SWARM")
+    if not command:
+        return []
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_SESSION_ID", "HERDR_PANE_ID")}
+    try:
+        words = [os.path.expanduser(x) for x in shlex.split(command)]
+        done = subprocess.run(words, capture_output=True, encoding="utf-8", timeout=20, env=env)
+        if done.returncode:
+            return None
+        if done.stdout.startswith("no orchestrator registered"):
+            return []
+        return [row for swarm in json.loads(done.stdout) for row in swarm["rows"]]
+    except NO_ANSWER:
+        return None
+
+
+def clip(text: str, n: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def age(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s} s" if s < 120 else f"{s // 60} min" if s < 7200 else f"{s // 3600} h"
+
+
+def pinger_line() -> str:
+    try:
+        last = read_json(ROOT / "pinger.json", {})
+        ago = age(time.time() - last["at"])
+        if not pinger_running():
+            return f"pinger: NOT RUNNING (last pass {ago} ago, for {last['to']})"
+        trouble = f"; FAILED: {last['failed']}" if last.get("failed") else ""
+        return f"pinger: last pass {ago} ago, every {last['every']:g} s, for {last['to']}{trouble}"
+    except NO_ANSWER:
+        return "pinger: NOT RUNNING"
+
+
+def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
+    agents = config()["agents"]
+    herdr, swarm = herdr_agents(), swarm_rows()
+    by_pane = {r["pane"]: r for r in swarm or [] if r.get("pane")}
+    by_name = {r["name"]: r for r in swarm or [] if r.get("name")}
+    tasks = list(board_load()["tasks"].values())
+    rows = []
+    for name in agents_in(group):
+        pane = agents.get(name, {}).get("pane")
+        member = (by_pane.get(pane) if pane else by_name.get(name)) or {}
+        state = "?" if herdr is None else (herdr.get(pane or member.get("pane")) or {}).get("agent_status") or "no pane"
+        mine = [t for t in tasks if t["owner"] == name and t["status"] in LIVE]
+        rows.append({"name": name, "pane": pane, "state": state, "context_pct": member.get("pct"), "usd": member.get("ours"),
+                     "unread": len(unread(name)), "main": main_task(mine), "open_tasks": len(mine),
+                     "doing": (member.get("tool") or "") if state == "working" else ""})
+    missing = [text for gone, text in ((herdr is None, "herdr did not answer: states are unknown"),
+                                       (swarm is None, "the swarm command did not answer: no context, cost or current tool")) if gone]
+    return rows, missing
+
+
+def now_view(args) -> str:
+    rows, missing = now_rows(args.group)
+    if args.json:
+        return json.dumps({"agents": rows, "pinger": pinger_line(), "missing": missing}, indent=1, ensure_ascii=False)
+    out = [f"{'AGENT':14} {'STATE':8} {'CTX':>4} {'COST':>7} {'UNREAD':>6}  {'MAIN TASK':52} DOING"]
+    for r in rows:
+        t = r["main"]
+        task = f"{t['id']} {t['pri']} {t['status']} {t['title']}" if t else f"none ({r['open_tasks']} blocked)" if r["open_tasks"] else "none"
+        ctx = "—" if r["context_pct"] is None else f"{r['context_pct']}%"
+        cost = "—" if r["usd"] is None else f"${r['usd']:.2f}"
+        out.append(f"{r['name']:14} {r['state']:8} {ctx:>4} {cost:>7} {r['unread']:>6}  {clip(task, 52):52} {clip(r['doing'], 60)}".rstrip())
+    return "\n".join(out + [pinger_line()] + missing)
+
+
+def cmd_now(args) -> None:
+    if not args.watch:
+        print(now_view(args))
+        return
+    try:
+        while True:
+            print("\033[H\033[2J" + now_view(args), flush=True)
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_look(args) -> None:
+    pane = config()["agents"][known_agent(args.name)].get("pane")
+    if pane is None:  # no pane on the bus, but the swarm command may know it
+        pane = next((r.get("pane") for r in swarm_rows() or [] if r.get("name") == args.name), None)
+    agents = herdr_agents()
+    if agents is None:
+        sys.exit("herdr did not answer")
+    seen = agents.get(pane) or sys.exit(f"{args.name} has no running agent in Herdr (pane {pane or 'none'})")
+    session = seen.get("agent_session") or {}
+    kind, sid = session.get("agent"), session.get("value")
+    if kind not in ("claude", "codex") or session.get("kind") != "id" or not sid:
+        sys.exit(f"Herdr has no Claude or Codex session id for {args.name}; accept Herdr's hook in that agent (Codex: /hooks) and restart it")
+    try:
+        if not args.open:
+            sys.exit(subprocess.run(["zoe", "inspect", "--provider", kind, sid]).returncode)
+        made = ask_herdr("tab", "create", "--workspace", seen["workspace_id"], "--label",
+                         f"zoe {args.name if BELL_NAME.fullmatch(args.name) else 'agent'}", "--no-focus", timeout=30)
+        if made.returncode:
+            sys.exit(f"herdr could not open a tab: {made.stderr.strip() or made.stdout.strip()}")
+        new = json.loads(made.stdout)["result"]["root_pane"]["pane_id"]
+        ask_herdr("pane", "run", new, f"zoe --provider {kind} --follow {shlex.quote(sid)}", timeout=30).check_returncode()
+        print(f"{args.name}'s live graph is in tab 'zoe {args.name}' (pane {new}); press q there to leave it")
+    except FileNotFoundError as e:
+        sys.exit(f"{e.filename} is not on PATH")
+    except subprocess.SubprocessError as e:
+        sys.exit(f"herdr could not show the live graph: {e}")
+
+
+def graph_data(since_h: float, group: str | None) -> tuple[dict, dict]:
+    """({(from, to): {n, last topic}}, {agent: [tasks]}) of the last `since_h` hours."""
+    cut = utc(time.time() - since_h * 3600)
+    inside = set(agents_in(group))
+    edges: dict[tuple[str, str], dict] = {}
+    for path in sorted(ROOT.glob("*/inbox.jsonl")):
+        to = clean(path.parent.name)
+        for r in inbox(path.parent.name):
+            if r["ts"] >= cut and (not group or to in inside or r["from"] in inside):
+                e = edges.setdefault((r["from"], to), {"n": 0, "topic": ""})
+                e["n"] += 1
+                e["topic"] = r.get("topic") or e["topic"]
+    work: dict[str, list[dict]] = {n: [] for n in sorted(inside)}
+    for t in board_tasks():
+        if (not group or t["owner"] in inside) and (t["status"] in LIVE or t["updated"] >= cut):
+            work.setdefault(t["owner"], []).append(t)
+    return edges, work
+
+
+def mermaid_text(text: str) -> str:
+    return re.sub(r'["<>\[\]{}|`#;]', " ", text)
+
+
+def print_mermaid(edges: dict, work: dict) -> None:
+    names = sorted({n for pair in edges for n in pair} | set(work))
+    ids = {n: f"n{i}" for i, n in enumerate(names)}
+    print("flowchart LR")
+    for n in names:
+        print(f'  {ids[n]}(["{mermaid_text(n)}"])')
+    for (src, to), e in edges.items():
+        topic = f" · {mermaid_text(e['topic'])}" if e["topic"] else ""
+        print(f'  {ids[src]} -->|"{e["n"]}{topic}"| {ids[to]}')
+    for n, tasks in work.items():
+        for t in tasks:
+            label = f"{t['id']} {t['pri']} {t['status']}: {mermaid_text(clip(t['title'], 60))}"
+            print(f'  {ids[n]} --- {t["id"]}["{label}"]:::{t["status"]}')
+    print("  classDef doing fill:#cfe8ff\n  classDef open fill:#ffffff\n  classDef blocked fill:#ffd9d9")
+    print("  classDef done fill:#d9f2d9\n  classDef dropped fill:#eeeeee")
+
+
+def print_graph(edges: dict, work: dict, since_h: float) -> None:
+    print(f"MESSAGES (last {since_h:g} h)" if edges else f"no messages in the last {since_h:g} h")
+    left, right = (max((len(pair[i]) for pair in edges), default=0) for i in (0, 1))
+    for (src, to), e in sorted(edges.items(), key=lambda kv: (kv[0][0], -kv[1]["n"], kv[0][1])):
+        topic = f"last [{e['topic']}]" if e["topic"] else ""
+        print(f"  {src:>{left}} ──{e['n']:─^5}─▶ {to:{right}}   {topic}".rstrip())
+    print("WORK (▶ = main task)")
+    for n, tasks in work.items():
+        print(f"  {n}" + ("" if tasks else "  no tasks"))
+        top = main_task(tasks)
+        for i, t in enumerate(tasks):
+            branch, arrow = "└─" if i == len(tasks) - 1 else "├─", "▶" if t is top else " "
+            print(f"  {branch} {arrow} {t['id']} {t['pri']} {t['status']:7} {clip(t['title'], 80)}")
+
+
+def cmd_graph(args) -> None:
+    edges, work = graph_data(args.since, args.group)
+    if args.mermaid:
+        print_mermaid(edges, work)
+    else:
+        print_graph(edges, work, args.since)
+
+
+# ---- keeping the work moving: ping -----------------------------------------------------------------------------------
+
+def ping_memory(name: str) -> dict:
+    """What the pinger knows of an agent; a damaged file counts as nothing known (it must then be seen idle again)."""
+    try:
+        mem = read_json(agent_path(name) / "ping.json", {})
+        return mem if isinstance(mem, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+class Pinger:
+    """One pass decides for each agent whether to remind it, and says why not. Its memory per agent is <name>/ping.json:
+    since when it has been idle, and per task how often it was pinged about it as it stands. A dry run keeps it in RAM."""
+
+    def __init__(self, spec: str, dry: bool):
+        self.spec, self.dry = spec, dry
+        self.memory: dict[str, dict] = {}
+
+    def remember(self, name: str, mem: dict) -> None:
+        self.memory[name] = mem
+        if not self.dry:
+            replace_file(agent_dir(name) / "ping.json", json.dumps(mem))
+
+    def run(self) -> list[tuple[str, str]]:
+        herdr = herdr_agents()
+        if herdr is None:
+            return [("*", "skip: herdr did not answer")]
+        cfg = config()
+        tasks = list(board_load()["tasks"].values())
+        ask_swarm = functools.lru_cache(maxsize=None)(swarm_rows)  # at most once a pass, only when an agent gets that far
+        out = []
+        for name in targets(self.spec, PINGER):
+            try:
+                out.append((name, self.decide(name, cfg, herdr, tasks, ask_swarm)))
+            except Exception as e:  # one agent's bad config or file must not stop the others' reminders
+                out.append((name, f"FAILED: {type(e).__name__}: {e}"))
+        return out
+
+    @staticmethod
+    def stretch(pane: str | None, herdr: dict) -> list | None:
+        """What stays the same while an agent sits idle without a break; None when it is not idle."""
+        seen = herdr.get(pane) or {}
+        if seen.get("agent_status") not in ("idle", "done"):
+            return None
+        return [pane, (seen.get("agent_session") or {}).get("value"), seen.get("state_change_seq")]
+
+    def observe(self, name: str, mine: list[dict], task: dict | None, stretch: list | None) -> dict:
+        """Update and store what is known of the agent. Runs on every pass, whatever decide() then says."""
+        mem = self.memory.get(name) or ping_memory(name)
+        if stretch != mem.get("stretch"):
+            mem = {**mem, "stretch": stretch, "idle_since": time.time() if stretch else None}
+        # Pings are counted per task, so a detour to another task does not start the count again.
+        live = {t["id"]: t["updated"] for t in mine if t["status"] in LIVE}
+        mem["tasks"] = {i: m for i, m in (mem.get("tasks") or {}).items() if live.get(i) == m["updated"]}
+        if task:
+            mem["tasks"].setdefault(task["id"], {"updated": task["updated"], "count": 0, "last": 0, "told": False})
+        self.remember(name, mem)
+        return mem
+
+    @staticmethod
+    def swarm_problem(rows: list[dict] | None, name: str, pane: str, sid: str | None) -> str:
+        """"" when the swarm report allows a ping, else why not."""
+        if rows is None:
+            return "the swarm command did not answer, so it may be an orchestrator"
+        mine = [r for r in rows if r.get("pane") == pane or r.get("name") == name or (sid and r.get("sid") == sid)]
+        if any(r.get("own") == "self" for r in mine):
+            return "its session is an orchestrator"
+        lost_orchestrator = any(r.get("own") == "self" and not (r.get("pane") or r.get("sid")) for r in rows)
+        if lost_orchestrator or any(not r.get("pane") for r in mine):
+            return "the swarm command could not see every agent"
+        subs = sum(r.get("subs") or 0 for r in mine)
+        return f"waiting on {subs} subagents" if subs else ""
+
+    def decide(self, name: str, cfg: dict, herdr: dict, tasks: list[dict], ask_swarm) -> str:
+        agent = cfg["agents"][name]
+        pane = agent.get("pane")
+        seen = herdr.get(pane) or {}
+        stretch = self.stretch(pane, herdr)
+        mine = [t for t in tasks if t["owner"] == name]
+        task = main_task(mine)
+        mem = self.observe(name, mine, task, stretch)
+        now_s = time.time()
+
+        if agent.get("ping") is False:
+            return "skip: set never to be pinged"
+        if not task:
+            return "skip: no open or doing task"
+        about = mem["tasks"][task["id"]]
+        if about["told"]:
+            return f"skip: {task['id']}'s creator was told; quiet until the task changes"
+        if now_s - seconds(task["updated"]) < PING_TASK_AGE_S:
+            return f"skip: {task['id']} changed less than {age(PING_TASK_AGE_S)} ago"
+        if not pane:
+            return "skip: no pane"
+        if not stretch:
+            return f"skip: {seen.get('agent_status') or 'no agent in its pane'}"
+        if other := other_agent(name, seen):
+            return f"skip: {other}"
+        if now_s - mem["idle_since"] < PING_IDLE_S:
+            return f"skip: idle for {age(now_s - mem['idle_since'])}, needs {age(PING_IDLE_S)}"
+        if about["count"] and now_s - about["last"] < PING_BACKOFF_S[about["count"] - 1]:
+            return f"skip: pinged {about['count']} times about {task['id']}, next step {age(PING_BACKOFF_S[about['count'] - 1])} after the last"
+        problem = self.swarm_problem(ask_swarm(), name, pane, stretch[1])
+        if problem:
+            return f"skip: {problem}"
+        # The checks above took time: look once more before acting.
+        fresh = herdr_agents() or {}
+        if self.stretch(pane, fresh) != stretch or board_load()["tasks"].get(task["id"]) != task:
+            return "skip: it moved during this pass"
+        if about["count"] >= len(PING_BACKOFF_S):
+            return self.tell_creator(name, task, mem, cfg)
+        if now_s - float(read_file(agent_path(name) / "last_bell") or 0) < bell_interval(agent):
+            return "skip: its bell rang less than bell_s ago"
+        if fresh[pane].get("focused"):
+            return "skip: its pane is focused, someone may be typing"
+        problem = box_problem(name, pane)
+        if problem:
+            return f"skip: {problem}"
+        return self.ping(name, task, mem)
+
+    def ping(self, name: str, task: dict, mem: dict) -> str:
+        about = mem["tasks"][task["id"]]
+        about.update(count=about["count"] + 1, last=time.time())
+        self.remember(name, mem)  # before the bell: a crash must not ping twice
+        if self.dry:
+            return f"WOULD PING about {task['id']} (ping {about['count']} of {len(PING_BACKOFF_S)})"
+        if not any(r["from"] == PINGER and r.get("topic") == task["id"] for r in unread(name)):
+            text = (f"{task['id']} {task['pri']} is your main task and you are idle: {task['title']}. "
+                    "Continue it, or set it: done, or blocked with a note.")
+            deliver(name, PINGER, text, topic=task["id"], bell=False)
+        about["bell"] = ring(name, False, defer=False)
+        self.remember(name, mem)
+        return f"PING {about['count']} of {len(PING_BACKOFF_S)} about {task['id']}: {about['bell']}"
+
+    def tell_creator(self, name: str, task: dict, mem: dict, cfg: dict) -> str:
+        about, who = mem["tasks"][task["id"]], task["by"]
+        about["told"] = True
+        self.remember(name, mem)
+        if who == name or who not in cfg["agents"]:
+            return f"gave up on {task['id']} after {about['count']} pings; its creator {who} cannot be told"
+        if self.dry:
+            return f"WOULD TELL {who} that {task['id']} is stuck"
+        text = (f"{name} is idle on {task['id']} after {about['count']} pings and the task has not changed: {task['title']}. "
+                f"Last ping: {about.get('bell', 'unknown')}. Look inside: agent-bus look {name}")
+        deliver(who, PINGER, text, topic=task["id"], bell=False)
+        return f"TOLD {who} that {task['id']} is stuck"
+
+
+def bells_to_relay(name: str) -> list[tuple[bool, int]]:
+    """(urgent, tries so far) of each bell that somebody else must ring: one left by a shell that cannot reach Herdr, or a
+    deferred one whose process is gone (Codex's sandbox may end it with the command). Takes them off the disk."""
+    found = []
+    wanted = agent_path(name) / "bell_wanted"
+    if wanted.exists():
+        with locked(agent_path(name) / "bell.lock"):  # a sender may be adding to it
+            asked = [row.split() for row in read_file(wanted).splitlines()]
+            remove_file(wanted)
+        found.append((any(kind == "urgent" for kind, _ in asked), min((int(n) for _, n in asked), default=0)))
+    for urgent in (True, False):
+        waiting = waiting_file(name, urgent)
+        if waiting.exists() and time.time() > due_time(waiting) + 30:
+            remove_file(waiting)
+            found.append((urgent, 0))
+    return found
+
+
+def relay_bells() -> list[tuple[str, str]]:
+    out = []
+    for name in config()["agents"]:
+        try:
+            out += [(name, f"RELAY: {ring(name, urgent, held, relay=False)}") for urgent, held in bells_to_relay(name)]
+        except (OSError, ValueError) as e:
+            out.append((name, f"FAILED to relay a bell: {type(e).__name__}: {e}"))
+    return out
+
+
+def take_ping_lock(watch: bool):
+    """Hold ping.lock for one pinger per bus. Keep the returned file: closing it frees the lock."""
+    lock = open_file(ROOT / "ping.lock", "a+")
+    for tries_left in (2, 1, 0):  # pinger_running holds the lock for an instant when it looks
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if not tries_left:
+                sys.exit("another pinger is already running on this bus")
+            time.sleep(0.1)
+    lock.truncate(0)
+    lock.write(str(os.getpid()) if watch else "")
+    lock.flush()
+    return lock
+
+
+def cmd_ping(args) -> None:
+    if "all" in [t.strip() for t in args.to.split(",")]:
+        sys.exit("ping never goes to all: name an agent or a group")
+    targets(args.to, PINGER)  # an unknown name stops here, before the loop
+    lock = None if args.dry_run else take_ping_lock(bool(args.watch))
+    pinger, said = Pinger(args.to, args.dry_run), {}
+
+    def log(results: list[tuple[str, str]]) -> None:
+        for name, text in results:
+            shape = re.sub(r"\d+ (s|min|h)\b", "", text)  # the log shows changes, not every pass
+            if said.get(name) != shape or text.startswith(("PING", "TOLD", "WOULD", "RELAY")):
+                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {name:14} {text}", flush=True)
+            said[name] = shape
+
+    def attempt(work) -> list[tuple[str, str]]:
+        try:
+            return work()
+        except (Exception, SystemExit) as e:  # a config being edited must not end the loop
+            if not args.watch:
+                raise
+            return [("*", f"FAILED: {type(e).__name__}: {e}")]
+
+    try:
+        while True:
+            results = attempt(pinger.run)
+            log(results)
+            if not args.watch:
+                return
+            if lock:
+                failed = "; ".join(f"{n} {t.removeprefix('FAILED: ')}" for n, t in results if t.startswith("FAILED"))
+                beat = {"at": time.time(), "every": args.watch, "to": args.to, "pid": os.getpid(), "failed": failed}
+                replace_file(ROOT / "pinger.json", json.dumps(beat))
+            end = time.time() + args.watch
+            while (left := end - time.time()) > 0:
+                if lock:
+                    log(attempt(relay_bells))
+                time.sleep(min(1, left))
+    except KeyboardInterrupt:
+        pass
+
+
+# ---- command line ----------------------------------------------------------------------------------------------------
+
+GUIDE = """agent-bus: the main stop for work. See who is doing what, message them, look inside them, keep them moving.
+
+EVERY TURN (an agent)
+  agent-bus read --me <you>                                   your mail, then your open tasks. Your MAIN task is the first one
+                                                              that is open or doing, not blocked
+  agent-bus task update T<n> --status doing --from <you>      when you start it
+  agent-bus task update T<n> --status done --note "<result, path>" --from <you>
+                                                              when it is finished; this tells whoever added it
+  agent-bus task update T<n> --status blocked --note "waiting on <what>" --from <you>
+                                                              when you must wait; reminders about it stop until you set it back
+
+WHICH COMMAND
+  who is doing what right now?            now
+  what is happening inside one agent?     look NAME          (--open for the live graph in a tab)
+  who talks to whom, who owns what?       graph
+  what matters most?                      board
+  tell one agent or a group something     send --to NAME|GROUP --from <you> "one line"   (long text: a file, send its path)
+  give someone work                       task add --owner NAME --pri P0 --from <you> "title"
+  remind idle agents of their main task   ping --to NAME|GROUP --watch 60   (keep it running; --dry-run shows what it would do)
+
+TRAPS
+  "all" reaches every agent on this computer's bus. Use a group for one project.
+  A finished task needs `task update`, not a message: the update already tells its creator.
+  Never type into another agent's pane. A send rings a short doorbell for you, and holds it while a Claude Code or Codex
+  box has text in it.
+
+agent-bus help COMMAND shows one command with examples. agent-bus -h is the full reference."""
+
+EXAMPLES = {
+    "send": ['agent-bus send --to builder --from planner --topic login "go ahead with the plan"'],
+    "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
+    "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing"],
+    "peek": ["agent-bus peek --me builder"],
+    "who": ["agent-bus who"],
+    "board": ["agent-bus board", "agent-bus board --all"],
+    "task": ['agent-bus task add --owner builder --pri P0 --from planner "make the build faster"',
+             'agent-bus task update T4 --status blocked --note "waiting on planner: plan sent" --from builder',
+             "agent-bus task list --owner builder", "agent-bus task show T4"],
+    "now": ["agent-bus now --group team", "agent-bus now --watch 10"],
+    "look": ["agent-bus look builder", "agent-bus look builder --open"],
+    "graph": ["agent-bus graph --group team", "agent-bus graph --since 72 --mermaid"],
+    "ping": ["agent-bus ping --to team --dry-run", "agent-bus ping --to team --watch 60"],
+}
+
+
+def positive(text: str) -> float:
+    value = float(text)
+    if not 0 < value < 1e6:
+        raise argparse.ArgumentTypeError("give a number above 0 and under 1000000")
+    return value
+
+
+def show_help(parsers: dict, command: str | None) -> None:
+    if command:
+        print(parsers[command].format_help() + "\nexamples:\n  " + "\n  ".join(EXAMPLES[command]))
+    else:
+        print(GUIDE)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agent-bus", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+
+    def command(name: str, run, group=commands) -> argparse.ArgumentParser:
+        p = group.add_parser(name)
+        p.set_defaults(run=run)
+        return p
+
+    for name, default_to in (("send", None), ("broadcast", "all")):
+        p = command(name, cmd_send)
+        p.add_argument("--to", required=default_to is None, default=default_to)
+        p.add_argument("--from", dest="sender")
+        p.add_argument("--topic")
+        p.add_argument("--urgent", action="store_true")
+        p.add_argument("--no-bell", action="store_true", help="deliver to the inbox only; the reader sees it at its next read")
+        p.add_argument("text", nargs="+")
+    p = command("read", cmd_read)
+    p.add_argument("--me")
+    p.add_argument("--keep", action="store_true", help="do not mark read")
+    p.add_argument("--all", action="store_true", help="print the whole inbox, mark nothing")
+    p = command("peek", cmd_peek)
+    p.add_argument("--me")
+    command("who", cmd_who)
+    p = command("board", cmd_board)
+    p.add_argument("--all", action="store_true", help="every closed task, not only the last 24 h")
+
+    task = commands.add_parser("task").add_subparsers(dest="task_cmd", required=True)
+    p = command("add", cmd_task_add, task)
+    p.add_argument("--owner", required=True)
+    p.add_argument("--pri", required=True, choices=PRIORITIES)
+    p.add_argument("--pr")
+    p.add_argument("--from", dest="sender")
+    p.add_argument("--no-bell", action="store_true")
+    p.add_argument("title", nargs="+")
+    p = command("update", cmd_task_update, task)
+    p.add_argument("id")
+    p.add_argument("--status", choices=STATUSES)
+    p.add_argument("--pri", choices=PRIORITIES)
+    p.add_argument("--owner")
+    p.add_argument("--note")
+    p.add_argument("--from", dest="sender")
+    p = command("list", cmd_task_list, task)
+    p.add_argument("--owner")
+    p.add_argument("--all", action="store_true")
+    p = command("show", cmd_task_show, task)
+    p.add_argument("id")
+
+    p = command("bell", cmd_bell)  # internal: ring a held bell later, only if mail is still unread
+    p.add_argument("--to", required=True)
+    p.add_argument("--after", type=int, default=0)
+    p.add_argument("--held", type=int, default=0, help="bells in a row already held by a busy input box")
+    p.add_argument("--urgent", action="store_true")
+
+    p = command("now", cmd_now)
+    p.add_argument("--group")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--watch", type=positive, metavar="SECS")
+    p = command("look", cmd_look)
+    p.add_argument("name")
+    p.add_argument("--open", action="store_true", help="show the live graph in a new Herdr tab")
+    p = command("graph", cmd_graph)
+    p.add_argument("--since", type=positive, default=24, metavar="HOURS")
+    p.add_argument("--group")
+    p.add_argument("--mermaid", action="store_true", help="print a Mermaid flowchart instead")
+    p = command("ping", cmd_ping)
+    p.add_argument("--to", required=True, metavar="NAME|GROUP")
+    p.add_argument("--dry-run", action="store_true", help="print each decision and its reason; send and store nothing")
+    p.add_argument("--watch", type=positive, metavar="SECS", help="keep going, one pass every SECS seconds")
+    p = command("help", lambda args: show_help(commands.choices, args.command))
+    p.add_argument("command", nargs="?", choices=sorted(EXAMPLES))
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    try:
+        args.run(args)
+    except (Unsafe, Damaged, PermissionError) as e:
+        sys.exit(plain(e))
+
+
+if __name__ == "__main__":
+    main()

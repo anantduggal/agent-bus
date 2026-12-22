@@ -1,0 +1,371 @@
+$ agent-bus who
+a                pane=w1:p1    bell_s=600 urgent_s=60 unread=0 tasks=0
+b                pane=w1:p2    bell_s=600 urgent_s=60 unread=0 tasks=0
+boss             pane=none     bell_s=600 urgent_s=60 unread=0 tasks=0
+group g: a, b
+[exit 0]
+
+$ agent-bus board
+no open tasks
+[exit 0]
+
+$ agent-bus task list
+no tasks
+[exit 0]
+
+$ agent-bus read --me a
+no unread for a
+[exit 0]
+
+$ agent-bus peek --me a
+0 unread for a
+[exit 0]
+
+$ agent-bus read
+say who you are: --me/--from NAME or AGENT_BUS_NAME
+[exit 1]
+
+$ agent-bus 
+<usage>
+[exit 2]
+
+$ agent-bus send --to a --from t hello there
+sent #1 to a; bell rung on w1:p1
+[exit 0]
+
+$ agent-bus send --to a --from t again
+sent #2 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus send --to a --from t --urgent --topic X urgent one
+sent #3 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus send --to g --from a to the group
+sent #1 to b; bell rung on w1:p2
+[exit 0]
+
+$ agent-bus send --to all --from b --no-bell to all
+sent #4 to a; no bell asked
+sent #1 to boss; no bell asked
+[exit 0]
+
+$ agent-bus send --to a,b,a no sender
+sent #5 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #2 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus send --to boss --from a no pane
+sent #2 to boss; no pane configured: no bell
+[exit 0]
+
+$ agent-bus send --to nobody x
+unknown agent or group 'nobody'; see agent-bus who (groups: g)
+[exit 1]
+
+$ agent-bus send --to a <1501 chars>
+text is 1501 chars; keep it under 1500: write detail to a file and send its path
+[exit 1]
+
+$ agent-bus send --to a   
+empty text
+[exit 1]
+
+$ agent-bus send x
+<usage>
+[exit 2]
+
+$ agent-bus send --to a --from t -
+sent #6 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus broadcast --from a cast
+sent #3 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #3 to boss; no pane configured: no bell
+[exit 0]
+
+$ agent-bus broadcast --to g --from a cast
+sent #4 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus who
+a                pane=w1:p1    bell_s=600 urgent_s=60 unread=6 tasks=0
+b                pane=w1:p2    bell_s=600 urgent_s=60 unread=4 tasks=0
+boss             pane=none     bell_s=600 urgent_s=60 unread=3 tasks=0
+group g: a, b
+[exit 0]
+
+$ agent-bus peek --me a
+6 unread for a: b 1, t 4, unknown 1
+[exit 0]
+
+$ agent-bus read --me a --keep
+#1 <ts> t: hello there
+#2 <ts> t: again
+#3 <ts> t URGENT [X]: urgent one
+#4 <ts> b (to all): to all
+#5 <ts> unknown (to a,b,a): no sender
+#6 <ts> t: from stdin second line
+[exit 0]
+
+$ agent-bus read --me a
+#1 <ts> t: hello there
+#2 <ts> t: again
+#3 <ts> t URGENT [X]: urgent one
+#4 <ts> b (to all): to all
+#5 <ts> unknown (to a,b,a): no sender
+#6 <ts> t: from stdin second line
+[exit 0]
+
+$ agent-bus read --me a
+no unread for a
+[exit 0]
+
+$ agent-bus read --me a --all
+#1 <ts> t: hello there
+#2 <ts> t: again
+#3 <ts> t URGENT [X]: urgent one
+#4 <ts> b (to all): to all
+#5 <ts> unknown (to a,b,a): no sender
+#6 <ts> t: from stdin second line
+[exit 0]
+
+$ agent-bus bell --to a
+bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus bell --to b
+bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus bell --to boss
+no pane configured: no bell
+[exit 0]
+
+$ agent-bus task add --owner a --pri P1 --from boss --pr 12 first task
+added   T1 P1  a              open    #12 first task
+sent #7 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus task add --owner a --pri P00 --from boss second
+added   T2 P00 a              open    second
+sent #8 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus task add --owner b --pri P0 --from b own
+added   T3 P0  b              open    own
+[exit 0]
+
+$ agent-bus task add --owner zz --pri P0 --from b bad owner
+unknown agent 'zz'; see agent-bus who
+[exit 1]
+
+$ agent-bus task add --owner a --pri P9 x
+<usage>
+[exit 2]
+
+$ agent-bus task update T1 --status doing --from a
+updated   T1 P1  a              doing   #12 first task  | open -> doing
+[exit 0]
+
+$ agent-bus task update T1 --from a
+nothing to update: give --status, --pri, --owner or --note
+[exit 1]
+
+$ agent-bus task update T2 --status blocked --note why --from a
+updated   T2 P00 a              blocked second  | open -> blocked; why
+sent #4 to boss; no pane configured: no bell
+[exit 0]
+
+$ agent-bus task update T3 --owner a --pri P2 --from b
+updated   T3 P2  a              open    own  | P0 -> P2; owner b -> a
+sent #9 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus task update T9 --note x --from a
+no task T9
+[exit 1]
+
+$ agent-bus task update T1 --status done --from a
+updated   T1 P1  a              done    #12 first task  | doing -> done
+sent #5 to boss; no pane configured: no bell
+[exit 0]
+
+$ agent-bus task update T3 --status dropped --from a
+updated   T3 P2  a              dropped own  | open -> dropped
+sent #5 to b; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+[exit 0]
+
+$ agent-bus task show T2
+  T2 P00 a              blocked second  | open -> blocked; why
+added by boss at <ts>; updated <ts>
+  <ts> a: open -> blocked; why
+[exit 0]
+
+$ agent-bus task show T9
+no task T9
+[exit 1]
+
+$ agent-bus task list
+  T2 P00 a              blocked second  | open -> blocked; why
+[exit 0]
+
+$ agent-bus task list --all
+  T2 P00 a              blocked second  | open -> blocked; why
+  T1 P1  a              done    #12 first task  | doing -> done
+  T3 P2  a              dropped own  | open -> dropped
+[exit 0]
+
+$ agent-bus task list --owner a
+  T2 P00 a              blocked second  | open -> blocked; why
+[exit 0]
+
+$ agent-bus board
+no open tasks
+BLOCKED
+  T2 P00 a              blocked second  | open -> blocked; why
+CLOSED IN 24 H
+  T1 P1  a              done    #12 first task  | doing -> done
+  T3 P2  a              dropped own  | open -> dropped
+[exit 0]
+
+$ agent-bus board --all
+no open tasks
+BLOCKED
+  T2 P00 a              blocked second  | open -> blocked; why
+CLOSED
+  T1 P1  a              done    #12 first task  | doing -> done
+  T3 P2  a              dropped own  | open -> dropped
+[exit 0]
+
+$ agent-bus read --me boss
+#1 <ts> b (to all): to all
+#2 <ts> a: no pane
+#3 <ts> a (to all): cast
+#4 <ts> a [T2]: task T2 blocked: second | open -> blocked; why
+#5 <ts> a [T1]: task T1 done: first task | doing -> done
+[exit 0]
+
+$ agent-bus read --me a
+#7 <ts> boss [T1]: new task T1 P1 for you: first task
+#8 <ts> boss URGENT [T2]: new task T2 P00 for you: second
+#9 <ts> b [T3]: task T3 P2 is now yours: own
+your open tasks (1):
+  T2 P00 a              blocked second  | open -> blocked; why
+[exit 0]
+
+$ agent-bus nonsense
+<usage>
+[exit 2]
+
+== a/cursor
+9
+
+== a/inbox.jsonl
+{"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "hello there"}
+{"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "again"}
+{"ts": "<ts>", "from": "t", "to": "a", "topic": "X", "urgent": true, "text": "urgent one"}
+{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all"}
+{"ts": "<ts>", "from": "unknown", "to": "a,b,a", "topic": "", "urgent": false, "text": "no sender"}
+{"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "from stdin second line"}
+{"ts": "<ts>", "from": "boss", "to": "a", "topic": "T1", "urgent": false, "text": "new task T1 P1 for you: first task"}
+{"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second"}
+{"ts": "<ts>", "from": "b", "to": "a", "topic": "T3", "urgent": false, "text": "task T3 P2 is now yours: own"}
+
+
+== b/inbox.jsonl
+{"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "to the group"}
+{"ts": "<ts>", "from": "unknown", "to": "a,b,a", "topic": "", "urgent": false, "text": "no sender"}
+{"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast"}
+{"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "cast"}
+{"ts": "<ts>", "from": "a", "to": "b", "topic": "T3", "urgent": false, "text": "task T3 dropped: own | open -> dropped"}
+
+
+== board.json
+{
+ "next": 4,
+ "tasks": {
+  "T1": {
+   "id": "T1",
+   "pri": "P1",
+   "owner": "a",
+   "title": "first task",
+   "status": "done",
+   "pr": "12",
+   "by": "boss",
+   "created": "<ts>",
+   "updated": "<ts>",
+   "notes": [
+    {
+     "ts": "<ts>",
+     "by": "a",
+     "text": "open -> doing"
+    },
+    {
+     "ts": "<ts>",
+     "by": "a",
+     "text": "doing -> done"
+    }
+   ]
+  },
+  "T2": {
+   "id": "T2",
+   "pri": "P00",
+   "owner": "a",
+   "title": "second",
+   "status": "blocked",
+   "pr": "",
+   "by": "boss",
+   "created": "<ts>",
+   "updated": "<ts>",
+   "notes": [
+    {
+     "ts": "<ts>",
+     "by": "a",
+     "text": "open -> blocked; why"
+    }
+   ]
+  },
+  "T3": {
+   "id": "T3",
+   "pri": "P2",
+   "owner": "a",
+   "title": "own",
+   "status": "dropped",
+   "pr": "",
+   "by": "b",
+   "created": "<ts>",
+   "updated": "<ts>",
+   "notes": [
+    {
+     "ts": "<ts>",
+     "by": "b",
+     "text": "P0 -> P2; owner b -> a"
+    },
+    {
+     "ts": "<ts>",
+     "by": "a",
+     "text": "open -> dropped"
+    }
+   ]
+  }
+ }
+}
+
+== board.lock
+
+
+== boss/cursor
+5
+
+== boss/inbox.jsonl
+{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all"}
+{"ts": "<ts>", "from": "a", "to": "boss", "topic": "", "urgent": false, "text": "no pane"}
+{"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast"}
+{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T2", "urgent": false, "text": "task T2 blocked: second | open -> blocked; why"}
+{"ts": "<ts>", "from": "a", "to": "boss", "topic": "T1", "urgent": false, "text": "task T1 done: first task | doing -> done"}
+
+
+== bells
+herdr agent prompt w1:p1 bus: 1 unread for a from t. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
+herdr agent prompt w1:p2 bus: 1 unread for b from a. Run: agent-bus read --me b , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer

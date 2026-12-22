@@ -1,0 +1,46 @@
+[0m[2m╭─────────────────────────────────────────────────╮[0m
+[0m[2m│ [0m[1m[38;2;99;168;248m✨ Update available![0m [0m[1m0.169.0 -> 0.179.0[0m[2m         │[0m
+[0m[2m│ [0mRun [0m[38;2;99;168;248mnpm install -g @openai/codex [0mto update.[0m[2m     │[0m
+[0m[2m│                                                 │[0m
+[0m[2m│ [0mSee full release notes:[0m[2m                         │[0m
+[0m[2m│ [0m[4m[38;2;99;168;248mhttps://github.com/openai/codex/releases/latest[0m[2m │[0m
+[0m[2m╰─────────────────────────────────────────────────╯[0m
+ 
+[0m[38;5;1m■ No active thread is available.[0m
+ 
+ 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.169.0)[0m
+     [0m[2m~/my-project[0m
+ 
+[0m[2m  To get started, describe a task or try one of these commands:[0m
+ 
+  /init[0m[2m - create an AGENTS.md file with instructions for Codex[0m
+  /status[0m[2m - show current session configuration[0m
+  /permissions[0m[2m - choose what Codex is allowed to do[0m
+  /model[0m[2m - choose what model and reasoning effort to use[0m
+  /review[0m[2m - review any changes and find issues[0m
+ 
+[0m[48;2;66;66;66m                                                                                                                [0m
+[0m[1m[2m[48;2;66;66;66m› [0m[48;2;66;66;66mRun the shell command: sleep 8. Then reply ok.                                                                [0m
+[0m[48;2;66;66;66m                                                                                                                [0m
+ 
+[0m[2m• [0mI’ll run it now.
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+[0m[1m[38;2;255;255;255m• [0m[38;2;223;223;223mW[0m[38;2;167;167;167mo[0m[38;2;142;142;142mrking [0m[2m(6s • [0m[1m[38;2;255;255;255mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view · /stop to close[0m
+ 
+[0m[48;2;57;57;57m                                                                                                                [0m
+[0m[1m[48;2;57;57;57m›[0m[48;2;57;57;57m typed while working                                                                                           [0m
+[0m[48;2;57;57;57m                                                                                                                [0m
+  [0m[38;2;246;226;183mGPT-5.6-Sol medium[0m[38;2;165;165;165m · [0m[38;2;171;223;167m~/my-project[0m[38;2;165;165;165m · [0m[38;2;116;199;236mRun sleep command[0m
+  [0m[1m[38;2;255;255;255mtab[0m[38;2;165;165;165m to queue message[0m
