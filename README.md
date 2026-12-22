@@ -266,9 +266,10 @@ when you open that again. agent-bus looks into Codex' own list of waiting lines,
 first still waits.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
-idle agents, and what has to do with the screen (raising and answering a dialog, showing who is working). Mail that a
-*sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60` runs in a spare terminal, or while they
-keep `agent-bus wait` running. Without either, mail that others send in the same moments may wake nobody too.
+idle agents (and word to the lead when one stays silent), and what has to do with the screen (raising and answering a dialog,
+showing who is working). Mail that a *sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60`
+runs in a spare terminal, or while they keep `agent-bus wait` running. Without either, mail that others send in the same
+moments may wake nobody too.
 
 ### The doorbell
 
@@ -299,12 +300,14 @@ up to 30 times; the message itself is already delivered.
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
 
-`agent-bus ping --to builder --watch 60`, left running in a spare terminal, does four more things:
+`agent-bus ping --to builder --watch 60`, left running in a spare terminal, does five more things:
 
 - It reminds an idle agent of its most important open task, once the agent has been idle for five minutes and the task has
   not changed for ten. The second and third reminders come at least 15 and 30 minutes after the one before. Then it stops,
   and at least an hour later it leaves a message for whoever added the task, if that is another agent on the bus.
   `agent-bus join builder --ping off` leaves an agent alone.
+- It tells the agent that leads the group when a reminded agent with an important task (P0 or P1) shows no sign of life for
+  ten minutes: no message, no change of the task, no work. An agent whose model answers nothing cannot say so itself.
 - It looks for agents in `--to` that sit on a question or permission dialog, and sends what the dialog shows to the agent
   that leads their group. To set that up: `agent-bus join builder --group team`, then `agent-bus join lead --leads team`.
   If it is Claude Code in Herdr, and [its messages reach its session](#claude-code-gets-the-message-itself), the lead can
