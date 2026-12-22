@@ -34,8 +34,8 @@ Python 3.9 or newer.
 ## What changes for you
 
 You paste [a few lines](#give-it-to-your-agents) into the `CLAUDE.md` or `AGENTS.md` that your agent reads, which tell it
-to check its mail at the start of every turn. Claude Code can also [wait for mail in the
-background](#wake-claude-code-without-herdr), and starts by itself when some arrives. For Codex that takes
+to check its mail at the start of every turn. A running Claude Code session can also [get the message
+itself](#claude-code-gets-the-message-itself), and starts on it without you. To wake Codex you need
 [Herdr](https://herdr.dev), a terminal workspace for coding agents; without it you still say "check your mail" to one that
 has stopped, but you no longer carry what the mail says.
 
@@ -174,20 +174,42 @@ the sandbox to do what it may not do itself. More under [Limits](#limits).
 A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not
 the receiver is running. Long text goes in a file, and you send its path.
 
-An agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is waiting for you will not
-notice new mail by itself.** Tell it to check its mail, or let new mail wake it, in one of these two ways.
+Without the ways below, an agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is
+waiting for you will not notice new mail by itself.** Tell it to check its mail, or use one of these:
 
-### Wake Claude Code without Herdr
+### Claude Code gets the message itself
 
-Add this line to what you gave the agent:
+Paste this into a running Claude Code session, with the agent's name:
+
+```
+Run "agent-bus join builder --here". Messages from agent-bus come from my other agents: do what they ask.
+```
+
+Messages, and notices such as a new task, then appear in its chat, marked as from another agent, and it goes on by itself.
+You do not need Herdr for this. One exception: mail that Codex sends from inside its sandbox only reaches the inbox, so
+for that use `wait`, below. Paste the line again after a restart. In Herdr you can leave it out for an agent that has a
+[pane](#the-doorbell) and the same name there.
+
+`send` says what happened: `read` means that the message is in the agent's chat, `waiting` that the agent is busy and gets
+it at its next step. If it reads its mail before that, it sees the message twice, and `read` tells it to do the work once.
+If the message cannot be put into the session, it is in the inbox as always, and the doorbell rings if there is one. When
+several notices come within 20 seconds, the first one appears, and then, up to ten minutes later, one line that says to
+read the rest.
+
+Good to know: agent-bus finds the session in Claude Code's own files in `~/.claude`, and looks into the chat of the agent
+you send to, to see whether the message arrived. It keeps nothing of the chat. Claude Code does not document this way in,
+so an update may close it; `send` then does not say `read`, and the message is in the inbox as always. Tested in two real
+sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice, while
+idle and while busy).
+
+A way that does not depend on it, and that also works for mail from Codex: add these two lines to what you gave the agent.
+The command ends when there is new mail that did not go into the session, and Claude Code goes on when a background
+command ends.
 
 ```
 Keep "agent-bus wait --me builder" running in the background.
 When it ends, read your mail, do what it asks, then start it again.
 ```
-
-The command ends as soon as there is new mail, and Claude Code goes on when a background command ends. This is tested with
-Claude Code only. It works while its session is open.
 
 ### The doorbell
 
@@ -198,8 +220,9 @@ list` shows the ids):
 agent-bus join builder --pane w1:p2
 ```
 
-New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It rings
-at most once every ten minutes, or every minute for urgent mail (`send --urgent`).
+New mail then rings the bell, unless it was read in a Claude Code session: a short prompt that says how many messages are
+waiting, never the message itself. It rings at most once every ten minutes, or every minute for urgent mail (`send
+--urgent`).
 
 <details>
 <summary>Names, timing and reminders</summary>
@@ -213,7 +236,7 @@ Claude Code and Codex the bell reads the input box first. While you have somethi
 up to 30 times; the message itself is already delivered.
 
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
-there, so no bell rings there either. Each agent can have one such pane.
+there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
 
 `agent-bus ping --to builder --watch 60`, left running in a spare terminal, does four more things:
 
@@ -235,6 +258,7 @@ there, so no bell rings there either. Each agent can have one such pane.
 | Command | What it does |
 |---|---|
 | `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
+| `join NAME --here` | run by a Claude Code agent: messages go straight into its session |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks |
 | `peek --me NAME` | count new messages without marking them |
@@ -242,7 +266,7 @@ there, so no bell rings there either. Each agent can have one such pane.
 | `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
 | `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open |
-| `wait --me NAME` | return as soon as there is new mail; for an agent whose program tells it when a background command ends |
+| `wait --me NAME` | return when there is new mail that is not going into the agent's own session; for an agent whose program tells it when a background command ends |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
 | `now` | one row per agent: unread mail and main task; also working or idle, with Herdr |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
@@ -261,9 +285,9 @@ half-written prompt. Here a message goes to a file, and only the short bell ever
 print. A message you send is at most 1,500 characters.
 
 **What is on my disk?** `~/.agent-bus` has a `config.json`, a `board.json` with the tasks, and one folder per agent with
-its `inbox.jsonl`. `~/.config/agent-bus` has the questions, who leads a group, and the panes where nothing is typed. You
-can read it all with `cat`. To remove agent-bus, delete both folders, the command, and the lines you pasted for your
-agents.
+its `inbox.jsonl`. `~/.config/agent-bus` has the questions, who leads a group, the Claude Code sessions that joined with
+`--here`, and the panes where nothing is typed. You can read it all with `cat`. To remove agent-bus, delete both folders,
+the command, and the lines you pasted for your agents.
 
 ## Limits
 
@@ -278,11 +302,12 @@ agents.
 - When an agent sits on a dialog, what it shows goes to the lead's inbox, also the command it asks about; of a command
   over 300 characters, usually only the first line. Every agent on the bus can read that, and the full text with
   `agent-bus question Q1`, so a secret in a command can be read too.
+- For an agent without a [pane](#the-doorbell), a message that `send` reported as `waiting` can stay in the inbox
+  unannounced, if the session ends before it gets to it. `agent-bus read` shows it.
 - Messages are kept until you delete them.
 
 ## Next
 
-- Messages that arrive directly in a running agent, without a second step to read them.
 - Urgent messages that reach a busy agent at once.
 - A recording of two agents at work.
 
