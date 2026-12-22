@@ -41,6 +41,15 @@ if me == "herdr":
         if state.get("read_exit"):
             sys.exit(state["read_exit"])
         sys.stdout.write(state["screens"].get(args[2], state["screen"]))
+    elif args[:2] == ["pane", "send-keys"] and args[3:] == ["esc"] and state.get("esc", "closes") != "closes":
+        sys.exit(state["esc"])
+    elif args[:2] == ["pane", "send-keys"]:  # Esc closes the dialog
+        next(a for a in state["agents"] if a["pane_id"] == args[2])["agent_status"] = "idle"
+        state.update(state.get("after_esc", {}))
+        for row in state.get("chat_rows", []):  # what Claude Code notes then
+            with open(state["chat"], "a") as chat:
+                chat.write((row if isinstance(row, str) else json.dumps(row)) + "\n")
+        json.dump(state, open(os.path.join(here, "state.json"), "w"))
     elif args[:2] == ["agent", "prompt"]:
         sys.exit(state.get("prompt_exit", 0))
     elif args[:2] == ["tab", "create"]:

@@ -7,6 +7,10 @@
   itself, makes it work without Herdr.
 - Questions: `agent-bus ask` puts one on the board until the agent says that it used the answer, `answer` sends the answer, and
   `question` lists what is open. `ping --watch` also raises agents that sit on a dialog, and repeats what is still open.
+- `answer Q3 "text"` also answers a question on a Claude Code agent's screen: Esc closes it, if it is still the same one, then the text
+  goes into its session. A request for permission can only be refused from here, with `--close`: never a yes.
+  Nothing is sent unless Claude Code (tested with 2.1.355) has noted a refusal and nothing ran, and the text says that a person's own choice counts.
+- Who answered is told once when the agent has not said that it used the answer; a question asked again names the old one.
 - `agent-bus join NAME --leads GROUP` names the orchestrator who gets a group's questions, and `--quiet-pane P` names the pane
   where a person chats: nothing of this bus is typed there, whatever config.json says. Both are kept in `~/.config/agent-bus`.
 - `agent-bus wait` returns when there is unread mail that is not on its way into the agent's own session. Kept running in the

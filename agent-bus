@@ -32,7 +32,12 @@ Task board (one shared list of priorities and tasks)
 Ask, and do not get stuck
   agent-bus ask [--to NAME] [--options "a|b"] [--from NAME] TEXT|-
         a question that stays on the board until you say that you used the answer. Without --to it goes to your orchestrator
-  agent-bus answer ID [--from NAME] TEXT|-         send the answer to who asked
+  agent-bus answer ID [--from NAME] [--close] TEXT|-
+        send the answer to who asked. A question on a Claude Code agent's screen: Esc closes it, if it is still the same one, and
+        then the text goes into its session. It says that a person's own choice on the screen counts; when the bus sees that one
+        was made, it sends nothing and tells you. The agent uses the answer only if its own instructions say that you may answer
+        for its user. --close: a no to a request for permission; the bus never says yes. Not for Codex, nor where a person chats.
+        What a subagent asks is refused too, but no text is sent, and you are told
   agent-bus question [ID] [--with-person | --close | --used] [--from NAME]
         the open questions, or one of them. --with-person: the orchestrator has passed it on and waits for a person.
         --used: said by who asked, when the answer has been used
@@ -162,6 +167,8 @@ UNANSWERED = ("raised", "with the orchestrator", "with the person")
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 SESSION_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 COMING_S = 600  # how long a posted message may wait in a session before it counts as plain unread again
+CLOSED_AFTER_ESC_S = 8
+CLOSING_S = 60  # after that, an answer that was interrupted no longer blocks the next one
 POST_LOOK_S = 1.5  # how long send looks whether a posted message was read, and once it is in the queue:
 QUEUE_LOOK_S = 0.4  # an idle session takes it from there within milliseconds
 FORGET_S = 7 * 86400  # finished questions are kept this long
@@ -1407,7 +1414,8 @@ def new_question(sender: str, to: str, text: str, pane: str | None = None, dialo
 def question_message(q: dict) -> dict:
     """What brings the question to who must answer it."""
     if q["pane"]:
-        how = f"it is stuck on a dialog in pane {q['pane']}, answer it there. The bus never presses a choice"
+        how = (f"it is stuck on a dialog in pane {q['pane']}. Answer it there, or if it is Claude Code from here: agent-bus answer "
+               f"{q['id']} --from {q['to']} \"...\" ; for a request for permission with --close, which is a no: the bus never says yes")
         if q["short"]:
             how += f". More of its text: agent-bus question {q['id']}"
     else:
@@ -1450,15 +1458,156 @@ def cmd_ask(args) -> None:
     deliver_each([{**question_message(q), "direct": True}])
 
 
+def open_dialog(q: dict) -> tuple[dict | None, str]:
+    """The Claude session that sits on this very dialog now, or None and why it cannot be answered from here."""
+    pane, session, seq, asks = q["dialog"]
+    seen = (herdr_agents() or {}).get(pane) or {}
+    if person_chats_in(quiet_panes(), pane, session):
+        return None, "a person chats in that pane"
+    if other := other_agent(q["from"], seen):
+        return None, other
+    about = session_of(q["from"])[0]
+    if not about or about["sessionId"] != session:
+        return None, "messages do not reach the session that asked"
+    if [(seen.get("agent_session") or {}).get("value"), seen.get("agent_status"), seen.get("state_change_seq")] != [session, "blocked", seq]:
+        return None, "that dialog is not open any more"
+    now = dialog_text(ask_herdr("pane", "read", pane, "--source", "visible", "--format", "ansi").stdout)[2]
+    return (about, "") if asks and now == asks else (None, "another dialog is open there, or it cannot be read")
+
+
+def tool_parts(row: object) -> list[dict]:
+    """The tool calls in an assistant's row of a Claude Code chat, or the results in a user's row. A subagent's do not count, nor do
+    rows of other types: some hold copies of old calls and results."""
+    kind = {"assistant": "tool_use", "user": "tool_result"}.get(row.get("type")) if isinstance(row, dict) else None
+    said = (row.get("message") or {}).get("content") if kind and not row.get("isSidechain") else None
+    return [part for part in said if part.get("type") == kind] if isinstance(said, list) else []
+
+
+def open_calls(rows: list[str]) -> set[str]:
+    """The calls of the last message with calls in this chat that have no result yet. Older ones broke off and never get one."""
+    last, calls = None, set()
+    for line in rows:
+        if '"tool_use' not in line and '"tool_result"' not in line:
+            continue
+        with contextlib.suppress(ValueError, RecursionError):
+            row = json.loads(line)
+            for part in tool_parts(row):
+                if part["type"] == "tool_result":
+                    calls.discard(part["tool_use_id"])
+                    continue
+                if row["message"].get("id") != last:
+                    last, calls = row["message"].get("id"), set()
+                calls.add(part["id"])
+    return calls
+
+
+def only_refusals(rows: list[str], calls: set[str]) -> bool:
+    """Do these new rows of a Claude Code chat show that a tool call was refused before it ran, and none that ran? Only that shows
+    that Esc closed the dialog that was seen: a person may allow it at the same moment, and then Esc meets the command at work, or
+    the next dialog. So every call that was open before, or is new, must be settled as well. A call that waits on a dialog appears in
+    the chat only when it is settled; one that waited behind a refused one is noted as cancelled."""
+    calls, settled, refused = set(calls), set(), False
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return False  # it may be the one that ran
+        for part in tool_parts(row):
+            if part["type"] == "tool_use":
+                calls.add(part["id"])
+                continue
+            settled.add(part["tool_use_id"])
+            if row.get("toolDenialKind") == "user-rejected" and row.get("toolDenialBeforeRun") is True:
+                refused = True
+            elif row.get("toolDenialKind") != "cancelled":
+                return False
+    return refused and calls <= settled
+
+
+def press_esc(q: dict) -> str:
+    """Close this dialog. Return "", or why it is not certain that this key did it."""
+    pane, session = q["dialog"][:2]
+    waits = f"If the dialog is closed all the same, {q['from']} may wait: agent-bus send --to {q['from']} \"...\""
+    try:
+        path = chat_file(session)
+        if not path:
+            return "its chat cannot be read, so nobody could see what a key did"
+        with open(path, encoding="utf-8", errors="replace") as chat:
+            before = open_calls(chat.readlines())  # before the last look, so that nothing a person does after it is missed
+            if why := open_dialog(q)[1]:
+                return why
+            if ask_herdr("pane", "send-keys", pane, "esc").returncode:
+                return f"Herdr did not confirm the Esc. {waits}"
+            new, end = "", time.time() + CLOSED_AFTER_ESC_S
+            while time.time() < end:
+                time.sleep(0.3)
+                more = chat.read()
+                new += more
+                if not more and new.endswith("\n") and only_refusals(new.splitlines(), before):  # and nothing came after it
+                    return ""
+    except (*NO_ANSWER, AttributeError) as e:
+        return f"it cannot be seen what the Esc did ({type(e).__name__}). {waits}"
+    return ("Esc was pressed, but Claude Code did not note that this closed the dialog. A person may have been faster, and then their "
+            f"choice counts; or the dialog is still open. {waits}")
+
+
+def under_way(q: dict) -> bool:
+    """Somebody is closing this dialog right now."""
+    return 0 <= time.time() - q.get("closing", 0) < CLOSING_S
+
+
+def answer_dialog(q: dict, sender: str, text: str, close: bool) -> None:
+    """Esc closes the dialog, if it is still the same one; for a request for permission that is a no. The text is sent only when Claude
+    Code has noted that: a person's own choice at the same moment counts, and the text never says what did not happen. No other key
+    is ever pressed, and this one only by who answers."""
+    qid, pane = q["id"], q["pane"]
+    if sender not in (q["to"], orchestrator_of(q["from"])):
+        sys.exit(f"{qid} was asked of {q['to']}, and only who was asked closes a dialog")
+    try:
+        about, why = open_dialog(q)
+    except NO_ANSWER as e:
+        about, why = None, f"Herdr did not answer ({type(e).__name__})"
+    if not about:
+        sys.exit(f"{qid} is a dialog, and {why}: answer it in pane {pane}")
+    question = about.get("status") == "waiting" and about.get("waitingFor") == "input needed"
+    if close and question:
+        sys.exit(f'{qid} is a question, not a request for permission: agent-bus answer {qid} "..." without --close')
+    if not close and not question:
+        sys.exit(f"{qid} asks for permission, and the bus never says yes: a person can, in pane {pane}. To say no: "
+                 f'agent-bus answer {qid} --close "what it should do instead"')
+    with local_change("questions.json") as questions:  # two answers at once: the second Esc would stop an agent at work
+        if questions[qid]["state"] not in UNANSWERED or under_way(questions[qid]):
+            sys.exit(f"{qid} is being answered already; see agent-bus question {qid}")
+        question_change(questions, qid, closing=time.time(), answering=sender)
+    print(f"{q['from']} asks: {clip(q['text'], 1200)}")
+    why = press_esc(q)
+    with local_change("questions.json") as questions:
+        question_change(questions, qid, closing=0, **({} if why else {"state": "answered", "answer": text, "to": sender, "told": time.time(),
+                        "times": 1, "pane": None, "dialog": None, "asks": q["dialog"][3]}))
+    if why:
+        sys.exit(f"nothing was sent; look at pane {pane}: {why}")
+    # Only what is true in every order of events: a person may have chosen just before, and then this Esc met another request.
+    asked = f"on your screen ({qid}: {clip(q['short'] or q['text'], 200)})"
+    end = "If another request of yours was refused at the same moment, that may have been this Esc: ask once more."
+    said = (f"answer from {sender} to the request for permission {asked}: no, do not run it yourself. {text} . agent-bus pressed Esc to tell you "
+            f"this. If your user has decided there, their choice counts. {end}" if close else
+            f"answer from {sender} to the question {asked}: {text} . agent-bus pressed Esc to tell you this. If your user has answered it "
+            f"there, their answer counts. {end}")
+    print(f"dialog closed; {deliver(q['from'], sender, f'{said} {used_hint(q)}', topic=qid, direct=True)}")
+
+
 def cmd_answer(args) -> None:
     sender = who_am_i(args.sender)
     text = one_line(read_text(args.text), 1200)
+    q = read_local("questions.json").get(args.id)
+    if q and q["dialog"] and q["state"] in UNANSWERED:
+        return answer_dialog(q, sender, text, args.close)
+    if args.close:
+        sys.exit(f"{args.id} is no dialog that is open: --close is only for a request for permission")
     with local_change("questions.json") as questions:
         q = question_change(questions, args.id)
         if q["state"] not in (*UNANSWERED, "answered"):
             sys.exit(f"{args.id} is {q['state']}: ask or send instead")
-        if q["pane"]:
-            sys.exit(f"{args.id} is a dialog: answer it in pane {q['pane']}")
         question_change(questions, args.id, state="answered", answer=text, to=sender, told=time.time(), times=1)
     print(f"answered {args.id}")
     deliver_each([{"to": q["from"], "sender": sender, "topic": q["id"], "text": f"answer to your question {q['id']}: {text} . {used_hint(q)}",
@@ -1565,7 +1714,13 @@ class StuckWatch:
                 for q in mine:
                     if steady and q["dialog"] != dialog:
                         with local_change("questions.json") as questions:
+                            now = questions.get(q["id"], {})
+                            if now.get("dialog") != q["dialog"] or under_way(now):
+                                continue  # answered since, or its answer is on the way
                             question_change(questions, q["id"], state="closed", dialog=None)
+                        if now.get("closing"):
+                            deliver(now["answering"], PINGER, f"your answer to {q['id']} was interrupted after the dialog of {name} may have been "
+                                    f"closed, and its text was not sent: agent-bus send --to {name} \"...\"", topic=q["id"])
                         if q["state"] != "closed":
                             out.append((name, f"RAISED: {q['id']} is closed, its dialog is gone"))
                 if dialog and steady and not any(q["dialog"] == dialog for q in mine):
@@ -1580,6 +1735,9 @@ class StuckWatch:
         to = orchestrator_of(name)
         if not to:
             return "STUCK: a dialog is open in its pane, but its group has no orchestrator: agent-bus join NAME --leads GROUP"
+        old = next((q["id"] for q in reversed(open_questions()) if q["from"] == name and q["state"] == "answered" and q.get("asks") == dialog[3]), "")
+        if old:
+            text, short = (f"asked again, {old} was answered but not marked as used: {said}" if said else "" for said in (text, short))
         q = new_question(name, to, text, pane, dialog, short)
         return f"RAISED: {q['id']}: {deliver(**question_message(q))}" if q else "STUCK: its dialog was raised already"
 
@@ -1596,6 +1754,8 @@ class StuckWatch:
             try:
                 with local_change("questions.json") as questions:
                     question_change(questions, q["id"], told=time.time(), times=q["times"] + 1)
+                if q["state"] == "answered" and q["times"] == 1:  # who answered should know, once: it may have to be said again
+                    deliver(q["to"], q["from"], f"{q['from']} has not said that it used the answer to {q['id']}", topic=q["id"])
                 if any(r.get("topic") == q["id"] for r in unread(message["to"])):  # still in the inbox: no second copy
                     said = ring(message["to"], False)
                 else:
@@ -2180,7 +2340,7 @@ EXAMPLES = {
     "peek": ["agent-bus peek --me builder"],
     "who": ["agent-bus who"],
     "ask": ['agent-bus ask --options "keep it|drop it" --from builder "the old export has no users left: keep it?"'],
-    "answer": ['agent-bus answer Q3 --from planner "drop it"'],
+    "answer": ['agent-bus answer Q3 --from planner "drop it"', 'agent-bus answer Q4 --close --from planner "use the test database instead"'],
     "question": ["agent-bus question", "agent-bus question Q3 --with-person --from planner"],
     "wait": ["agent-bus wait --me planner"],
     "board": ["agent-bus board", "agent-bus board --all"],
@@ -2254,6 +2414,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p = command("answer", cmd_answer)
     p.add_argument("id")
+    p.add_argument("--close", action="store_true", help="say no to a request for permission: presses Esc, and the text says what to do instead")
     p.add_argument("--from", dest="sender")
     p.add_argument("text", nargs="+")
     p = command("question", cmd_question)

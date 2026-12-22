@@ -13,7 +13,9 @@ PERMISSION = (HERE_SCREENS / "claude-permission.ansi").read_text()
 QUESTION = (HERE_SCREENS / "claude-question.ansi").read_text()
 
 
-class Questions(Bus):
+class Asking(Bus):
+    """What the tests about questions share."""
+
     def setUp(self):
         super().setUp()
         self.cfg["agents"]["boss"] = {"pane": None}
@@ -47,6 +49,8 @@ class Questions(Bus):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+
+class Questions(Asking):
     def test_ask_answer_used(self):
         self.assertIn("asked Q1", self.ok("ask", "--options", "keep|drop", "--from", "a", "keep the export?"))
         self.assertIn("keep the export? [keep | drop]", self.inbox("boss")[0]["text"])
