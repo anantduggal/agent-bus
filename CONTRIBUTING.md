@@ -27,6 +27,7 @@ export AGENT_BUS_ROOT=$(mktemp -d)
 
 - **A test that fails without it.** `tests/run.py --mutants` removes the safety conditions one at a time and checks that
   a test notices each one. If you add a condition that stops a bell or a reminder, add it to that list.
+- **Its own line in the changelog.** One plain sentence at the top of `CHANGELOG.md`: what somebody who uses agent-bus notices.
 - **Python 3.9 and the standard library only.** The tests run on macOS and Linux.
 - **Optional tools stay optional.** Without Herdr, every command must still work, or say in one plain line what is missing.
 - **No surprise typing.** The bus never types a message into an agent's terminal. It rings one short bell, and holds it

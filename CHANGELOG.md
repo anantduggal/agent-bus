@@ -1,53 +1,52 @@
 # Changelog
 
+Every change since the first public version, newest first, with its pull request or commit.
+
 ## Unreleased
 
-- Codex is woken by its own command, `codex queue`, also without Herdr: `agent-bus join NAME --here`, run by the agent, or `--codex
-  SESSION` from outside its sandbox. In Herdr this replaces the typed line, but not for urgent mail.
-- `ping --watch` tells a group's orchestrator, once, when an agent with a P0 or P1 task was reminded and shows no sign of life for ten
-  minutes.
-- Read messages older than a week move from `inbox.jsonl` to one file per month beside it, and a look reads only from the first new
-  message on. Message numbers stay. After the update, restart a running `ping --watch` or
-  `wait`, and keep only one version installed. Once messages have moved, an older agent-bus cannot read that inbox: most commands
-  stop with an error, but an old `ping --watch` keeps running and wakes nobody there.
-- `task update T5 --with T12` says that two tasks are one problem: each owner is told who the other is, their task, their files and
-  how to write to them, and hears when the other's task changes. `--with none` ends it.
-- `task add --files shop/src/cart.py,shop/docs` says which files a task holds while it is open, for looking up: `who`, `graph`,
-  `who path:shop/src/cart.py` and `send --to path:shop/src/cart.py`. It blocks nothing, and nobody is told when two tasks hold the
-  same file.
-- `read --group G` shows whoever leads a group what its agents wrote to each other, what changed on the board and the
-  repository's new commits, since the last look. It marks nobody's mail as read.
-- `send`, `ask`, `answer` and the first of several notices go straight into a Claude Code agent's session, and the command says
-  whether it was read. When that is not possible the bell rings as before. `agent-bus join NAME --here`, run by the agent
-  itself, makes it work without Herdr.
-- Questions: `agent-bus ask` puts one on the board until the agent says that it used the answer, `answer` sends the answer, and
-  `question` lists what is open. `ping --watch` also raises agents that sit on a dialog, and repeats what is still open.
-- `answer Q3 "text"` also answers a question on a Claude Code agent's screen: Esc closes it, if it is still the same one, then the text
-  goes into its session. A request for permission can only be refused from here, with `--close`: never a yes.
-  Nothing is sent unless Claude Code (tested with 2.1.355) has noted a refusal and nothing ran, and the text says that a person's own choice counts.
-- Who answered is told once when the agent has not said that it used the answer; a question asked again names the old one.
-- `agent-bus join NAME --leads GROUP` names the orchestrator who gets a group's questions, and `--quiet-pane P` names the pane
-  where a person chats: nothing of this bus is typed there, whatever config.json says. Both are kept in `~/.config/agent-bus`.
-- `agent-bus wait` returns when there is unread mail that is not on its way into the agent's own session. Kept running in the
-  background, it can wake an agent whose program tells it when a background command ends.
-- `agent-bus init` makes a bus, and `agent-bus join NAME` adds an agent or changes one, without editing config.json.
-- `send` and `broadcast` need to know who sends: give `--from NAME` or set `AGENT_BUS_NAME`. Before, the message went out as
-  "unknown".
-- Named pipes and hard links in the bus folder are refused, so a planted one cannot make agent-bus wait or change another file.
-- A name that cannot be used is refused before a task is saved for it.
-- A message is written last, so "FAILED" means that it was not sent, unless the line also says "sent #".
-- `join` refuses names that would clash with another agent, a group or the bus's own files.
-- New bus files can be read only by you.
-- `task add --after T4,T7` and `task update T9 --after T4`: a task waits for others, and opens by itself when the last one is done.
-- `subscribe` to a task, a topic or a path: one message when the task changes or someone publishes. `publish` tells the
-  followers of a topic or a path, and `publish commit HEAD` everyone who follows a path that the commit changed.
-- Notices to one agent that follow within 20 seconds share one more bell, after those 20 seconds or when `bell_s` allows it,
-  whichever is later. Urgent ones do not wait.
-- A damaged `last_bell` file, or one from the future after a clock was set back, no longer stops an agent's bells.
-- A notice about a changed task holds its number and the new note, no longer its title: `agent-bus task show T1` shows the
-  task.
-- `now` shows the cost column only when something is billed.
+- `ping --watch` tells the lead of a group, once, when a reminded agent with a P0 or P1 task shows no sign of life for ten minutes ([#5](https://github.com/anantduggal/agent-bus/pull/5)).
+- Read messages older than a week move from the inbox to one file per month beside it, and a look reads only what is new. After this update, restart a running `ping --watch` or `wait`, and keep only one version installed: an older one cannot read an inbox whose messages have moved, and an old `ping --watch` then wakes nobody there ([#4](https://github.com/anantduggal/agent-bus/pull/4)).
+- Codex is woken by its own command, `codex queue`, also without Herdr: `agent-bus join NAME --here`, run by the agent, or `--codex SESSION` from outside its sandbox ([#3](https://github.com/anantduggal/agent-bus/pull/3)).
+- The README shows linked tasks, who holds a file, and what the lead sees ([8da4780](https://github.com/anantduggal/agent-bus/commit/8da4780)).
+- `read --group G` shows whoever leads a group what its agents wrote to each other, what changed on the board and the new commits, since the last look, and marks nobody's mail as read ([9a8275b](https://github.com/anantduggal/agent-bus/commit/9a8275b)).
+- `task add --files shop/src/cart.py` says which files a task holds while it is open, for looking up with `who`, `graph` and `send --to path:`; it blocks nothing ([9a8275b](https://github.com/anantduggal/agent-bus/commit/9a8275b)).
+- `task update T5 --with T12` says that two tasks are one problem: each owner is told of the other, and hears when the other's task changes; `--with none` ends it ([9a8275b](https://github.com/anantduggal/agent-bus/commit/9a8275b)).
+- The README says how mail reaches Codex, what happens to mail from its sandbox, and how a question on the screen is answered ([caeb382](https://github.com/anantduggal/agent-bus/commit/caeb382)).
+- Who answered a question is told once when the agent has not said that it used the answer, and a question asked again names the old one ([aa7f86f](https://github.com/anantduggal/agent-bus/commit/aa7f86f)).
+- `answer Q3 "text"` also answers a question on a Claude Code agent's screen: Esc closes it and the text goes into its session; a request for permission can only be refused, with `--close`, never granted ([aa7f86f](https://github.com/anantduggal/agent-bus/commit/aa7f86f)).
+- A message on its way into a busy agent's session rings no bell as well, unless it has not arrived after ten minutes; and `ping --watch` also rings for mail that Codex sends from its sandbox to a Claude Code session without a pane ([0424afd](https://github.com/anantduggal/agent-bus/commit/0424afd)).
+- The README says how a Claude Code session gets the message itself ([202b9d9](https://github.com/anantduggal/agent-bus/commit/202b9d9)).
+- `read` says which messages will also come into the chat, so that a busy agent does the work once ([d828739](https://github.com/anantduggal/agent-bus/commit/d828739)).
+- The name of a repository in a `publish commit` message can no longer carry words to an agent ([0f6a2ea](https://github.com/anantduggal/agent-bus/commit/0f6a2ea)).
+- A damaged `last_bell` file, or one from the future after a clock was set back, no longer stops an agent's bells ([4cf2133](https://github.com/anantduggal/agent-bus/commit/4cf2133)).
+- The help says exactly when several notices share one bell ([2d9a4d0](https://github.com/anantduggal/agent-bus/commit/2d9a4d0)).
+- `send`, `ask`, `answer` and the first of several notices go straight into a Claude Code agent's session, and the command says whether it was read; `join NAME --here` makes that work without Herdr ([20941d5](https://github.com/anantduggal/agent-bus/commit/20941d5)).
+- `wait` no longer returns for a message that is on its way into the agent's own session ([20941d5](https://github.com/anantduggal/agent-bus/commit/20941d5)).
+- The README shows a task that starts when another one is done ([88c902b](https://github.com/anantduggal/agent-bus/commit/88c902b)).
+- Notices to one agent that follow within 20 seconds share one more bell; urgent ones do not wait ([47893ec](https://github.com/anantduggal/agent-bus/commit/47893ec)).
+- `subscribe` follows a task, a topic or a path, and `publish` tells the followers, also of a commit ([15af8fd](https://github.com/anantduggal/agent-bus/commit/15af8fd)).
+- `task add --after T4,T7`, or `task update T9 --after T4`: a task waits for others, and opens by itself when the last one is done ([2db83fb](https://github.com/anantduggal/agent-bus/commit/2db83fb)).
+- A notice about a changed task holds its number and the new note, no longer its title: `task show T1` shows the task ([6ba132b](https://github.com/anantduggal/agent-bus/commit/6ba132b)).
+- The README shows how to ask for a decision, how to wait for mail, and where questions are kept ([ec9c733](https://github.com/anantduggal/agent-bus/commit/ec9c733)).
+- Questions: `ask` puts one on the board until the agent says that it used the answer, `answer` sends the answer, and `question` lists what is open ([b3027e1](https://github.com/anantduggal/agent-bus/commit/b3027e1)).
+- `ping --watch` tells the lead of agents that sit on a dialog, and repeats what is still open; `join NAME --leads GROUP` names the lead ([b3027e1](https://github.com/anantduggal/agent-bus/commit/b3027e1)).
+- `join NAME --quiet-pane P` names the pane where a person chats: nothing of this bus is typed there, whatever config.json says ([b3027e1](https://github.com/anantduggal/agent-bus/commit/b3027e1)).
+- `wait` returns when there is unread mail, so an agent that keeps it running in the background can be woken by it ([b3027e1](https://github.com/anantduggal/agent-bus/commit/b3027e1)).
+- The README says first why to use agent-bus, in real situations, and then how it works ([425dcb6](https://github.com/anantduggal/agent-bus/commit/425dcb6)).
+- New bus files can be read only by you, `join` handles a config written by hand, and it refuses groups that differ only in upper and lower case ([6f64ae3](https://github.com/anantduggal/agent-bus/commit/6f64ae3)).
+- `join` refuses the names of the bus's own files, and compares groups and agents without regard to case ([752d618](https://github.com/anantduggal/agent-bus/commit/752d618)).
+- The README and the changelog say exactly what `join` changes and what is not verified ([e819d67](https://github.com/anantduggal/agent-bus/commit/e819d67)).
+- The README sets a bus up with `init` and `join`, and gives the real time between bells ([2d8fd89](https://github.com/anantduggal/agent-bus/commit/2d8fd89)).
+- `agent-bus join NAME --ping off` leaves an agent out of the reminders ([cd2bab3](https://github.com/anantduggal/agent-bus/commit/cd2bab3)).
+- `join` refuses names that share a folder on a Mac and what is not a pane id, and a config without agents is no crash ([cd2bab3](https://github.com/anantduggal/agent-bus/commit/cd2bab3)).
+- `agent-bus init` makes a bus, and `agent-bus join NAME` adds an agent or changes one, without editing config.json ([7346dcb](https://github.com/anantduggal/agent-bus/commit/7346dcb)).
+- `send` and `broadcast` need to know who sends: give `--from NAME` or set `AGENT_BUS_NAME`; before, the message went out as "unknown" ([7d6855a](https://github.com/anantduggal/agent-bus/commit/7d6855a)).
+- Named pipes and hard links in the bus folder are refused, so a planted one cannot make agent-bus wait or change another file ([7d6855a](https://github.com/anantduggal/agent-bus/commit/7d6855a)).
+- A message is written last, so "FAILED" means that it was not sent, unless the line also says "sent #" ([7d6855a](https://github.com/anantduggal/agent-bus/commit/7d6855a)).
+- A name that cannot be used is refused before a task is saved for it ([7d6855a](https://github.com/anantduggal/agent-bus/commit/7d6855a)).
+- `now` shows the cost column only when something is billed ([7d6855a](https://github.com/anantduggal/agent-bus/commit/7d6855a)).
+- The README says that an agent needs the same name in Herdr and on the bus ([b058af7](https://github.com/anantduggal/agent-bus/commit/b058af7)).
 
 ## 0.1.0
 
-First public release.
+First public release, 21 December 2026.
