@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `task update T5 --with T12` says that two tasks are one problem: each owner is told who the other is, their task, their files and
+  how to write to them, and hears when the other's task changes. `--with none` ends it.
+- `task add --files shop/src/cart.py,shop/docs` says which files a task holds while it is open, for looking up: `who`, `graph`,
+  `who path:shop/src/cart.py` and `send --to path:shop/src/cart.py`. It tells nobody and blocks nothing.
+- `read --group G` shows whoever leads a group what its agents wrote to each other, what changed on the board and the
+  repository's new commits, since the last look. It marks nobody's mail as read.
 - `send`, `ask`, `answer` and the first of several notices go straight into a Claude Code agent's session, and the command says
   whether it was read. When that is not possible the bell rings as before. `agent-bus join NAME --here`, run by the agent
   itself, makes it work without Herdr.

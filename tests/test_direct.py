@@ -277,20 +277,57 @@ class Direct(Bus):
         self.assertNotIn("PLANTED", "".join(self.claude.got))
 
     def test_nothing_planted_in_the_board_is_posted(self):
-        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--no-bell", "x")
-        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--no-bell", "--after", "T1", "y")
+        self.plant_in_every_field("T1", "a")
+
+    def test_nothing_planted_in_the_task_of_a_partner_is_posted(self):
+        self.plant_in_every_field("T3", "b")
+
+    def plant_in_every_field(self, planted, owner):
+        """In every field of this task, one at a time; and in the names of an agent and of a group. Both owners are in a session."""
+        sessions = {"a": self.claude, "b": Session(self, TWO)}
+        self.ok("join", "b", "--here", env={"CLAUDE_CODE_SESSION_ID": TWO})
+        self.cfg = json.loads((self.root / "config.json").read_text())
+        self.cfg["agents"]["PLANTED"] = {"pane": None}
+        self.cfg["groups"]["PLANTED"] = ["a", "b"]
+        self.save()
+        for name, more in (("a", ()), ("a", ("--after", "T1")), ("b", ("--with", "T1", "--files", "shop/src"))):
+            self.ok("task", "add", "--owner", name, "--from", "boss", "--pri", "P1", "--no-bell", *more, "x")
         clean = json.loads((self.root / "board.json").read_text())
-        for field, value in (("status", "PLANTED"), ("title", "PLANTED"), ("pri", "PLANTED"), ("after", ["PLANTED"]), ("id", "PLANTED"),
-                             ("notes", [{"ts": "PLANTED", "by": "PLANTED", "text": "PLANTED"}]), ("by", "PLANTED")):
-            for change in (("--note", "mine"), ("--pri", "P2"), ("--status", "done")):
+        for tid, name in (("T1", "a"), ("T3", "b")):
+            clean["tasks"][tid]["told"]["T9"] = [name, "boss"]  # a link that ended: the next change tells it
+        fields = {"id": "PLANTED", "title": "PLANTED", "owner": "PLANTED", "by": "PLANTED", "status": "PLANTED", "pri": "PLANTED", "pr": "PLANTED",
+                  "run": "PLANTED", "created": "PLANTED", "updated": "PLANTED", "files": ["PLANTED", "shop/PLANTED"], "after": ["PLANTED"],
+                  "waiting": "PLANTED", "with": ["PLANTED", "T1", "T3"], "notes": [{"ts": "PLANTED", "by": "PLANTED", "text": "PLANTED"}],
+                  "told": {"PLANTED": [owner, "boss"], "T8": [owner, "PLANTED"], "T9": [owner, "boss"]}}
+        self.assertEqual({f for t in clean["tasks"].values() for f in t}, set(fields), "a new field belongs in here")
+        for field, value in fields.items():
+            posted = 0
+            for change in (("update", "T1", "--note", "mine"), ("update", "T1", "--status", "done"), ("update", "T3", "--pri", "P2"),
+                           ("update", "T3", "--with", "none"), ("add", "--owner", "a", "--pri", "P1", "--with", planted, "x")):
                 with self.subTest(field=field, change=change):
                     board = json.loads(json.dumps(clean))
-                    board["tasks"]["T1"][field] = value
+                    board["tasks"][planted][field] = value
                     (self.root / "board.json").write_text(json.dumps(board))
-                    (self.root / "a/last_notice").unlink(missing_ok=True)
-                    self.run_bus("task", "update", "T1", "--from", "b", *change)
-        self.assertTrue(self.claude.got)
+                    for name, session in sessions.items():
+                        (self.root / name / "last_notice").unlink(missing_ok=True)
+                        session.got.clear()
+                    self.run_bus("task", *change, "--from", "boss")
+                    got = {name: "".join(session.got) for name, session in sessions.items()}
+                    self.assertNotIn("PLANTED", "".join(got.values()))
+                    posted += any(got.values())
+                    if field == "id" and change[1] == "T3":
+                        self.assertIn(f"No longer one problem with your {planted}: T", got[owner])
+            self.assertTrue(posted, f"nothing was posted at all with a planted {field}")
+
+    def test_a_link_posts_no_title(self):
+        """It names the partner's task, whose title comes from the board: the inbox and the bell, not the session."""
+        self.ok("task", "add", "--owner", "boss", "--from", "b", "--pri", "P1", "--no-bell", "PLANTED")
+        self.ok("task", "add", "--owner", "a", "--from", "b", "--pri", "P1", "--with", "T1", "mine")
+        self.ok("task", "update", "T2", "--from", "b", "--with", "none")
+        (self.root / "a/last_notice").unlink()  # else it would be joined to the one before, and not posted for that reason
+        self.assertRegex(self.ok("task", "update", "T2", "--from", "b", "--with", "T1"), r"sent #\d+ to a; ")
         self.assertNotIn("PLANTED", "".join(self.claude.got))
+        self.assertIn("boss: T1 open PLANTED", self.ok("read", "--me", "a"))
 
     def test_only_a_command_that_says_so_posts(self):
         """Such as the pinger, which repeats what it finds in files: its messages ring."""

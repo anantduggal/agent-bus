@@ -109,9 +109,9 @@ class Bus(unittest.TestCase):
                 except ProcessLookupError:
                     pass
 
-    def run_bus(self, *args, stdin=None, env=None, timeout=20):
+    def run_bus(self, *args, stdin=None, env=None, timeout=20, cwd=None):
         return subprocess.run([sys.executable, str(self.tool), *args], capture_output=True, text=True, input=stdin,
-                              env={**self.env, **(env or {})}, timeout=timeout)
+                              env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
 
     def ok(self, *args, **kw):
         r = self.run_bus(*args, **kw)
