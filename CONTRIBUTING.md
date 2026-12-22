@@ -16,6 +16,18 @@ python3 tests/run.py
 The tests build a throwaway bus for each case and use stand-ins for Herdr and the other optional tools. They need none of
 them installed, and they cannot reach your own bus.
 
+The runner uses two workers per available CPU, up to twelve. Use `python3 tests/run.py --workers 1`
+to run one test at a time. It starts the longest cases first using the seconds in
+`tests/expected/timings.txt`, measured in [the Python 3.15 Linux run](https://github.com/anantduggal/agent-bus/actions/runs/51174500153/job/158052658883).
+New tests use the median time. Only test discovery decides which cases run.
+
+To refresh the timings from a passing run, use the following commands and review the diff.
+
+```bash
+mkdir -p out
+python3 tests/run.py > out/run.log && awk '$1 == "ok" {print $4, $2}' out/run.log | LC_ALL=C sort > tests/expected/timings.txt
+```
+
 To try a change by hand, use a throwaway bus too:
 
 ```bash

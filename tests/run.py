@@ -9,6 +9,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from statistics import median
 
 HERE = Path(__file__).resolve().parent
 SOURCE = (HERE.parent / "agent-bus").read_text()
@@ -411,6 +412,25 @@ def names(suite):
         yield from names(t) if isinstance(t, unittest.TestSuite) else [t.id()]
 
 
+def default_workers():
+    # While a test waits for a bell, another can run. Limit bigger machines to the largest pool measured.
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    return min(12, 2 * (cpus or 1))
+
+
+def timings():
+    lines = (HERE / "expected" / "timings.txt").read_text().splitlines()
+    return {name: float(seconds) for name, seconds in (line.split() for line in lines)}
+
+
+def schedule(suite):
+    """Discovery decides what runs. Keep alphabetical order for mutation checks that look up a method name."""
+    tests = sorted(names(suite))
+    seconds = timings()
+    typical = median(seconds.values()) if seconds else 0
+    return tests, sorted(tests, key=lambda name: seconds.get(name, typical), reverse=True)
+
+
 def run(test, tool=None):
     env = {**os.environ, **({"AGENT_BUS_TOOL": str(tool)} if tool else {})}
     t0 = time.time()
@@ -421,12 +441,12 @@ def run(test, tool=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mutants", action="store_true")
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=default_workers())
     a = ap.parse_args()
-    tests = sorted(names(unittest.defaultTestLoader.discover(str(HERE))))
+    tests, order = schedule(unittest.defaultTestLoader.discover(str(HERE)))
     bad, t0 = 0, time.time()
     with ThreadPoolExecutor(a.workers) as pool:
-        for test, code, err, secs in pool.map(run, tests):
+        for test, code, err, secs in pool.map(run, order):
             print(f"{'ok  ' if code == 0 else 'FAIL'} {secs:5.1f} s {test}")
             if code:
                 bad += 1
