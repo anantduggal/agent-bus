@@ -151,14 +151,20 @@ class Tidy(Bus):
 
     def test_an_inbox_deleted_after_a_tidying_does_not_bring_back_the_archive(self):
         self.ok("join", "boss", "--group", "g")
-        self.fill([20] * 10 + [1] * 3)
-        self.ok("read", "--me", "boss")
-        self.ok("read", "--group", "g", "--me", "b")
-        (self.root / "boss/inbox.jsonl").unlink()
-        self.ok("send", "--to", "boss", "--from", "a", "anew")
-        out = self.ok("read", "--group", "g", "--me", "b")
-        self.assertIn("anew", out)
-        self.assertNotRegex(out, r"\bm\d")
+        inbox = self.root / "boss/inbox.jsonl"
+        for left in ("nothing", "the first line"):
+            with self.subTest(left):
+                for p in (self.root / "boss").glob("*"):
+                    p.unlink()
+                self.fill([20] * 10 + [1] * 3)
+                self.ok("read", "--me", "boss")
+                self.ok("read", "--group", "g", "--me", "b")
+                kept = inbox.read_text().rpartition("\n\n")[0] + "\n\n"
+                inbox.unlink() if left == "nothing" else inbox.write_text(kept)
+                self.ok("send", "--to", "boss", "--from", "a", "anew")
+                out = self.ok("read", "--group", "g", "--me", "b")
+                self.assertIn("anew", out)
+                self.assertNotRegex(out, r"\bm\d")
 
     def test_a_line_separator_inside_a_message_is_no_new_row(self):
         self.ok("join", "boss", "--group", "g")

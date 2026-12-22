@@ -138,7 +138,7 @@ class Codex(Bus):
     def test_join_says_what_a_quiet_pane_means(self):
         out = self.join("--here", "--quiet-pane", "w1:p2").stdout
         self.assertNotIn("bells are queued", out)
-        self.assertNotIn("mail wakes this", out)
+        self.assertNotRegex(out, "mail wakes this|mail will not wake it")
         self.assertIn("nothing is put into its session", out)
         self.send()
         self.assertEqual(self.queued(), [])
