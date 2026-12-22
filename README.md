@@ -91,6 +91,10 @@ agent's pane id in the config:
 {"agents": {"builder": {"pane": "w1:p2", "bell_s": 120}}, "groups": {}}
 ```
 
+If the agent has a name in Herdr, it must be the same as its name here: the bell does not ring in a pane that Herdr says
+belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names, at
+most 40 characters.
+
 A new message then rings once: a short prompt that says how many messages are waiting, never the message itself. It rings
 at most once every `bell_s` seconds (`urgent_s` for urgent mail). For Claude Code and Codex it reads the input box first.
 While you have something typed there it waits and tries again, up to 30 times; the message itself is already delivered.
