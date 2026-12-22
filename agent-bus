@@ -296,14 +296,16 @@ def cmd_join(args) -> None:
     if args.pane and args.pane != "none" and not PANE_ID.fullmatch(args.pane):
         sys.exit(f"{args.pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
     agent_path(name)
+    if name.lower().endswith((".json", ".lock", ".tmp")):  # an agent's folder must not take the place of a bus file
+        sys.exit(f"{name!r} looks like one of the bus's own files: choose another name")
     with config_change() as cfg:
         agents, groups = cfg["agents"], cfg.setdefault("groups", {})
-        if name.lower() in ("all", PINGER) or name in groups:
+        if name.lower() in {"all", PINGER, *(g.lower() for g in groups)}:
             sys.exit(f"{name!r} already means something else here: choose another name")
         same = next((n for n in agents if n != name and n.lower() == name.lower()), None)
         if same:  # on a Mac both would open the same folder, and one would read the other's mail
             sys.exit(f"{name!r} differs from the agent {same!r} only in upper and lower case: choose another name")
-        if args.group and (args.group == "all" or args.group in agents or args.group == name):
+        if args.group and args.group.lower() in {"all", name.lower(), *(n.lower() for n in agents)}:
             sys.exit(f"{args.group!r} cannot be a group: it is an agent's name, or all")
         new = name not in agents
         agent = agents.setdefault(name, {"pane": None})

@@ -137,7 +137,8 @@ class Commands(Bus):
 
     def test_join_refuses_what_would_confuse(self):
         before = self.files()["config.json"]
-        for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("g",), "something else"), (("All",), "something else"), (("pinger",), "something else"),
+        for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("G",), "something else"), (("board.json",), "own files"), (("Config.LOCK",), "own files"),
+                          (("c", "--group", "A"), "cannot be a group"), (("c", "--group", "C"), "cannot be a group"), (("g",), "something else"), (("All",), "something else"), (("pinger",), "something else"),
                           (("A",), "only in upper and lower case"), (("c", "--pane", "my terminal"), "not a Herdr pane id"), (("../x",), "a name is"), (("a,b",), "a name is"), ((".x",), "agent name"),
                           (("c", "--group", "x,y"), "a name is"),
                           (("c", "--group", "a"), "cannot be a group"), (("c", "--group", "all"), "cannot be a group"), (("c", "--group", "c"), "cannot be a group")):
