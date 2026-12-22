@@ -19,16 +19,15 @@ and Python 3.9 or newer.
 
 ## Try it in a minute
 
-Name your agents once, in one small file:
+Make the bus and name your agents:
 
 ```bash
-mkdir -p ~/.agent-bus
-test -e ~/.agent-bus/config.json || cat > ~/.agent-bus/config.json <<'EOF'
-{"agents": {"planner": {"pane": null}, "builder": {"pane": null}}, "groups": {}}
-EOF
+agent-bus init
+agent-bus join planner
+agent-bus join builder
 ```
 
-To add an agent later, add `"reviewer": {"pane": null}` next to the others in that file. `agent-bus who` lists the names.
+`agent-bus who` lists them. To add another one later, run `agent-bus join` again.
 
 Now play both parts yourself. The planner hands out a task, and the builder reads its mail:
 
@@ -84,11 +83,11 @@ new mail by itself.** Tell it to check its mail, or use the doorbell.
 
 ### The doorbell
 
-If your agents run in [Herdr](https://herdr.dev), a terminal workspace for coding agents, agent-bus can wake them. Put each
-agent's pane id in the config:
+If your agents run in [Herdr](https://herdr.dev), a terminal workspace for coding agents, agent-bus can wake them. Say which
+pane each agent is in (`herdr pane list` shows the ids):
 
-```json
-{"agents": {"builder": {"pane": "w1:p2", "bell_s": 120}}, "groups": {}}
+```bash
+agent-bus join builder --pane w1:p2
 ```
 
 If the agent has a name in Herdr, it must be the same as its name here: the bell does not ring in a pane that Herdr says
@@ -96,15 +95,16 @@ belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only l
 most 40 characters.
 
 A new message then rings once: a short prompt that says how many messages are waiting, never the message itself. It rings
-at most once every `bell_s` seconds (`urgent_s` for urgent mail). For Claude Code and Codex it reads the input box first.
-While you have something typed there it waits and tries again, up to 30 times; the message itself is already delivered.
+at most once every ten minutes, or every minute for urgent mail (`send --urgent`). To change that for an agent, give it
+`"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For Claude Code and Codex it reads the input box
+first. While you have something typed there it waits and tries again, up to 30 times; the message itself is already delivered.
 
 `agent-bus ping --to builder --watch 60`, left running in a spare terminal, does two more things:
 
 - It reminds an idle agent of its most important open task, once the agent has been idle for five minutes and the task has
   not changed for ten. The second and third reminders come at least 15 and 30 minutes after the one before. Then it stops,
   and at least an hour later it leaves a message for whoever added the task, if that is another agent on the bus.
-  `"ping": false` in the config leaves an agent alone.
+  `agent-bus join builder --ping off` leaves an agent alone.
 - It rings for Codex. From inside its sandbox, Codex can send mail but cannot reach Herdr, so without this its messages
   arrive with no bell.
 
@@ -112,7 +112,8 @@ While you have something typed there it waits and tries again, up to 30 times; t
 
 | Command | What it does |
 |---|---|
-| `send --to NAME "text"` | message one agent, several (`a,b`), or a group from the config |
+| `init`, `join NAME` | make the bus, and add an agent or change its pane, group or reminders |
+| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks |
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
@@ -152,7 +153,6 @@ agent with its `inbox.jsonl`. You can read it all with `cat`. To remove agent-bu
 
 ## Next
 
-- `agent-bus init` and `agent-bus join`, so nobody edits the config by hand.
 - New mail for Claude Code without Herdr, through a hook.
 - A recording of two agents at work.
 
