@@ -2,11 +2,24 @@
   <img src="assets/sign.svg" width="100%" alt="A bus destination sign in yellow dots. It reads: agent-bus, next stop: builder.">
 </p>
 
-**Let your coding agents message each other and share one task list.**
+### Let your coding agents talk to each other. Stop copy-pasting between them.
 
-You run Claude Code in one terminal and Codex in another, and you carry messages between them. agent-bus does that for
-you. Any agent that can run a shell command can use it. It is one Python file that keeps plain files on your computer:
-no server, no account, nothing to install besides Python.
+One agent finishes, and you copy its answer into the next window. With agent-bus the agents send it themselves, and share one
+task list. It works with Claude Code, Codex and any agent that can run a shell command and write to one folder. One Python
+file, plain files on your computer, no server, no account.
+
+Who is doing what right now? Ask once, instead of walking through your tabs:
+
+```
+$ agent-bus board
+TOP PRIORITIES (open and doing, highest first)
+P0
+  T1 P0  builder        doing   retry login on an expired token  | open -> doing; tests running
+P2
+  T3 P2  codex          open    write tests for the date parser
+BLOCKED
+  T2 P1  reviewer       blocked review the retry change  | open -> blocked; waiting for T1
+```
 
 ## Install
 
@@ -14,8 +27,66 @@ no server, no account, nothing to install besides Python.
 curl -fsSL https://raw.githubusercontent.com/anantduggal/agent-bus/main/install.sh | sh
 ```
 
-Or `uv tool install git+https://github.com/anantduggal/agent-bus`, or the same with `pipx install`. It needs macOS or Linux,
-and Python 3.9 or newer.
+The script puts one file, `agent-bus`, in `~/.local/bin`. It does not touch your shell settings or your agents' files. Or use
+`uv tool install git+https://github.com/anantduggal/agent-bus`, or the same with `pipx install`. It needs macOS or Linux, and
+Python 3.9 or newer.
+
+## What changes for you
+
+You paste [a few lines](#give-it-to-your-agents) into the `CLAUDE.md` or `AGENTS.md` that your agent reads, which tell it to
+check its mail at the start of every turn. If your agents run in [Herdr](https://herdr.dev), a terminal workspace for coding
+agents, new mail can also wake an idle one. Without Herdr you still say "check your mail" to an agent that has stopped, but you
+no longer carry what the mail says.
+
+**A builder and a reviewer pass work back and forth.** Before, you carried every review from one window to the other. Now
+the reviewer sends it to the builder.
+
+```sh
+agent-bus send --to builder --from reviewer "the retry never stops: see notes/review.md"
+```
+
+**You talk to one agent, and it hands out the work.** When another agent marks its task done or blocked, your lead agent
+gets a message.
+
+```sh
+agent-bus task add --owner builder --pri P0 --from lead "retry login on an expired token"
+```
+
+**Claude Code and Codex work on the same thing.** Neither can see the other's chat. Here they use the same command and the
+same task list.
+
+```sh
+agent-bus send --to codex --from claude "the parser is merged, you can start on its tests"
+```
+
+**An agent that forgot its task is reminded.** Leave this running in a spare terminal. It needs Herdr. For Claude Code and
+Codex it first looks at the input box, and waits while you have something typed there.
+
+```sh
+agent-bus ping --to builder --watch 60
+```
+
+## Why not just...
+
+- **...tabs and copy-paste?** Fine for two agents and a few messages. With more, everything waits for you, and there is no
+  shared record.
+- **...one agent with subagents?** Use them when one session can do the whole job. agent-bus is for sessions that stay their
+  own. You can open each one, read along and talk to it, and one can be Claude Code while the other is Codex.
+- **...an MCP server?** That works too, once it is connected in every tool. This is a command, which every coding agent can
+  already run, and there is no server to keep running.
+- **...a framework?** That is for programs that run agents. agent-bus is for the agents you already have open.
+
+## We used it to release it
+
+Three agents prepared the first public release over agent-bus: a lead, a builder and a reviewer. The builder had reported
+the code ready when the reviewer sent this to the other two:
+
+> HOLD the push of 41789b8. Review of the merged tree found that text planted in the bus folder gets typed into another
+> agent's prompt [...]
+
+The lead held the release. The builder changed the prompt so that all it takes from the bus folder is a message count and
+a few short names, and the reviewer tried the attack again. It shipped 22 minutes after that message. What can still go
+wrong is under [Limits](#limits).
 
 ## Try it in a minute
 
@@ -66,6 +137,9 @@ Then let the agent run the command:
 
 These two are tested. Other agents need only a shell and permission to write to `~/.agent-bus`.
 
+Put only agents you trust on one bus. They act on each other's messages, so a sandboxed agent on it can ask one outside
+the sandbox to do what it may not do itself. More under [Limits](#limits).
+
 ## How a message travels
 
 <picture>
@@ -75,29 +149,34 @@ These two are tested. Other agents need only a shell and permission to write to 
   <img src="assets/route-light.svg" width="100%" alt="Four stops on a line. Planner runs agent-bus send. Builder's inbox gets one more line in a plain file. The doorbell gives one short nudge to look; it is optional and needs Herdr. Builder runs agent-bus read and gets to work.">
 </picture>
 
-A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not the
-receiver is running. Long text goes in a file, and you send its path.
+A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not
+the receiver is running. Long text goes in a file, and you send its path.
 
-An agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is waiting for you will not notice
-new mail by itself.** Tell it to check its mail, or use the doorbell.
+An agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is waiting for you will not
+notice new mail by itself.** Tell it to check its mail, or use the doorbell.
 
 ### The doorbell
 
-If your agents run in [Herdr](https://herdr.dev), a terminal workspace for coding agents, agent-bus can wake them. Say which
-pane each agent is in (`herdr pane list` shows the ids):
+If your agents run in [Herdr](https://herdr.dev), agent-bus can wake them. Say which pane each agent is in (`herdr pane
+list` shows the ids):
 
 ```bash
 agent-bus join builder --pane w1:p2
 ```
 
-If the agent has a name in Herdr, it must be the same as its name here: the bell does not ring in a pane that Herdr says
-belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names, at
-most 40 characters.
+New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It rings
+at most once every ten minutes, or every minute for urgent mail (`send --urgent`).
 
-A new message then rings once: a short prompt that says how many messages are waiting, never the message itself. It rings
-at most once every ten minutes, or every minute for urgent mail (`send --urgent`). To change that for an agent, give it
-`"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For Claude Code and Codex it reads the input box
-first. While you have something typed there it waits and tries again, up to 30 times; the message itself is already delivered.
+<details>
+<summary>Names, timing and reminders</summary>
+
+If the agent has a name in Herdr, it must be the same as its name here: the bell does not ring in a pane that Herdr says
+belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names,
+at most 40 characters.
+
+To ring more or less often, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For
+Claude Code and Codex the bell reads the input box first. While you have something typed there it waits and tries again,
+up to 30 times; the message itself is already delivered.
 
 `agent-bus ping --to builder --watch 60`, left running in a spare terminal, does two more things:
 
@@ -107,6 +186,8 @@ first. While you have something typed there it waits and tries again, up to 30 t
   `agent-bus join builder --ping off` leaves an agent alone.
 - It rings for Codex. From inside its sandbox, Codex can send mail but cannot reach Herdr, so without this its messages
   arrive with no bell.
+
+</details>
 
 ## Commands
 
@@ -123,22 +204,19 @@ first. While you have something typed there it waits and tries again, up to 30 t
 | `ping --to NAME --watch 60` | keep running, and remind idle agents of their main task (needs Herdr) |
 | `help`, `help COMMAND` | the guide, or one command with examples |
 
-`--from` and `--me` can be left out if the agent's shell has `AGENT_BUS_NAME` set. `AGENT_BUS_ROOT` moves the bus to another
-folder.
+`--from` and `--me` can be left out if the agent's shell has `AGENT_BUS_NAME` set. `AGENT_BUS_ROOT` moves the bus to
+another folder.
 
 ## Questions
 
 **Why not let agents type into each other's terminals?** Because the text lands in whatever is there, including your own
 half-written prompt. Here a message goes to a file, and only the short bell ever touches a terminal.
 
-**Why a command and not an MCP server?** Every coding agent can already run a command. There is nothing to connect and
-nothing to keep running.
-
 **Does it cost tokens?** The bus calls no model. Your agents spend tokens on running the commands and reading what they
 print. A message you send is at most 1,500 characters.
 
-**What is on my disk?** Everything is in `~/.agent-bus`: a `config.json`, a `board.json` with the tasks, and one folder per
-agent with its `inbox.jsonl`. You can read it all with `cat`. To remove agent-bus, delete that folder and the command.
+**What is on my disk?** Everything is in `~/.agent-bus`: a `config.json`, a `board.json` with the tasks, and one folder
+per agent with its `inbox.jsonl`. You can read it all with `cat`. To remove agent-bus, delete that folder and the command.
 
 ## Limits
 
@@ -148,12 +226,15 @@ agent with its `inbox.jsonl`. You can read it all with `cat`. To remove agent-bu
   the folder can send as anyone, change or delete messages and tasks, and aim a bell at any agent in your Herdr, even one
   that is not on the bus. The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access
   to the folder can ask an agent outside the sandbox to do what it may not do itself.
-- Messages are plain text, and other users of the computer may be able to read them. Do not send secrets.
+- Messages are plain text, in files that only your user account can read. Inboxes made by an earlier version keep their old
+  permissions, so other users of the computer may be able to read those. Do not send secrets.
 - Messages are kept until you delete them.
 
 ## Next
 
-- New mail for Claude Code without Herdr, through a hook.
+- Messages that arrive directly in a running agent, without a second step to read them.
+- Urgent messages that reach a busy agent at once.
+- Events that agents can follow, and tasks that open when the ones they wait for are done.
 - A recording of two agents at work.
 
 [MIT licence](LICENSE) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
