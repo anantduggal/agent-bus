@@ -135,10 +135,28 @@ class Commands(Bus):
                     r = self.run_bus(*args)
                     self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
 
+    def test_join_with_a_config_written_by_hand(self):
+        self.cfg["agents"]["a"] = {"bell_s": 120}
+        self.save()
+        self.assertIn("no pane, so no bells", self.ok("join", "a", "--group", "g"))
+        for change in ({"groups": None}, {"groups": {"g": "a"}}, {"agents": {"a": None}}, {"agents": {"a": "w1:p1"}}):
+            with self.subTest(change=change):
+                (self.root / "config.json").write_text(json.dumps({**self.cfg, **change}))
+                before = self.files()["config.json"]
+                r = self.run_bus("join", "a", "--group", "g")
+                self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
+                self.assertEqual(self.files()["config.json"], before)
+
+    def test_only_the_owner_can_read_new_files(self):
+        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "hi")
+        self.ok("join", "c")
+        for name in ("a/inbox.jsonl", "config.json"):
+            self.assertEqual((self.root / name).stat().st_mode & 0o777, 0o600, name)
+
     def test_join_refuses_what_would_confuse(self):
         before = self.files()["config.json"]
         for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("G",), "something else"), (("board.json",), "own files"), (("Config.LOCK",), "own files"),
-                          (("c", "--group", "A"), "cannot be a group"), (("c", "--group", "C"), "cannot be a group"), (("g",), "something else"), (("All",), "something else"), (("pinger",), "something else"),
+                          (("c", "--group", "A"), "cannot be a group"), (("c", "--group", "G"), "use 'g'"), (("c", "--group", "C"), "cannot be a group"), (("g",), "something else"), (("All",), "something else"), (("pinger",), "something else"),
                           (("A",), "only in upper and lower case"), (("c", "--pane", "my terminal"), "not a Herdr pane id"), (("../x",), "a name is"), (("a,b",), "a name is"), ((".x",), "agent name"),
                           (("c", "--group", "x,y"), "a name is"),
                           (("c", "--group", "a"), "cannot be a group"), (("c", "--group", "all"), "cannot be a group"), (("c", "--group", "c"), "cannot be a group")):

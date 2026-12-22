@@ -175,7 +175,7 @@ def open_file(path: Path, mode: str = "r"):
         def opener(name: str, flags: int) -> int:
             for tries_left in range(CREATE_TRIES, -1, -1):
                 try:
-                    fd = os.open(name, flags & ~os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666, dir_fd=folder)
+                    fd = os.open(name, flags & ~os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=folder)
                     return regular_file(fd, flags)
                 except FileNotFoundError:  # macOS also says this when another process creates the file at the same moment
                     if not flags & os.O_CREAT or not tries_left:
@@ -300,6 +300,13 @@ def cmd_join(args) -> None:
         sys.exit(f"{name!r} looks like one of the bus's own files: choose another name")
     with config_change() as cfg:
         agents, groups = cfg["agents"], cfg.setdefault("groups", {})
+        if not isinstance(groups, dict) or not all(isinstance(x, list) for x in groups.values()):
+            sys.exit(f'{ROOT / "config.json"}: "groups" must look like {{"NAME": ["agent", "agent"]}}')
+        if not isinstance(agents.get(name, {}), dict):
+            sys.exit(f'{ROOT / "config.json"}: the agent {name!r} must look like {{"pane": null}}')
+        twin = next((g for g in groups if args.group and g != args.group and g.lower() == args.group.lower()), None)
+        if twin:
+            sys.exit(f"the group {twin!r} differs from {args.group!r} only in upper and lower case: use {twin!r}")
         if name.lower() in {"all", PINGER, *(g.lower() for g in groups)}:
             sys.exit(f"{name!r} already means something else here: choose another name")
         same = next((n for n in agents if n != name and n.lower() == name.lower()), None)
@@ -321,7 +328,7 @@ def cmd_join(args) -> None:
             agent.pop("ping", None)
         if args.group and name not in groups.setdefault(args.group, []):
             groups[args.group].append(name)
-    print(f"{name} {'joined' if new else 'is updated'}: " + (f"bells ring in pane {agent['pane']}" if agent["pane"] else "no pane, so no bells"))
+    print(f"{name} {'joined' if new else 'is updated'}: " + (f"bells ring in pane {agent['pane']}" if agent.get("pane") else "no pane, so no bells"))
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
 
