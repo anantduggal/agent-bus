@@ -104,7 +104,7 @@ MUTANTS = [
     ('work is a sign of life', 'if about["busy"] and now_s - about["busy"][0] >= WORK_S:', 'if False:', ['test_signs_of_life']),
     ('a moment is no work', 'busy if busy and busy[1] == state[1] else [now_s, state[1]]', 'busy or [now_s - 60, state[1]]', ['test_a_silent_agent_that_shows_work_for_a_moment_only']),
     ('silence takes time', 'if due and now_s - first >= SILENT_S:', 'if due:', ['test_a_silent_agent_is_reported_to_its_orchestrator_once']),
-    ("a line still waits: look again", "        if problem == STILL_QUEUED:\n            look_again()", "        if False:\n            look_again()", ["test_one_late_bell_sleeps_however_much_mail_comes"]),
+    ("a queue that failed is tried again", "if not codex and problem != BARRED:", "if problem != BARRED:", ["test_a_queue_that_fails_once_is_tried_again", "test_one_late_bell_sleeps_however_much_mail_comes"]),
     ('a replaced bell ends', 'if args.mark and read_file(waiting) != args.mark:', 'if False:', ['test_a_late_bell_that_was_replaced_does_not_ring']),
     ('one late bell', '             "--mark", mark, *(["--urgent"]', '             *(["--urgent"]', ['test_one_late_bell_sleeps_however_much_mail_comes']),
     ('a damaged inbox elsewhere', 'with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):\n            if any(r["from"] == name', 'with contextlib.nullcontext():\n            if any(r["from"] == name', ['test_a_damaged_inbox_of_another_agent_stops_no_reminder']),

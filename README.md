@@ -268,7 +268,8 @@ first still waits.
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
 idle agents (and word to the lead when one stays silent), and what has to do with the screen (raising and answering a dialog,
 showing who is working). Mail that a *sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60`
-runs in a spare terminal, or while they keep `agent-bus wait` running.
+runs in a spare terminal, or while they keep `agent-bus wait` running. Without either, mail that others send in the same
+moments may wake nobody too.
 
 ### The doorbell
 
@@ -282,8 +283,8 @@ agent-bus join builder --pane w1:p2
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
 at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For Codex the bell is the
-[line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane only when that fails or the mail
-is urgent.
+[line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
+line still waits there after ten minutes, and when the mail is urgent.
 
 <details>
 <summary>Names, timing and reminders</summary>

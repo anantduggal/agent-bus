@@ -126,6 +126,20 @@ class Codex(Bus):
                     self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > time.time() + 60, 12))
                 self.assertTrue(self.wait_for(lambda: len(self.sleepers()) == 1, 6), self.sleepers())
 
+    def test_a_queue_that_fails_once_is_tried_again(self):
+        """Its database is locked, or Codex is being updated: also when it is a late bell, which has taken the place of the one before."""
+        self.join()
+        self.state["codex_exit"] = 1
+        self.save()
+        for how in (("send", "--to", "cx", "--from", "a", "hello"), ("bell", "--to", "cx")):
+            with self.subTest(how[0]):
+                (self.root / "cx/pending_bell").unlink(missing_ok=True)
+                self.assertIn("a deferred bell tries again", self.ok(*how))
+                self.assertGreater(self.due(), time.time() + 60)
+        self.state["codex_exit"] = 0
+        self.save()
+        self.assertIn("bell queued", self.ring_again())
+
     def test_a_late_bell_that_was_replaced_does_not_ring(self):
         self.join()
         self.ok("send", "--to", "cx", "--from", "a", "--no-bell", "hello")
@@ -138,7 +152,7 @@ class Codex(Bus):
     def test_join_says_what_a_quiet_pane_means(self):
         out = self.join("--here", "--quiet-pane", "w1:p2").stdout
         self.assertNotIn("bells are queued", out)
-        self.assertNotRegex(out, "mail wakes this|mail will not wake it")
+        self.assertNotRegex(out, "mail wakes this|mail may not wake it")
         self.assertIn("nothing is put into its session", out)
         self.send()
         self.assertEqual(self.queued(), [])
@@ -228,7 +242,7 @@ class Codex(Bus):
     def test_no_codex_command(self):
         self.join()
         (self.dir / "bin/codex").unlink()
-        self.assertIn("no bell: the codex command cannot be found", self.send())
+        self.assertIn("bell held (the codex command cannot be found)", self.send())
 
     def test_no_line_where_a_person_chats(self):
         self.in_pane()

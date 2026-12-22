@@ -104,7 +104,7 @@ its partners. A link joins whole problems: T5 with T12, then T9 with T5, and all
 again.
 
 Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/inbox.jsonl (appended under a lock),
-<name>/inbox-YEAR-MONTH.jsonl (messages that were read more than a week ago; `read --all`, `read --group` and `graph` look there
+<name>/inbox-YEAR-MONTH.jsonl (messages that were read and are older than a week; `read --all`, `read --group` and `graph` look there
 too), <name>/cursor (messages read), <name>/looked.json (how far a lead has looked), board.json (changed under board.lock)
 and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
@@ -191,7 +191,7 @@ CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
 TASK_ID = re.compile(r"T[0-9]{1,9}")
 EVENT = re.compile(r"T[0-9]{1,9}|topic:[A-Za-z0-9._-]{1,40}|path:[A-Za-z0-9._@+/-]{1,200}")
-LEFT = re.compile(rb"# the first ([1-9][0-9]{0,17}) messages are in ")
+LEFT = re.compile(rb"# the first ([1-9][0-9]{0,6}) messages are in ")
 ARCHIVE = re.compile(r"inbox-\d{4}-\d\d\.jsonl")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
@@ -554,7 +554,7 @@ def cmd_join(args) -> None:
             pass  # the last lines say what that means
         elif kind == "codex":
             print(f"mail wakes this Codex session, also without Herdr. In a new session: {this_command()} join {name} --here"
-                  if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex has no session with this id, so mail will not wake it")
+                  if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex shows no session with this id, so mail may not wake it")
         else:
             print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
                   if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
@@ -1052,11 +1052,6 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         defer_bell(name, due, held, urgent)
         return f"bell held (last {int(passed)} s ago); a deferred bell rings in {due} s if still unread"
 
-    def look_again() -> None:
-        """A line that was queued is not read yet, and a closed session takes lines too."""
-        if defer and held < QUEUE_TRIES - 1:
-            defer_bell(name, int(max(wait_s, LOOK_AGAIN_S)) + 1, held + 1, urgent)
-
     if passed < wait_s:
         return hold(wait_s)
     rows = news(name, "read", "coming")
@@ -1079,16 +1074,15 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
             queued = ring_codex(name, codex, text)
             if not queued:
                 write_file(agent_dir(name) / "last_bell", str(time.time()))
-                look_again()
+                if defer and held < QUEUE_TRIES - 1:  # queued is not read, and a closed session takes lines too: look again
+                    defer_bell(name, int(max(wait_s, LOOK_AGAIN_S)) + 1, held + 1, urgent)
                 return "bell queued in its Codex session: it reads its mail when its turn ends"
             problem = problem if typed_first else queued
     if not pane:
         if not codex and not problem and not (problem := ring_session(name, text)):
             write_file(agent_dir(name) / "last_bell", str(time.time()))
             return "bell put in its session"
-        if problem == STILL_QUEUED:
-            look_again()  # the bell that led here may have taken the place of the one that would
-        if problem != BARRED:
+        if not codex and problem != BARRED:
             return f"no bell: {problem}"
     if not defer:
         return f"bell held ({problem})"
