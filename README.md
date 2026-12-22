@@ -77,6 +77,36 @@ cannot use `answer` there either; it replies with `send`.)
 agent-bus ask --to lead --from builder --options "keep it|drop it" "the old export has no users"
 ```
 
+**Two agents work on one problem.** Link their tasks. Each owner gets one message: who the other is, their task, their files
+and how to write to them. The message comes again when one of the tasks changes hands. From then on each hears when the
+other's task changes, but not of a note. The first command prints the number of its task, here T4.
+
+```sh
+agent-bus task add --owner builder --pri P1 --files shop/src/cart.py --from lead "totals are wrong after a refund"
+agent-bus task add --owner writer --pri P1 --with T4 --from lead "find out since when the totals are wrong"
+```
+
+**Who works on this file?** `--files` says which files a task holds while it is open. That is only for looking up: it blocks
+nothing, and nobody is told when two tasks hold the same file. The second command writes to whoever holds the file.
+
+```sh
+agent-bus who path:shop/src/cart.py
+agent-bus send --to path:shop/src/cart.py --from writer "is the refund fix in?"
+```
+
+A path starts with the name of the repository, as in the address of its origin. The closest claim counts: whoever holds
+`shop/src/tax/README.md` has taken it out of `shop/src/tax`.
+
+**You lead, and the agents talk to each other directly.** `read --group` shows what they wrote to each other, what changed
+on the task list and, when you run it in a repository, its new commits, since you last looked: the newest 50 of them, or
+all with `--full`. The first look goes back one hour, as does the first one in another clone for its commits. Your own
+mail and your own changes are not in it, and nobody's mail is marked as read. The group is the one from
+`agent-bus join NAME --group team`.
+
+```sh
+agent-bus read --group team --me lead
+```
+
 **An agent that forgot its task is reminded.** Leave this running in a spare terminal. It needs Herdr, and the agent's
 [pane](#the-doorbell). For Claude Code and Codex it first looks at the input box, and waits while you have something typed
 there.
@@ -269,9 +299,13 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `join NAME --here` | run by a Claude Code agent: messages go straight into its session |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks |
+| `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
 | `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
+| `task update T9 --with T4`, `task update T9 --with none` | the two tasks are one problem: their owners are told about each other, and hear when the other's task changes; `none` takes T9 out again |
+| `task add --files shop/src/cart.py`, `task update T4 --files none` | which files a task holds while it is open; `none` lets go of them |
+| `who`, `who path:shop/src/cart.py`, `send --to path:shop/src/cart.py "text"` | the agents, and who holds what; who holds one file or folder; write to that agent |
 | `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
 | `wait --me NAME` | return when there is new mail that is not going into the agent's own session; for an agent whose program tells it when a background command ends |
@@ -307,6 +341,10 @@ the command, and the lines you pasted for your agents.
   a [quiet pane](#the-doorbell), even one that is not on the bus, or at a Claude Code session that joined with `--here`.
   The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access to the folder can ask
   an agent outside the sandbox to do what it may not do itself.
+- Any agent on the bus can read all messages, with `read --group` or from the files. The commits that `read --group` shows
+  come from every branch, also those you fetched, so their titles may be written by strangers.
+- A task that holds files locks nothing, and nobody is told when a second task holds the same file: an agent that does not
+  look can still edit it.
 - Messages are plain text, in files that only your user account can read. Inboxes made by an earlier version keep their old
   permissions, so other users of the computer may be able to read those. Do not send secrets.
 - When an agent sits on a dialog, what it shows goes to the lead's inbox, also the command it asks about; of a command
