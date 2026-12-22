@@ -8,14 +8,16 @@ Set up
         looks. If Herdr has a name for the agent, NAME must be the same, or no bell rings. --ping off: never remind it
         (for the pane where a person chats). --leads GROUP: it is that group's orchestrator and gets its agents'
         questions (GROUP may be all). --quiet-pane P: a person chats with it in pane P, so nothing of this
-        bus is ever typed there or put into that session. --here: run by the agent inside its own Claude Code session;
-        messages then go straight into that session, also without Herdr, until it is restarted
+        bus is ever typed there or put into that session. --here: run by the agent inside its own Claude Code or
+        Codex session; its mail then wakes that session, also without Herdr. --codex SESSION: the same for a Codex session, run
+        outside its sandbox
 
 Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
         WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
         A Claude Code agent gets the message itself in its session, marked as from another agent, and send says whether it
-        was read; any other agent gets a bell that tells it to read its mail. --no-bell: neither, it finds it when it looks
+        was read; any other agent gets a bell that tells it to read its mail (in Codex, a line queued in its session).
+        --no-bell: neither, it finds it when it looks
   agent-bus broadcast [--from NAME] [--to all|GROUP] [--topic T] [--urgent] [--no-bell] TEXT|-   same as send --to all
         WHO can also be path:REPO/FILE: whoever holds that file (see --files below)
   agent-bus read [--me NAME] [--keep] [--all]     print unread messages, mark them read, then list your open tasks
@@ -73,7 +75,7 @@ See the work
 Keep the work moving
   agent-bus ping --to NAME|GROUP [--dry-run] [--watch SECS]
         remind each idle agent of its MAIN task; --dry-run prints each decision and its reason, and sends nothing.
-        With --watch it also rings the bells of senders that cannot reach Herdr (Codex): keep one running
+        With --watch it also rings the bells of senders that cannot reach the other agent (Codex): keep one running
 
   agent-bus help [COMMAND]                        the guide, or one command with examples
 
@@ -107,7 +109,8 @@ and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}}
   pane      the agent's Herdr pane; null means no bell: without join --here, the agent reads its mail when it looks
-  bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set
+  bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set. Lines queued
+            in a Codex session: 5 for both, unless set
   ping      false: never remind this agent (use it for the pane where a person chats)
 Who leads a group, the quiet panes, the sessions of join --here and the questions are kept outside the bus folder, in
 ~/.config/agent-bus, so that an agent that can only write to the bus folder cannot change them.
@@ -115,8 +118,11 @@ A message to a Claude Code agent goes into its session as another agent's messag
 the one in the pane that Herdr calls by the agent's name, else the one of join --here. This uses a message format that Claude Code
 does not document: should an update change it, send says so and the bell rings instead. Text from files in the bus folder, such as
 a task's title, never goes this way. For an agent with no pane that ran join --here, a bell is one line put into that session.
-Bells need Herdr (herdr.dev). A bell is one short line typed into the recipient's pane, never the message itself, and only when
-the bell interval has passed. It is held while the input box holds text or a dialog is open, and tried again up to
+A bell for Codex is one line put into its session with `codex queue`, never the message, since Codex takes it for its user's
+words. It runs when the turn ends. The session is the one Herdr shows for the agent's name, else the one of join. Typing in a
+Herdr pane is the second way there, and the first for urgent mail.
+Other bells need Herdr (herdr.dev). Such a bell is one short line typed into the recipient's pane, never the message itself, and
+only when the bell interval has passed. It is held while the input box holds text or a dialog is open, and tried again up to
 30 times. Claude Code and Codex boxes are read; any other agent's bell is held only while its pane is focused or shows a
 dialog, so a draft there can go unnoticed. The message is saved even when the bell is held.
 
@@ -150,6 +156,7 @@ import shlex
 import secrets
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -185,6 +192,11 @@ BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
 BARRED = "this shell may not connect to its session"
+STILL_QUEUED = "an earlier line still waits in its Codex session: it is at work, or closed"
+QUEUE_S = 5  # between two lines queued in a Codex session; while one waits there, no other goes in anyway
+LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
+MARK_LOOK_S = 2  # how often a late bell looks whether another took its place
+QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once more, not for ever
 # Said in full because an agent told only to read its mail may read it and stop.
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
@@ -192,6 +204,7 @@ PINGER = "pinger"  # the name reminders are sent from
 LOCAL = Path.home() / ".config/agent-bus"  # for what must not be changed by whoever can only write to the bus folder
 UNANSWERED = ("raised", "with the orchestrator", "with the person")
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+CODEX = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 SESSION_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 COMING_S = 600  # how long a posted message may wait in a session before it counts as plain unread again
 CLOSED_AFTER_ESC_S = 8
@@ -459,10 +472,16 @@ def cmd_join(args) -> None:
     for word in filter(None, (name, args.group)):
         if not BELL_NAME.fullmatch(word):
             sys.exit(f"{word!r}: a name is at most 40 letters, digits, '.', '_' and '-'")
-    here = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if args.here and not SESSION_ID.fullmatch(here):
-        sys.exit("--here is for an agent to run inside its own Claude Code session, and this is none")
-    named = [a.get("name") for a in (herdr_agents() or {}).values() if (a.get("agent_session") or {}).get("value") == here] if args.here else []
+    claude, codex = (x if SESSION_ID.fullmatch(x) else "" for x in (os.environ.get("CLAUDE_CODE_SESSION_ID", ""), os.environ.get("CODEX_THREAD_ID", "")))
+    if args.here and claude and codex:  # one was started from inside the other, and the inner one cannot be told
+        sys.exit(f"a Claude Code and a Codex session are both around this command. In Codex, run: {this_command()} join {name} --codex {codex}\n"
+                 f"In Claude Code, run: env -u CODEX_THREAD_ID {this_command()} join {name} --here")
+    if args.here and not claude and not codex:
+        sys.exit("--here is for an agent to run inside its own Claude Code or Codex session, and this is none")
+    if args.codex and not SESSION_ID.fullmatch(args.codex):
+        sys.exit(f"{args.codex!r} is not the id of a Codex session (in it: echo $CODEX_THREAD_ID)")
+    here, kind = (args.codex or claude or codex, "codex" if args.codex or not claude else "here") if args.here or args.codex else ("", "")
+    named = [a.get("name") for a in (herdr_agents() or {}).values() if (a.get("agent_session") or {}).get("value") == here] if here else []
     if in_herdr := next((other for other in named if other not in (None, name)), None):  # it would get the mail of both
         sys.exit(f"Herdr calls this session {in_herdr}: agent-bus join {in_herdr} --here, or rename it in Herdr first")
     for pane in filter(None, (args.pane, args.quiet_pane)):
@@ -512,12 +531,26 @@ def cmd_join(args) -> None:
             else:
                 leads[args.leads] = name
         print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
-    if args.here:
-        with local_change("local.json") as local:
-            others = {agent: session for agent, session in local.get("here", {}).items() if session != here}
-            local["here"] = {**others, name: here}
-        print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
-              if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
+    if here:
+        try:
+            with local_change("local.json") as local:
+                for key in ("here", "codex"):  # an agent has one session, and a session one agent
+                    local[key] = {agent: session for agent, session in local.get(key, {}).items() if session != here and agent != name}
+                local[kind][name] = here
+        except PermissionError:  # Codex' sandbox
+            if kind == "here":
+                raise
+            quiet = f" --quiet-pane {args.quiet_pane}" if args.quiet_pane else ""
+            sys.exit(f"{name} is on the bus, but this sandbox may not note its session, so nothing wakes it yet. Run this outside "
+                     f"the sandbox, or ask your user to: {this_command()} join {name} --codex {here}{quiet}")
+        if args.quiet_pane not in (None, "none") or not args.quiet_pane and name in read_local("local.json").get("quiet", {}):
+            pass  # the last lines say what that means
+        elif kind == "codex":
+            print(f"mail wakes this Codex session, also without Herdr. In a new session: {this_command()} join {name} --here"
+                  if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex shows no session with this id, so mail may not wake it")
+        else:
+            print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
+                  if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
     if args.quiet_pane:
         session = ((herdr_agents() or {}).get(args.quiet_pane, {}).get("agent_session") or {}).get("value")
         with local_change("local.json") as local:
@@ -530,7 +563,11 @@ def cmd_join(args) -> None:
         else:
             print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session else
                   ". CHECK the pane id: Herdr shows no agent session there"))
-    bells = f"bells ring in pane {agent['pane']}" if agent.get("pane") else "bells are put into its session" if registered(name) else "no pane, so no bells"
+    quiet = name in read_local("local.json").get("quiet", {})
+    bells = ("bells are queued in its Codex session" if codex_session(name)[0] else
+             f"bells ring in pane {agent['pane']}" if agent.get("pane") else
+             "nothing is put into its session, because a person chats there" if quiet and registered(name) else
+             "bells are put into its session" if registered(name) else "no pane, so no bells")
     print(f"{name} {'joined' if new else 'is updated'}: {bells}")
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
@@ -590,8 +627,10 @@ def targets(spec: str, sender: str) -> list[str]:
     return out
 
 
-def bell_interval(agent: dict, urgent: bool = False) -> float:
-    return agent.get("urgent_s", 60) if urgent else agent.get("bell_s", 600)
+def bell_interval(agent: dict, urgent: bool = False, queued: bool = False) -> float:
+    """Seconds between two bells. A line queued in a Codex session disturbs nobody's typing, so unless the config says otherwise it
+    only waits for what comes at the same time."""
+    return agent.get("urgent_s", QUEUE_S if queued else 60) if urgent else agent.get("bell_s", QUEUE_S if queued else 600)
 
 
 def this_command() -> str:
@@ -748,10 +787,11 @@ def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined:
     """Leave one background bell for later, unless one of the same kind is already waiting, and not for much later."""
     waiting = waiting_file(name, urgent, joined)
     if not time.time() - 60 <= due_time(waiting) <= time.time() + due + 5:
-        write_file(waiting, str(time.time() + due))
+        mark = str(time.time() + due)
+        write_file(waiting, mark)
         subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, "--after", str(due), "--held", str(held),
-             *(["--urgent"] if urgent else []), *(["--joined"] if joined else [])],
+             "--mark", mark, *(["--urgent"] if urgent else []), *(["--joined"] if joined else [])],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
 
@@ -782,8 +822,9 @@ def bell_senders(names: set[str]) -> str:
 
 
 def registered(name: str) -> bool:
-    """True for an agent that ran join --here: without a pane, its bell is a line put into that session."""
-    return name in read_local("local.json").get("here", {})
+    """True for an agent whose session is known from join: without a pane, its bell is a line put into that session."""
+    local = read_local("local.json")
+    return name in local.get("here", {}) or name in local.get("codex", {})
 
 
 def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool = True) -> str:
@@ -796,6 +837,47 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
         return "no bell: that needs a name of at most 40 letters, digits, '.', '_' and '-'"
     with locked(agent_dir(name) / "bell.lock"):  # two senders at once must not both ring
         return ring_locked(name, agent, urgent, held, defer, relay)
+
+
+def codex_queue_has(session: str, name: str) -> bool:
+    """Does a bell for `name` still wait there? Codex keeps queued lines in a database that it does not document: when that cannot
+    be read, none does."""
+    with contextlib.suppress(sqlite3.Error, TypeError), contextlib.closing(
+            sqlite3.connect((CODEX / "queue_1.sqlite").absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        rows = db.execute("SELECT payload_json FROM queued_items WHERE thread_id = ?", (session,))
+        return any(re.search(rf'"bus: \d+ unread for {re.escape(name)} from ', str(row)) for (row,) in rows)
+    return False
+
+
+def ring_codex(name: str, session: str, text: str) -> str:
+    """Queue the bell in a Codex session, which starts on it when its turn ends. Return "", or why not. Codex takes the line for its
+    user's words, so it is only ever the fixed one."""
+    if codex_queue_has(session, name):
+        return STILL_QUEUED
+    try:
+        done = subprocess.run(["codex", "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL,
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except FileNotFoundError:
+        return "the codex command cannot be found"
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"codex queue failed ({type(e).__name__})"
+    if done.returncode and re.search("not permitted|permission denied|read-only", done.stderr, re.IGNORECASE):
+        return BARRED
+    return f"codex queue failed (exit {done.returncode})" if done.returncode else ""
+
+
+def ring_pane(name: str, pane: str, text: str) -> tuple[str, str]:
+    """Type the bell into the agent's pane: (why it has to wait, what was done)."""
+    if problem := box_problem(name, pane):
+        return problem, ""
+    try:
+        done = subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
+        return "", f"bell failed ({type(e).__name__})"
+    if done.returncode:
+        return "", f"bell failed (exit {done.returncode})"
+    write_file(agent_dir(name) / "last_bell", str(time.time()))
+    return "", f"bell rung on {pane}"
 
 
 def ring_session(name: str, text: str) -> str:
@@ -813,16 +895,21 @@ def ring_session(name: str, text: str) -> str:
 
 
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
-    wait_s = bell_interval(agent, urgent)
-    stamp = agent_dir(name) / "last_bell"
-    last = last_bell(name)
-    if time.time() - last < wait_s:
+    pane, passed = agent.get("pane"), time.time() - last_bell(name)
+    codex, problem = codex_session(name)
+    # A queued line waits until the turn ends and leaves the input box alone; a typed one comes at the next step.
+    typed_first = bool(pane) and (urgent or not codex)
+    wait_s = bell_interval(agent, urgent, queued=not typed_first and bool(codex))
+
+    def hold(wait_s: float) -> str:
         if not defer:
             return "bell held: the last one is too recent"
-        due = int(wait_s - (time.time() - last)) + 1
+        due = int(wait_s - passed) + 1
         defer_bell(name, due, held, urgent)
-        return f"bell held (last {int(time.time() - last)} s ago); a deferred bell rings in {due} s if still unread"
-    pane = agent.get("pane")
+        return f"bell held (last {int(passed)} s ago); a deferred bell rings in {due} s if still unread"
+
+    if passed < wait_s:
+        return hold(wait_s)
     rows = news(name, "read", "coming")
     if not rows:
         if defer and news(name, "read"):  # still on its way: look again when it no longer counts as that
@@ -830,33 +917,42 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         return "nothing unread: no bell"
     senders = bell_senders({str(r["from"]) for r in rows})
     text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
-    problem = box_problem(name, pane) if pane else ring_session(name, text)
-    if not pane and problem != BARRED:
-        if not problem:
-            write_file(stamp, str(time.time()))
-        return f"no bell: {problem}" if problem else "bell put in its session"
-    if problem:
-        if not defer:
-            return f"bell held ({problem})"
-        if held >= BOX_TRIES:
-            return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
-        if problem in (NO_HERDR, BARRED) and relay:
-            with open_file(agent_dir(name) / "bell_wanted", "a") as wanted:  # the count goes along, so handing over cannot loop
-                wanted.write(f"{'urgent' if urgent else 'normal'} {held}\n")
-            if pinger_running():
-                return f"this shell cannot reach {'Herdr' if pane else 'its session'}: the pinger rings the bell"
-            problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
-        due = max(int(wait_s), 1)
-        defer_bell(name, due, held + 1, urgent)
-        return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
-    try:
-        done = subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
-        return f"bell failed ({type(e).__name__})"
-    if done.returncode == 0:
-        write_file(stamp, str(time.time()))
-        return f"bell rung on {pane}"
-    return f"bell failed (exit {done.returncode})"
+    for way in ("pane", "queue") if typed_first else ("queue", "pane"):
+        if way == "pane" and pane:
+            if passed < bell_interval(agent, urgent):  # the line could not be queued
+                if problem == BARRED:  # a pinger can still queue it now
+                    continue
+                return hold(bell_interval(agent, urgent))
+            problem, said = ring_pane(name, pane, text)
+            if said:
+                return said
+        elif way == "queue" and codex:
+            queued = ring_codex(name, codex, text)
+            if not queued:
+                write_file(agent_dir(name) / "last_bell", str(time.time()))
+                if defer and held < QUEUE_TRIES - 1:  # queued is not read, and a closed session takes lines too: look again
+                    defer_bell(name, int(max(wait_s, LOOK_AGAIN_S)) + 1, held + 1, urgent)
+                return "bell queued in its Codex session: it reads its mail when its turn ends"
+            problem = problem if typed_first else queued
+    if not pane:
+        if not codex and not problem and not (problem := ring_session(name, text)):
+            write_file(agent_dir(name) / "last_bell", str(time.time()))
+            return "bell put in its session"
+        if not codex and problem != BARRED:
+            return f"no bell: {problem}"
+    if not defer:
+        return f"bell held ({problem})"
+    if held >= BOX_TRIES:
+        return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
+    if problem in (NO_HERDR, BARRED) and relay:
+        with open_file(agent_dir(name) / "bell_wanted", "a") as wanted:  # the count goes along, so handing over cannot loop
+            wanted.write(f"{'urgent' if urgent else 'normal'} {held}\n")
+        if pinger_running():
+            return f"this shell cannot reach {'Herdr' if pane else 'its session'}: the pinger rings the bell"
+        problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
+    due = max(int(bell_interval(agent, urgent)), 1)
+    defer_bell(name, due, held + 1, urgent)
+    return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
 
 
 def join_notice(name: str) -> int:
@@ -876,8 +972,12 @@ def join_notice(name: str) -> int:
 
 
 def cmd_bell(args) -> None:
-    time.sleep(args.after)
-    remove_file(waiting_file(args.to, args.urgent, args.joined))
+    due, waiting = time.monotonic() + args.after, waiting_file(args.to, args.urgent, args.joined)
+    while (left := due - time.monotonic()) > 0:
+        time.sleep(min(left, MARK_LOOK_S))
+        if args.mark and read_file(waiting) != args.mark:  # an earlier one took its place: else each of them would sleep on, and ring
+            return
+    remove_file(waiting)
     if args.joined:
         write_file(agent_dir(args.to) / "last_notice", str(time.time()))
     print(ring(args.to, args.urgent, args.held))
@@ -896,23 +996,39 @@ def claude_sessions() -> dict[str, dict]:
     return found
 
 
-def session_of(name: str) -> tuple[dict | None, str]:
-    """The recipient's own Claude session: the one in the pane that Herdr itself calls by its name, or the one it registered (join
-    --here). config.json alone is not enough: whoever can write to the bus folder could point it at another agent. Second, why
-    there is none, when it had registered one."""
-    local, running = read_local("local.json"), claude_sessions()
+def own_session(name: str, key: str, usable) -> tuple[str, str]:
+    """The recipient's own session: the one in the pane that Herdr itself calls by its name, or the one it registered with join (kept
+    under `key`). config.json alone is not enough: whoever can write to the bus folder could point it at another agent. Second, why
+    there is none, when it had registered one. `usable` says whether a session, with Herdr's row of it, may be the one."""
+    local = read_local("local.json")
     herdr, pane = herdr_agents() or {}, config()["agents"].get(name, {}).get("pane")
-    seen, own = herdr.get(pane) or {}, local.get("here", {}).get(name)
+    seen, own = herdr.get(pane) or {}, local.get(key, {}).get(name)
     in_pane = (seen.get("agent_session") or {}).get("value") if seen.get("name") == name else None
     if name in local.get("quiet", {}):
-        return None, ""
+        return "", ""
     for session in (in_pane, own):
-        if session in running:
+        if session and usable(session, seen if session == in_pane else {}):
             at = next((p for p, a in herdr.items() if (a.get("agent_session") or {}).get("value") == session), "")
             if at and herdr[at].get("name") not in (None, name):  # renamed there since it registered
-                return None, f"Herdr calls the session it registered {herdr[at]['name']}"
-            return (None if person_chats_in(quiet_panes(), at, session) else running[session]), ""
-    return None, f"the session it registered has ended, it should run agent-bus join {name} --here again" if own else ""
+                return "", f"Herdr calls the session it registered {herdr[at]['name']}"
+            return ("" if person_chats_in(quiet_panes(), at, session) else session), ""
+    return "", f"the session it registered has ended, it should run {this_command()} join {name} --here again" if own else ""
+
+
+def session_of(name: str) -> tuple[dict | None, str]:
+    """The recipient's running Claude Code session, or None and why."""
+    running = claude_sessions()
+    session, why = own_session(name, "here", lambda session, _row: session in running)
+    return running.get(session), why
+
+
+def codex_session(name: str) -> tuple[str, str]:
+    """The recipient's Codex session, or "" and why. Whether it is open cannot be seen."""
+    pane = config()["agents"].get(name, {}).get("pane")
+    seen = (herdr_agents() or {}).get(pane) or {}
+    if seen.get("name") == name and seen.get("agent") not in (None, "codex"):  # another program runs there now
+        return "", ""
+    return own_session(name, "codex", lambda session, row: bool(SESSION_ID.fullmatch(session)) and row.get("agent") in (None, "codex"))
 
 
 def chat_file(session: str) -> Path | None:
@@ -1156,7 +1272,8 @@ def cmd_who(args) -> None:
     for name, agent in sorted(cfg["agents"].items()):
         pane, waiting = agent.get("pane") or "none", len(unread(name))
         live = sum(t["owner"] == name and t["status"] in LIVE for t in tasks)
-        print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent)} urgent_s={bell_interval(agent, urgent=True)} "
+        queued = bool(codex_session(name)[0])
+        print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent, queued=queued)} urgent_s={bell_interval(agent, urgent=True, queued=queued and pane == 'none')} "
               f"unread={waiting} tasks={live}")
         mine = [t for t in tasks if t["owner"] == name]
         for t in ([t for t in mine if files_of(t)] or [main_task(mine)]) if claims else ():
@@ -2730,7 +2847,8 @@ def cmd_ping(args) -> None:
 GUIDE = """agent-bus: the main stop for work. See who is doing what, message them, look inside them, keep them moving.
 
 SET UP (once)
-  agent-bus init, then agent-bus join NAME for each agent     add --pane <its Herdr pane> so that messages wake it
+  agent-bus init, then agent-bus join NAME for each agent     add --pane <its Herdr pane> so that messages wake it,
+                                                              or have it run join NAME --here (Claude Code, Codex)
 
 EVERY TURN (an agent)
   agent-bus read --me <you>                                   your mail, then your open tasks. Your MAIN task is the first one
@@ -2824,7 +2942,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--group", metavar="G", help="also put it in this group, made when new")
     p.add_argument("--ping", choices=("on", "off"), help="off: never remind it")
     p.add_argument("--leads", metavar="GROUP", help="it is this group's orchestrator, or everybody's with all")
-    p.add_argument("--here", action="store_true", help="run by the agent itself: messages go straight into this Claude session")
+    here = p.add_mutually_exclusive_group()
+    here.add_argument("--here", action="store_true", help="run by the agent itself: its mail wakes this Claude Code or Codex session")
+    here.add_argument("--codex", metavar="SESSION", help="the same for a Codex session, run by anybody outside its sandbox")
     p.add_argument("--quiet-pane", metavar="P", help="a person chats with it in this pane: never type anything there")
 
     for name, default_to in (("send", None), ("broadcast", "all")):
@@ -2909,6 +3029,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("bell", cmd_bell)  # internal: ring a held bell later, only if mail is still unread
     p.add_argument("--to", required=True)
     p.add_argument("--after", type=int, default=0)
+    p.add_argument("--mark", help="what its waiting file holds, as long as no other late bell took its place")
     p.add_argument("--held", type=int, default=0, help="bells in a row already held by a busy input box")
     p.add_argument("--urgent", action="store_true")
     p.add_argument("--joined", action="store_true", help="one bell for the notices of the last seconds")

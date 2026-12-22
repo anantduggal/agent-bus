@@ -123,12 +123,15 @@ class Doorbell(Bus):
         self.cfg["agents"]["a"].update(bell_s=20, urgent_s=1)
         self.state["screen"] = box("draft")
         self.save()
+        due = set()
         for _ in range(6):
             self.send()
+            due.add((self.root / "a/pending_bell").read_text())
             self.ok("send", "--to", "a", "--from", "t", "--urgent", "now")
             time.sleep(0.8)
         time.sleep(2.5)
         self.assertLessEqual(self.waiting(), 2, "one normal and one urgent")
+        self.assertEqual(len(due), 1, "with steady mail a bell that is put off each time would never ring")
 
     def test_open_dialog_holds(self):
         self.state["agents"][0]["agent_status"] = "blocked"

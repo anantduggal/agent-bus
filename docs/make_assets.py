@@ -108,7 +108,7 @@ def sign() -> str:
 STOPS = [  # name, what happens there, always on the route?
     ("planner", ["runs agent-bus send"], True),
     ("builder's inbox", ["gets one more line", "in a plain file"], True),
-    ("doorbell", ["one short nudge to look", "Optional: needs Herdr"], False),
+    ("doorbell", ["one short nudge to look"], False),
     ("builder", ["runs agent-bus read", "and gets to work"], True),
 ]
 

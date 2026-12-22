@@ -55,6 +55,16 @@ if me == "herdr":
         sys.exit(state.get("prompt_exit", 0))
     elif args[:2] == ["tab", "create"]:
         print(json.dumps({"result": {"root_pane": {"pane_id": "w9:p9"}}}))
+elif me == "codex":  # as Codex 0.179.0: a queued line stays in its database until the session's turn ends
+    if state.get("codex_exit"):
+        sys.exit(state.get("codex_says", "Error") if state["codex_exit"] == 1 else state["codex_exit"])
+    import sqlite3, time
+    os.makedirs(os.environ["HOME"] + "/.codex", exist_ok=True)
+    with sqlite3.connect(os.environ["HOME"] + "/.codex/queue_1.sqlite") as db:
+        db.execute("create table if not exists queued_items (thread_id text, payload_json text)")
+        if state.get("codex_busy"):
+            text = json.dumps({"UserInput": {"content": [{"type": "text", "text": args[4]}]}}, separators=(",", ":"))
+            db.execute("insert into queued_items values (?, ?)", (args[2], text))
 elif me == "swarm":
     if state.get("swarm_exit"):
         sys.exit(state["swarm_exit"])
@@ -85,7 +95,7 @@ class Bus(unittest.TestCase):
         bins = self.dir / "bin"
         bins.mkdir()
         (self.dir / "home").mkdir()
-        for p in (bins / "herdr", bins / "zoe", bins / "swarm"):
+        for p in (bins / "herdr", bins / "zoe", bins / "swarm", bins / "codex"):
             p.write_text(FAKE)
             p.chmod(0o755)
         self.env = {"PATH": f"{bins}:/usr/bin:/bin", "HOME": str(self.dir / "home"), "FAKE_DIR": str(self.dir),
@@ -127,9 +137,18 @@ class Bus(unittest.TestCase):
     def bells(self):
         return self.calls("herdr", "agent", "prompt")
 
+    def queued(self):
+        return self.calls("codex", "queue")
+
     def inbox(self, name):
         p = self.root / name / "inbox.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def wait_for(self, what, seconds=15):
+        end = time.time() + seconds
+        while not what() and time.time() < end:
+            time.sleep(0.1)
+        return what()
 
     def files(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}
