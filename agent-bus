@@ -70,7 +70,8 @@ Blocked tasks are skipped, so "blocked" plus a note is how an agent says it is w
 A new task tells its owner on the bus. A task that becomes blocked, done or dropped tells the agent that added it.
 
 Notices to one agent that follow within 20 seconds share one more bell, rung after those 20 seconds or when bell_s allows it,
-whichever is later. The same goes for what `publish` sends. Each is in the inbox at once. Urgent notices and `send` do not wait.
+whichever is later; that bell starts the next 20 seconds. The same goes for what `publish` sends. Each is in the inbox at once.
+Urgent notices and `send` do not wait those 20 seconds, only for urgent_s and bell_s as always.
 
 --after T4,T7 makes a task wait: it is blocked until all of those are done, then it opens by itself and its owner is told. When
 one of them is blocked or dropped instead, or taken up again, the owners of all tasks behind it are told and nothing opens. A
