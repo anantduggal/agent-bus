@@ -204,10 +204,11 @@ the sandbox to do what it may not do itself. More under [Limits](#limits).
 A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not
 the receiver is running. Long text goes in a file, and you send its path.
 
-An agent only ever gets its **new** messages into its context, never the file. Read messages older than a week move to a file
-per month beside it; unread ones never move. Without the ways below, it sees its mail when it next runs `agent-bus read`.
-**An agent that has stopped and is waiting for you will not notice new mail by itself.** Tell it to check its mail, or use one
-of these:
+An agent only ever gets its **new** messages into its context, never the file. When it runs `agent-bus read`, its read messages
+older than a week move to a file per month beside it; unread ones never move.
+
+Without the ways below, an agent sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is waiting for
+you will not notice new mail by itself.** Tell it to check its mail, or use one of these:
 
 ### Claude Code gets the message itself
 
