@@ -112,7 +112,7 @@ first. While you have something typed there it waits and tries again, up to 30 t
 
 | Command | What it does |
 |---|---|
-| `init`, `join NAME` | make the bus, and add an agent or change its pane, group or reminders |
+| `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks |
 | `peek --me NAME` | count new messages without marking them |
@@ -144,10 +144,10 @@ agent with its `inbox.jsonl`. You can read it all with `cat`. To remove agent-bu
 
 - One computer. The files are not synced anywhere.
 - No Windows.
-- Agents on one bus must trust each other, and so must you. Names are not checked. Any agent that can write to the folder
-  can send as anyone, change or delete messages and tasks, and aim a bell at any agent in your Herdr, even one that is not
-  on the bus. The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access to the folder
-  can ask an agent outside the sandbox to do what it may not do itself.
+- Agents on one bus must trust each other, and so must you. The sender's name is not verified. Any agent that can write to
+  the folder can send as anyone, change or delete messages and tasks, and aim a bell at any agent in your Herdr, even one
+  that is not on the bus. The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access
+  to the folder can ask an agent outside the sandbox to do what it may not do itself.
 - Messages are plain text, and other users of the computer may be able to read them. Do not send secrets.
 - Messages are kept until you delete them.
 
