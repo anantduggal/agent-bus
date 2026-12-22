@@ -293,12 +293,6 @@ class Follow(Events):
         self.assertEqual(source.count("JOIN_S = 20 "), 1)
         self.tool.write_text(source.replace("JOIN_S = 20 ", f"JOIN_S = {join_s} "))
 
-    def wait_for(self, what, seconds=15):
-        end = time.time() + seconds
-        while not what() and time.time() < end:
-            time.sleep(0.1)
-        return what()
-
     def test_notices_close_together_are_one_bell(self):
         self.quick(3)
         self.follow("a", "topic:x")

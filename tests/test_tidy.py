@@ -125,6 +125,52 @@ class Tidy(Bus):
                 self.assertEqual([(r["n"], r["text"]) for r in self.archived()], [(1, "m1"), (2, "m2"), (3, "m3")])
                 self.assertEqual(self.shown("--all"), [("1", "m1"), ("2", "m2"), ("3", "m3"), ("4", "m4")])
 
+    def test_stopped_halfway_every_view_is_right(self):
+        """The archive is written, in full or to the middle of a letter, and the inbox still has the same messages."""
+        self.ok("join", "boss", "--group", "g")
+        self.fill([12, 11, 11, 2])
+        inbox = self.root / "boss/inbox.jsonl"
+        inbox.write_text(inbox.read_text().replace("m3", "é"), encoding="utf-8")
+        inbox.write_text(json.dumps(json.loads(inbox.read_text().splitlines()[0])) + "\n" + "".join(
+            json.dumps(json.loads(x), ensure_ascii=False) + "\n" for x in inbox.read_text().splitlines()[1:]), encoding="utf-8")
+        before = inbox.read_bytes()
+        self.ok("read", "--me", "boss")
+        archive = sorted((self.root / "boss").glob("inbox-*.jsonl"))[-1]
+        whole = archive.read_bytes()
+        for cut in (len(whole), whole.index("é".encode()) + 1):
+            with self.subTest(cut=cut):
+                inbox.write_bytes(before)
+                archive.write_bytes(whole[:cut])
+                (self.root / "looked.json").unlink(missing_ok=True)
+                out = self.ok("read", "--group", "g", "--me", "b", "--since", "720")
+                self.assertEqual([out.count(t) for t in ("m1", "m2", "é", "m4")], [1, 1, 1, 1], out)
+                self.assertIn("boss", self.ok("graph", "--since", "720"))
+                self.assertEqual([t for _, t in self.shown("--all")], ["m1", "m2", "é", "m4"])
+                self.ok("read", "--me", "boss")
+                self.assertEqual([r["n"] for r in self.archived()], [1, 2, 3])
+
+    def test_an_inbox_deleted_after_a_tidying_does_not_bring_back_the_archive(self):
+        self.ok("join", "boss", "--group", "g")
+        self.fill([20] * 10 + [1] * 3)
+        self.ok("read", "--me", "boss")
+        self.ok("read", "--group", "g", "--me", "b")
+        (self.root / "boss/inbox.jsonl").unlink()
+        self.ok("send", "--to", "boss", "--from", "a", "anew")
+        out = self.ok("read", "--group", "g", "--me", "b")
+        self.assertIn("anew", out)
+        self.assertNotRegex(out, r"\bm\d")
+
+    def test_a_line_separator_inside_a_message_is_no_new_row(self):
+        self.ok("join", "boss", "--group", "g")
+        self.fill([20, 2])
+        inbox = self.root / "boss/inbox.jsonl"
+        inbox.write_text("".join(json.dumps({**json.loads(x), "topic": "x\u2028y\u0085z"}, ensure_ascii=False) + "\n"
+                                 for x in inbox.read_text().splitlines()), encoding="utf-8")
+        self.ok("read", "--me", "boss")
+        self.assertEqual(self.ok("read", "--me", "boss", "--all").count("m1"), 1)
+        self.assertIn("m1", self.ok("read", "--group", "g", "--me", "b", "--since", "720"))
+        self.ok("graph", "--since", "720")
+
     def test_mail_sent_while_it_is_tidied_arrives(self):
         """A sender that waits for the lock of the old file must not write into it when a new one took its place."""
         self.fill([20] * 300)
@@ -166,7 +212,7 @@ class Tidy(Bus):
         (self.root / "boss/inbox.jsonl").unlink()
         self.ok("send", "--to", "boss", "--from", "a", "again")
         self.assertEqual(self.shown(), [("1", "again")])
-        self.assertEqual([t for _, t in self.shown("--all")], ["m1", "m2", "again"])
+        self.assertEqual([t for _, t in self.shown("--all")], ["again"], "numbers begin anew, so the old ones are left in their file")
 
     def test_an_older_agent_bus_fails_loudly_and_numbers_rightly(self):
         """It counts the lines, and reads every line that is not empty as JSON."""

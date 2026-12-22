@@ -1,5 +1,6 @@
 """The world starts with every condition holding, so exactly one ping goes out. Each skip test breaks one condition only."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -221,6 +222,22 @@ class Ping(Bus):
         self.silent_for(500, "working")
         self.state["agents"][0]["state_change_seq"] = 9
         self.assertIn("TOLD boss", self.silent_for(610, "working"))
+
+    def test_a_damaged_inbox_of_another_agent_stops_no_reminder(self):
+        self.ok("join", "boss", "--leads", "g")
+        (self.root / "z").mkdir()
+        bad = self.root / "z/inbox.jsonl"
+        for kind in ("no json", "a list", "a pipe"):
+            with self.subTest(kind):
+                bad.unlink(missing_ok=True)
+                os.mkfifo(bad) if kind == "a pipe" else bad.write_text("{\n" if kind == "no json" else "[1]\n")
+                self.about(count=0, last=0) if "T1" in self.memory().get("tasks", {}) else None
+                (self.root / "a/last_bell").unlink(missing_ok=True)
+                self.assertIn("PING 1", self.ping())
+                self.about(reported=False)
+                before = len(self.reports())
+                self.assertIn("TOLD boss that a does not answer", self.silent_for(610))
+                self.assertEqual(len(self.reports()), before + 1)
 
     def test_signs_of_life(self):
         self.ok("join", "boss", "--leads", "g")

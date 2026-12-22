@@ -265,8 +265,9 @@ when you open that again. agent-bus looks into Codex' own list of waiting lines,
 first still waits.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
-idle agents, and what has to do with the screen (raising and answering a dialog, showing who is working). Mail that a
-*sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60` runs in a spare terminal.
+idle agents (and word to the lead when one stays silent), and what has to do with the screen (raising and answering a dialog,
+showing who is working). Mail that a *sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60`
+runs in a spare terminal, or while they keep `agent-bus wait` running.
 
 ### The doorbell
 
@@ -357,9 +358,10 @@ Esc, when `answer` closes a question or refuses a request for permission there.
 print. A message you send is at most 1,500 characters.
 
 **What is on my disk?** `~/.agent-bus` has a `config.json`, a `board.json` with the tasks, and one folder per agent with
-its `inbox.jsonl`. `~/.config/agent-bus` has the questions, who leads a group, the Claude Code sessions that joined with
-`--here`, and the panes where nothing is typed. You can read it all with `cat`. To remove agent-bus, delete both folders,
-the command, and the lines you pasted for your agents.
+its `inbox.jsonl` and, for read messages older than a week, `inbox-2026-01.jsonl` and so on. `~/.config/agent-bus` has the
+questions, who leads a group, the Claude Code and Codex sessions that joined with `--here`, and the panes where nothing is
+typed. You can read it all with `cat`. To remove agent-bus, delete both folders, the command, and the lines you pasted for your
+agents.
 
 ## Limits
 
@@ -367,7 +369,7 @@ the command, and the lines you pasted for your agents.
 - No Windows.
 - Agents on one bus must trust each other, and so must you. The sender's name is not verified. Any agent that can write to
   the folder can send as anyone, change or delete messages and tasks, and aim a bell at any agent in your Herdr, except in
-  a [quiet pane](#the-doorbell), even one that is not on the bus, or at a Claude Code session that joined with `--here`.
+  a [quiet pane](#the-doorbell), even one that is not on the bus, or at a Claude Code or Codex session that joined with `--here`.
   The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access to the folder can ask
   an agent outside the sandbox to do what it may not do itself.
 - Any agent on the bus can read all messages, with `read --group` or from the files. The commits that `read --group` shows

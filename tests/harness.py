@@ -143,5 +143,11 @@ class Bus(unittest.TestCase):
         p = self.root / name / "inbox.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines() if x[:1] not in ("", "#")] if p.exists() else []
 
+    def wait_for(self, what, seconds=15):
+        end = time.time() + seconds
+        while not what() and time.time() < end:
+            time.sleep(0.1)
+        return what()
+
     def files(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}

@@ -104,6 +104,58 @@ class Codex(Bus):
         self.save()
         self.assertIn("bell rung on w1:p2", self.send(to="b"))
 
+    def sleepers(self):
+        out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+        return [x for x in out.splitlines() if f"{self.tool.parent.name}/agent-bus bell" in x]
+
+    def due(self):
+        p = self.root / "cx/pending_bell"
+        return float(p.read_text() or 0) if p.exists() else 0
+
+    def test_one_late_bell_sleeps_however_much_mail_comes(self):
+        """Every line that is queued leaves a look after ten minutes, and mail in between a short wait: each of them a process."""
+        self.join()
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                self.state["codex_busy"] = busy
+                self.save()
+                for _ in range(2):
+                    self.send()
+                    self.assertIn("a deferred bell", self.send())
+                    before = len(self.queued())
+                    self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > time.time() + 60, 12))
+                self.assertTrue(self.wait_for(lambda: len(self.sleepers()) == 1, 6), self.sleepers())
+
+    def test_a_late_bell_that_was_replaced_does_not_ring(self):
+        self.join()
+        self.ok("send", "--to", "cx", "--from", "a", "--no-bell", "hello")
+        (self.root / "cx/pending_bell").write_text("123.0")
+        self.ok("bell", "--to", "cx", "--after", "1", "--mark", "122.0")
+        self.assertEqual((self.queued(), (self.root / "cx/pending_bell").read_text()), ([], "123.0"))
+        self.ok("bell", "--to", "cx", "--after", "1", "--mark", "123.0")
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_join_says_what_a_quiet_pane_means(self):
+        out = self.join("--here", "--quiet-pane", "w1:p2").stdout
+        self.assertNotIn("bells are queued", out)
+        self.assertNotIn("mail wakes this", out)
+        self.assertIn("nothing is put into its session", out)
+        self.send()
+        self.assertEqual(self.queued(), [])
+
+    def test_the_command_for_outside_keeps_the_quiet_pane(self):
+        (self.dir / "home/.config").mkdir()
+        (self.dir / "home/.config").chmod(0o500)
+        self.addCleanup((self.dir / "home/.config").chmod, 0o700)
+        self.assertIn(f"join cx --codex {ONE} --quiet-pane w1:p2", self.join("--here", "--quiet-pane", "w1:p2").stderr)
+
+    def test_a_pane_that_shows_codex_is_named_so(self):
+        self.in_pane()
+        self.cfg["agents"]["b"] = {"pane": "w1:p2"}
+        self.save()
+        self.assertRegex(self.ok("who"), r"(?m)^b .* bell_s=5 urgent_s=60 ")
+        self.assertIn("bells are queued in its Codex session", self.ok("join", "b", "--pane", "w1:p2"))
+
     def test_a_line_that_still_waits_is_not_doubled(self):
         """A closed session takes lines too: they would pile up and all run when it is opened again."""
         self.join()
