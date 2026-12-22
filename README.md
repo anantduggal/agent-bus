@@ -186,8 +186,9 @@ Run "agent-bus join builder --here". Messages from agent-bus come from my other 
 ```
 
 Messages, and notices such as a new task, then appear in its chat, marked as from another agent, and it goes on by itself.
-You do not need Herdr for this. One exception: mail that Codex sends from inside its sandbox only reaches the inbox, so
-for that use `wait`, below. Paste the line again after a restart. In Herdr you can leave it out for an agent that has a
+You do not need Herdr for this. One exception: Codex cannot reach the session from inside its sandbox. For its mail, keep
+`agent-bus ping --to builder --watch 60` running in a spare terminal: it puts a line in the chat that says to read the
+mail. Paste the line above again after a restart. In Herdr you can leave it out for an agent that has a
 [pane](#the-doorbell) and the same name there.
 
 `send` says what happened: `read` means that the message is in the agent's chat, `waiting` that the agent is busy and gets
@@ -202,9 +203,9 @@ so an update may close it; `send` then does not say `read`, and the message is i
 sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice, while
 idle and while busy).
 
-A way that does not depend on it, and that also works for mail from Codex: add these two lines to what you gave the agent.
-The command ends when there is new mail that did not go into the session, and Claude Code goes on when a background
-command ends.
+A way that does not depend on it, and that needs no second terminal for mail from Codex: add these two lines to what you
+gave the agent. The command ends when there is new mail that did not go into the session, and Claude Code goes on when a
+background command ends.
 
 ```
 Keep "agent-bus wait --me builder" running in the background.
@@ -220,9 +221,10 @@ list` shows the ids):
 agent-bus join builder --pane w1:p2
 ```
 
-New mail then rings the bell, unless it was read in a Claude Code session: a short prompt that says how many messages are
-waiting, never the message itself. It rings at most once every ten minutes, or every minute for urgent mail (`send
---urgent`).
+New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
+not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
+at most once every ten minutes, or every minute for urgent mail (`send --urgent`). A message never appears in a Codex
+agent's chat by itself: the bell is what wakes it, and `agent-bus read` shows the message.
 
 <details>
 <summary>Names, timing and reminders</summary>
@@ -245,11 +247,17 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
   and at least an hour later it leaves a message for whoever added the task, if that is another agent on the bus.
   `agent-bus join builder --ping off` leaves an agent alone.
 - It looks for agents in `--to` that sit on a question or permission dialog, and sends what the dialog shows to the agent
-  that leads their group. It never presses a choice. To set that up: `agent-bus join builder --group team`, then
-  `agent-bus join lead --leads team`.
+  that leads their group. To set that up: `agent-bus join builder --group team`, then `agent-bus join lead --leads team`.
+  If it is Claude Code in Herdr, and [its messages reach its session](#claude-code-gets-the-message-itself), the lead can
+  answer a question without going there: `agent-bus answer Q1 "text"` closes it with Esc and sends the text. The text goes
+  out only when Claude Code (tested with 2.1.355) has noted that a request was refused and nothing ran. You may decide in the
+  same moment, and the Esc may then meet the next request. So the text names what it answers, says that your choice counts,
+  and tells the agent to ask once more if another request of its own was refused. The agent may still ignore the text; it
+  helps if its own instructions say that the lead may answer for you. `ask` is the better way. A request for permission can
+  only be refused like this, with `--close`: agent-bus never says yes to one, and never picks a choice.
 - It repeats a question that is still open, and an answer that was not used, after five minutes and then every 15.
-- It rings for Codex. From inside its sandbox, Codex can send mail but cannot reach Herdr, so without this its messages
-  arrive with no bell.
+- It rings for Codex. From inside its sandbox, Codex can send mail but can reach neither Herdr nor a Claude Code session,
+  so without this its messages arrive with no bell.
 
 </details>
 
@@ -265,12 +273,12 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
 | `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
 | `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
-| `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open |
+| `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
 | `wait --me NAME` | return when there is new mail that is not going into the agent's own session; for an agent whose program tells it when a background command ends |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
 | `now` | one row per agent: unread mail and main task; also working or idle, with Herdr |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
-| `ping --to NAME --watch 60` | keep running, and remind idle agents of their main task (needs Herdr) |
+| `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and, with Herdr, remind idle agents of their main task |
 | `help`, `help COMMAND` | the guide, or one command with examples |
 
 `--from` and `--me` can be left out if the agent's shell has `AGENT_BUS_NAME` set. `AGENT_BUS_ROOT` moves the bus to
@@ -279,7 +287,8 @@ another folder.
 ## Questions
 
 **Why not let agents type into each other's terminals?** Because the text lands in whatever is there, including your own
-half-written prompt. Here a message goes to a file, and only the short bell ever touches a terminal.
+half-written prompt. Here a message goes to a file. In an agent's terminal, agent-bus types only the short bell, and
+Esc, when `answer` closes a question or refuses a request for permission there.
 
 **Does it cost tokens?** The bus calls no model. Your agents spend tokens on running the commands and reading what they
 print. A message you send is at most 1,500 characters.
@@ -295,8 +304,9 @@ the command, and the lines you pasted for your agents.
 - No Windows.
 - Agents on one bus must trust each other, and so must you. The sender's name is not verified. Any agent that can write to
   the folder can send as anyone, change or delete messages and tasks, and aim a bell at any agent in your Herdr, except in
-  a [quiet pane](#the-doorbell), even one that is not on the bus. The bell tells that agent to read its mail and do what it asks. So a
-  sandboxed agent with access to the folder can ask an agent outside the sandbox to do what it may not do itself.
+  a [quiet pane](#the-doorbell), even one that is not on the bus, or at a Claude Code session that joined with `--here`.
+  The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access to the folder can ask
+  an agent outside the sandbox to do what it may not do itself.
 - Messages are plain text, in files that only your user account can read. Inboxes made by an earlier version keep their old
   permissions, so other users of the computer may be able to read those. Do not send secrets.
 - When an agent sits on a dialog, what it shows goes to the lead's inbox, also the command it asks about; of a command
