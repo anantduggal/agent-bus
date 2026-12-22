@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `agent-bus init` makes a bus, and `agent-bus join NAME` adds an agent or changes one, so nobody has to edit config.json.
 - `send` and `broadcast` need to know who sends: give `--from NAME` or set `AGENT_BUS_NAME`. Before, the message went out as
   "unknown".
 - Named pipes and hard links in the bus folder are refused, so a planted one cannot make agent-bus wait or change another file.

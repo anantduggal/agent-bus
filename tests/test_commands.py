@@ -97,6 +97,46 @@ class Commands(Bus):
         self.assertIn("four", out)
         self.assertIn("five", out)
 
+    def test_init_and_join_make_a_working_bus(self):
+        env = {"AGENT_BUS_ROOT": str(self.dir / "new/bus")}
+        self.state["agents"][0]["name"] = "builder"
+        self.save()
+        self.assertIn("made the bus", self.ok("init", env=env))
+        self.ok("join", "planner", "--no-ping", "--group", "team", env=env)
+        self.assertIn("bells ring in pane w1:p1", self.ok("join", "builder", "--pane", "w1:p1", "--group", "team", env=env))
+        self.assertIn("already set up", self.ok("init", env=env))
+        cfg = json.loads((self.dir / "new/bus/config.json").read_text())
+        self.assertEqual(cfg, {"agents": {"planner": {"pane": None, "ping": False}, "builder": {"pane": "w1:p1"}},
+                               "groups": {"team": ["planner", "builder"]}})
+        self.assertIn("bell rung on w1:p1", self.ok("send", "--to", "team", "--from", "planner", "hi", env=env))
+        self.assertIn("hi", self.ok("read", "--me", "builder", env=env))
+
+    def test_join_changes_only_what_it_is_told(self):
+        self.cfg["agents"]["a"]["note"] = "by hand"
+        self.save()
+        self.ok("join", "a", "--group", "g")
+        self.assertEqual(json.loads((self.root / "config.json").read_text()), self.cfg)
+        self.ok("join", "a", "--pane", "none")
+        self.assertIsNone(json.loads((self.root / "config.json").read_text())["agents"]["a"]["pane"])
+
+    def test_join_refuses_what_would_confuse(self):
+        before = self.files()["config.json"]
+        for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("g",), "group of agents"), (("all",), "group of agents"), (("../x",), "a name is"), (("a,b",), "a name is"), ((".x",), "agent name"),
+                          (("c", "--group", "x,y"), "a name is"),
+                          (("c", "--group", "a"), "cannot be a group"), (("c", "--group", "all"), "cannot be a group"), (("c", "--group", "c"), "cannot be a group")):
+            with self.subTest(args=args):
+                r = self.run_bus("join", *args)
+                self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
+                self.assertIn(why, r.stderr)
+                self.assertEqual(self.files()["config.json"], before)
+
+    def test_many_join_at_once(self):
+        env = {**self.env, "AGENT_BUS_ROOT": str(self.dir / "new")}
+        ps = [subprocess.Popen([sys.executable, str(self.tool), "join", f"a{i}", "--group", "team"], env=env, stdout=subprocess.DEVNULL) for i in range(6)]
+        self.assertEqual([p.wait(20) for p in ps], [0] * 6)
+        cfg = json.loads((self.dir / "new/config.json").read_text())
+        self.assertEqual((len(cfg["agents"]), len(cfg["groups"]["team"])), (6, 6))
+
     def test_first_use_without_a_folder(self):
         r = self.run_bus("task", "update", "T1", "--note", "x", "--from", "a", env={"AGENT_BUS_ROOT": str(self.dir / "new/bus")})
         self.assertEqual((r.returncode, r.stderr), (1, "no task T1; see agent-bus task list --all\n"))

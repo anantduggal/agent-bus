@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """agent-bus: agents message each other and share one task board through files, never through each other's chat panes.
 
+Set up
+  agent-bus init                                  make the bus folder and an empty config.json; changes nothing that exists
+  agent-bus join NAME [--pane P|none] [--group G] [--no-ping]
+        add an agent, or change one. --pane is its Herdr pane, where bells ring; without one it reads its mail when it
+        looks. If Herdr has a name for the agent, NAME must be the same, or no bell rings. --no-ping: never remind it (for the pane where a person chats)
+
 Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
         WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
@@ -38,7 +44,7 @@ Blocked tasks are skipped, so "blocked" plus a note is how an agent says it is w
 A new task tells its owner on the bus. A task that becomes blocked, done or dropped tells the agent that added it.
 
 Files: everything is under ~/.agent-bus ($AGENT_BUS_ROOT overrides it): <name>/inbox.jsonl (appended under a lock),
-<name>/cursor (lines read), board.json (changed under board.lock) and config.json, which you write:
+<name>/cursor (lines read), board.json (changed under board.lock) and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}}
   pane      the agent's Herdr pane; null means no bell, the agent reads its mail when it looks
@@ -256,6 +262,53 @@ def agent_dir(name: str) -> Path:
 
 def config() -> dict:
     return read_json(ROOT / "config.json", {"agents": {}})
+
+
+@contextlib.contextmanager
+def config_change():
+    """The config, locked, to change; saved when the block ends without an error."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with locked(ROOT / "config.lock"):
+        cfg = config()
+        yield cfg
+        replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
+
+
+def cmd_init(_args) -> None:
+    if (ROOT / "config.json").exists():
+        print(f"the bus is already set up in {ROOT}: {len(config()['agents'])} agents, see agent-bus who")
+        return
+    with config_change():
+        pass
+    print(f"made the bus in {ROOT}\nnext: agent-bus join NAME for each agent, then agent-bus help")
+
+
+def cmd_join(args) -> None:
+    name = args.name
+    for word in filter(None, (name, args.group)):
+        if not BELL_NAME.fullmatch(word):
+            sys.exit(f"{word!r}: a name is at most 40 letters, digits, '.', '_' and '-'")
+    agent_path(name)
+    with config_change() as cfg:
+        agents, groups = cfg["agents"], cfg.setdefault("groups", {})
+        if name == "all" or name in groups:
+            sys.exit(f"{name!r} already means a group of agents: choose another name")
+        if args.group and (args.group == "all" or args.group in agents or args.group == name):
+            sys.exit(f"{args.group!r} cannot be a group: it is an agent's name, or all")
+        new = name not in agents
+        agent = agents.setdefault(name, {"pane": None})
+        if args.pane:
+            pane = None if args.pane == "none" else args.pane
+            other = next((n for n, a in agents.items() if pane and n != name and a.get("pane") == pane), None)
+            if other:
+                sys.exit(f"pane {pane} is {other}'s: first run agent-bus join {shlex.quote(other)} --pane none")
+            agent["pane"] = pane
+        if args.no_ping:
+            agent["ping"] = False
+        if args.group and name not in groups.setdefault(args.group, []):
+            groups[args.group].append(name)
+    print(f"{name} {'joined' if new else 'is updated'}: " + (f"bells ring in pane {agent['pane']}" if agent["pane"] else "no pane, so no bells"))
+    print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
 
 def who_am_i(name: str | None) -> str:
@@ -1158,6 +1211,9 @@ def cmd_ping(args) -> None:
 
 GUIDE = """agent-bus: the main stop for work. See who is doing what, message them, look inside them, keep them moving.
 
+SET UP (once)
+  agent-bus init, then agent-bus join NAME for each agent     add --pane <its Herdr pane> so that messages wake it
+
 EVERY TURN (an agent)
   agent-bus read --me <you>                                   your mail, then your open tasks. Your MAIN task is the first one
                                                               that is open or doing, not blocked
@@ -1185,6 +1241,8 @@ TRAPS
 agent-bus help COMMAND shows one command with examples. agent-bus -h is the full reference."""
 
 EXAMPLES = {
+    "init": ["agent-bus init"],
+    "join": ["agent-bus join planner --no-ping", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none"],
     "send": ['agent-bus send --to builder --from planner --topic login "go ahead with the plan"'],
     "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
     "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing"],
@@ -1223,6 +1281,13 @@ def build_parser() -> argparse.ArgumentParser:
         p = group.add_parser(name)
         p.set_defaults(run=run)
         return p
+
+    command("init", cmd_init)
+    p = command("join", cmd_join)
+    p.add_argument("name")
+    p.add_argument("--pane", metavar="P|none", help="its Herdr pane, such as w1:p2")
+    p.add_argument("--group", metavar="G", help="also put it in this group, made when new")
+    p.add_argument("--no-ping", action="store_true", help="never remind it")
 
     for name, default_to in (("send", None), ("broadcast", "all")):
         p = command(name, cmd_send)
