@@ -24,6 +24,7 @@
   followers of a topic or a path, and `publish commit HEAD` everyone who follows a path that the commit changed.
 - Notices to one agent that follow within 20 seconds share one more bell, after those 20 seconds or when `bell_s` allows it,
   whichever is later. Urgent ones do not wait.
+- A damaged `last_bell` file, or one from the future after a clock was set back, no longer stops an agent's bells.
 - A notice about a changed task holds its number and the new note, no longer its title: `agent-bus task show T1` shows the
   task.
 - `now` shows the cost column only when something is billed.

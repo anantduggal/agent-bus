@@ -1,8 +1,11 @@
 import fcntl
+import os
+import shutil
 import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 
 from harness import REPO, RULE, Bus, box
 
@@ -235,6 +238,23 @@ class Doorbell(Bus):
         while not self.bells() and time.time() < end:
             time.sleep(0.2)
         self.assertEqual(len(self.bells()), 1)
+
+    def test_a_damaged_or_future_stamp_does_not_stop_the_bells(self):
+        (self.root / "a").mkdir()
+        for i, stamp in enumerate(("junk", "inf", "nan", str(time.time() + 9e6))):
+            with self.subTest(stamp=stamp):
+                (self.root / "a/last_bell").write_text(stamp)
+                self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "b", "hi"))
+                self.assertEqual(len(self.bells()), i + 1)
+        self.assertIn("bell held", self.ok("send", "--to", "a", "--from", "b", "hi"), "the stamp is good again")
+
+    def test_a_stamp_that_is_no_file_does_not_let_every_bell_ring(self):
+        for plant in (Path.mkdir, os.mkfifo, lambda path: path.symlink_to(self.dir / "state.json")):
+            shutil.rmtree(self.root / "a", ignore_errors=True)
+            (self.root / "a").mkdir()
+            plant(self.root / "a/last_bell")
+            self.assertIn("ordinary file", self.run_bus("send", "--to", "a", "--from", "b", "hi", timeout=10).stderr)
+        self.assertEqual(self.bells(), [])
 
     def test_pinger_rings_for_a_bell_whose_process_is_gone(self):
         self.ok("send", "--to", "a", "--from", "t", "--no-bell", "hi")

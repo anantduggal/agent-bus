@@ -321,14 +321,15 @@ class Commands(Bus):
         outside = self.dir / "outside"
         for name, command in (("a/inbox.jsonl", ("send", "--to", "a", "--from", "b", "hi")), ("a/last_bell", ("send", "--to", "a", "--from", "b", "hi")),
                               ("a/ping.json", ("ping", "--to", "a")), ("a/cursor", ("read", "--me", "a")),
-                              ("a/pending_urgent", ("send", "--to", "a", "--from", "b", "--urgent", "hi"))):
+                              ("a/pending_urgent", ("send", "--to", "a", "--from", "b", "--urgent", "hi")),
+                              ("a/last_notice", ("bell", "--to", "a", "--joined"))):  # written, never read first: not emptied either
             for plant in (os.mkfifo, lambda path: os.link(outside, path)):
                 with self.subTest(name=name, plant=plant):
                     shutil.rmtree(self.root)
                     (self.root / "a").mkdir(parents=True)
                     self.cfg["agents"]["a"]["bell_s"] = 0
                     self.save()
-                    if name == "a/pending_urgent":  # written, not read first: it must not be emptied either
+                    if name == "a/pending_urgent":
                         (self.root / "a/last_bell").write_text(str(time.time()))
                     outside.write_text("precious")
                     plant(self.root / name)
@@ -397,10 +398,11 @@ class Commands(Bus):
 
     def test_failed_means_not_sent(self):
         """Otherwise the sender tries again and the agent gets it twice."""
-        for name, damage in (("cursor", b"x"), ("inbox.jsonl", b"\xff\n"), ("last_bell", b"inf")):
+        for name, damage in (("cursor", b"x"), ("inbox.jsonl", b"\xff\n"), ("last_bell/x", b"")):
             with self.subTest(name=name):
                 shutil.rmtree(self.root / "a", ignore_errors=True)
                 (self.root / "a").mkdir()
+                (self.root / "a" / name).parent.mkdir(exist_ok=True)
                 (self.root / "a" / name).write_bytes(damage)
                 before = len(self.inbox("b"))
                 r = self.run_bus("send", "--to", "g", "--from", "boss", "hi")

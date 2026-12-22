@@ -694,8 +694,17 @@ def waiting_file(name: str, urgent: bool, joined: bool = False) -> Path:
 def due_time(waiting: Path) -> float:
     try:
         return float(read_file(waiting))
+    except Unsafe:
+        raise
     except ValueError:
         return 0.0
+
+
+def last_bell(name: str) -> float:
+    """When this agent's bell last rang. A damaged stamp, or one from the future (a clock set back), counts as never: it would
+    hold every bell from then on."""
+    at = due_time(agent_path(name) / "last_bell")
+    return at if at <= time.time() else 0.0
 
 
 def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False) -> None:
@@ -755,7 +764,7 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
     wait_s = bell_interval(agent, urgent)
     stamp = agent_dir(name) / "last_bell"
-    last = float(read_file(stamp) or 0)
+    last = last_bell(name)
     if time.time() - last < wait_s:
         if not defer:
             return "bell held: the last one is too recent"
@@ -1991,7 +2000,7 @@ class Pinger:
             return "skip: it moved during this pass"
         if about["count"] >= len(PING_BACKOFF_S):
             return self.tell_creator(name, task, mem, cfg)
-        if now_s - float(read_file(agent_path(name) / "last_bell") or 0) < bell_interval(agent):
+        if now_s - last_bell(name) < bell_interval(agent):
             return "skip: its bell rang less than bell_s ago"
         if fresh[pane].get("focused"):
             return "skip: its pane is focused, someone may be typing"
