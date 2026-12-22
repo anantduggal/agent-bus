@@ -188,6 +188,78 @@ class Ping(Bus):
         self.ping()
         self.assertEqual(len(self.bells()), 4, "a changed task starts over")
 
+    def silent_for(self, s, status="idle"):
+        """The agent was pinged `s` seconds ago; its pane shows `status` now."""
+        self.about(first=time.time() - s)
+        self.state["agents"][0]["agent_status"] = status
+        self.save()
+        return self.ping()
+
+    def reports(self):
+        return [m["text"] for m in self.inbox("boss") if "does not answer" in m["text"]]
+
+    def test_a_silent_agent_is_reported_to_its_orchestrator_once(self):
+        """Its bell rang, and it never writes: one whose model answers nothing cannot say so itself."""
+        self.ok("join", "boss", "--leads", "g")
+        self.ping()
+        self.silent_for(570)
+        self.assertEqual(self.reports(), [])
+        self.assertIn("TOLD boss that a does not answer", self.silent_for(610))
+        (text,) = self.reports()
+        self.assertRegex(text, r"^a does not answer: it was reminded of T1 P1 at \d\d:\d\d UTC, and since then .*Look inside: agent-bus look a$")
+        self.assertNotIn("the work", text)
+        self.silent_for(5000)
+        self.later(900)
+        self.ping()
+        self.silent_for(5000)
+        self.assertEqual(len(self.reports()), 1, "once per stop, not per reminder")
+
+    def test_a_silent_agent_that_shows_work_for_a_moment_only(self):
+        """A model that refuses lets the agent look busy for some seconds, again and again."""
+        self.ok("join", "boss", "--leads", "g")
+        self.ping()
+        self.silent_for(500, "working")
+        self.state["agents"][0]["state_change_seq"] = 9
+        self.assertIn("TOLD boss", self.silent_for(610, "working"))
+
+    def test_signs_of_life(self):
+        self.ok("join", "boss", "--leads", "g")
+        for sign in ("message", "work", "task"):
+            with self.subTest(sign):
+                self.about(count=0, last=0) if "T1" in self.memory().get("tasks", {}) else None
+                self.state["agents"][0]["agent_status"] = "idle"
+                self.save()
+                self.idle_for(3600)
+                (self.root / "a/last_bell").unlink(missing_ok=True)
+                self.assertIn("PING", self.ping())
+                if sign == "message":
+                    self.ok("send", "--to", "b", "--from", "a", "--no-bell", "still at it")
+                elif sign == "work":
+                    self.silent_for(100, "working")
+                    self.about(busy=[time.time() - 60, 5])
+                    self.silent_for(100, "working")
+                else:
+                    self.ok("task", "update", "T1", "--note", "half done", "--from", "a")
+                    self.ping()
+                if sign != "message":
+                    self.assertFalse(self.about().get("first"))
+                    continue
+                self.assertNotIn("does not answer", self.silent_for(610))
+                self.assertEqual(self.reports(), [])
+
+    def test_only_important_tasks_and_only_with_an_orchestrator(self):
+        self.ping()
+        self.assertNotIn("does not answer", self.silent_for(5000))
+        self.ok("join", "boss", "--leads", "g")
+        self.about(first=None, count=0, last=0)
+        self.set_task(pri="P2")
+        (self.root / "a/last_bell").unlink(missing_ok=True)
+        self.state["agents"][0]["agent_status"] = "idle"
+        self.save()
+        self.ping()
+        self.silent_for(5000)
+        self.assertEqual(self.reports(), [])
+
     def test_a_detour_does_not_restart_the_count(self):
         self.ping()
         self.about(count=3, last=0)

@@ -4,6 +4,8 @@
 
 - Codex is woken by its own command, `codex queue`, also without Herdr: `agent-bus join NAME --here`, run by the agent, or `--codex
   SESSION` from outside its sandbox. In Herdr this replaces the typed line, but not for urgent mail.
+- `ping --watch` tells a group's orchestrator, once, when an agent with a P0 or P1 task was reminded and shows no sign of life for ten
+  minutes.
 - Read messages older than a week move from `inbox.jsonl` to one file per month beside it, and a look reads only from the first new
   message on. Message numbers stay. All commands on one bus must be this version or newer: an older one would miss mail.
 - `task update T5 --with T12` says that two tasks are one problem: each owner is told who the other is, their task, their files and
