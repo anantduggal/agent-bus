@@ -126,19 +126,30 @@ class Tidy(Bus):
                 self.assertEqual(self.shown("--all"), [("1", "m1"), ("2", "m2"), ("3", "m3"), ("4", "m4")])
 
     def test_stopped_halfway_every_view_is_right(self):
-        """The archive is written, in full or to the middle of a letter, and the inbox still has the same messages."""
+        """The archive is written, in full or to the middle of a letter, and the inbox still has the same messages: at the first
+        tidying, and at one after that."""
         self.ok("join", "boss", "--group", "g")
-        self.fill([12, 11, 11, 2])
         inbox = self.root / "boss/inbox.jsonl"
-        inbox.write_text(inbox.read_text().replace("m3", "é"), encoding="utf-8")
-        inbox.write_text(json.dumps(json.loads(inbox.read_text().splitlines()[0])) + "\n" + "".join(
-            json.dumps(json.loads(x), ensure_ascii=False) + "\n" for x in inbox.read_text().splitlines()[1:]), encoding="utf-8")
+        self.fill([12, 11, 11, 2])
+        rows = inbox.read_text().replace("m3", "é").splitlines(keepends=True)
+        for tidied in (0, 1):
+            for p in (self.root / "boss").glob("*"):
+                p.unlink()
+            inbox.write_text("".join(rows[:tidied]), encoding="utf-8")
+            (self.root / "boss/cursor").write_text(str(tidied))
+            self.ok("read", "--me", "boss")
+            with inbox.open("a", encoding="utf-8") as f:
+                f.write("".join(rows[tidied:]))
+            (self.root / "boss/cursor").write_text("4")
+            self.halfway(inbox, tidied)
+
+    def halfway(self, inbox, tidied):
         before = inbox.read_bytes()
         self.ok("read", "--me", "boss")
         archive = sorted((self.root / "boss").glob("inbox-*.jsonl"))[-1]
         whole = archive.read_bytes()
         for cut in (len(whole), whole.index("é".encode()) + 1):
-            with self.subTest(cut=cut):
+            with self.subTest(tidied=tidied, cut=cut):
                 inbox.write_bytes(before)
                 archive.write_bytes(whole[:cut])
                 (self.root / "looked.json").unlink(missing_ok=True)
