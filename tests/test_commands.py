@@ -1,6 +1,7 @@
 """What the everyday commands print, store and ring, compared with the transcripts in tests/expected/. After a wanted change
 run `python3 tests/test_commands.py --record` and read the diff. Masked: clock values, argparse's usage text (it differs
 between Python versions) and the path of the tool."""
+import fcntl
 import json
 import os
 import re
@@ -102,7 +103,7 @@ class Commands(Bus):
         self.state["agents"][0]["name"] = "builder"
         self.save()
         self.assertIn("made the bus", self.ok("init", env=env))
-        self.ok("join", "planner", "--no-ping", "--group", "team", env=env)
+        self.ok("join", "planner", "--ping", "off", "--group", "team", env=env)
         self.assertIn("bells ring in pane w1:p1", self.ok("join", "builder", "--pane", "w1:p1", "--group", "team", env=env))
         self.assertIn("already set up", self.ok("init", env=env))
         cfg = json.loads((self.dir / "new/bus/config.json").read_text())
@@ -116,12 +117,28 @@ class Commands(Bus):
         self.save()
         self.ok("join", "a", "--group", "g")
         self.assertEqual(json.loads((self.root / "config.json").read_text()), self.cfg)
-        self.ok("join", "a", "--pane", "none")
+        self.ok("join", "a", "--pane", "none", "--ping", "off")
+        self.assertIs(json.loads((self.root / "config.json").read_text())["agents"]["a"]["ping"], False)
+        self.ok("join", "a", "--ping", "on")
+        self.assertNotIn("ping", json.loads((self.root / "config.json").read_text())["agents"]["a"])
         self.assertIsNone(json.loads((self.root / "config.json").read_text())["agents"]["a"]["pane"])
+
+    def test_config_without_agents(self):
+        (self.root / "config.json").write_text("{}")
+        self.ok("init")
+        self.ok("who")
+        self.ok("join", "a")
+        for text in ("[]", '{"agents": []}'):
+            (self.root / "config.json").write_text(text)
+            for args in (("init",), ("join", "a"), ("who",)):
+                with self.subTest(text=text, args=args):
+                    r = self.run_bus(*args)
+                    self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
 
     def test_join_refuses_what_would_confuse(self):
         before = self.files()["config.json"]
-        for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("g",), "group of agents"), (("all",), "group of agents"), (("../x",), "a name is"), (("a,b",), "a name is"), ((".x",), "agent name"),
+        for args, why in ((("c", "--pane", "w1:p1"), "is a's"), (("g",), "something else"), (("All",), "something else"), (("pinger",), "something else"),
+                          (("A",), "only in upper and lower case"), (("c", "--pane", "my terminal"), "not a Herdr pane id"), (("../x",), "a name is"), (("a,b",), "a name is"), ((".x",), "agent name"),
                           (("c", "--group", "x,y"), "a name is"),
                           (("c", "--group", "a"), "cannot be a group"), (("c", "--group", "all"), "cannot be a group"), (("c", "--group", "c"), "cannot be a group")):
             with self.subTest(args=args):
@@ -129,6 +146,17 @@ class Commands(Bus):
                 self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
                 self.assertIn(why, r.stderr)
                 self.assertEqual(self.files()["config.json"], before)
+
+    def test_join_waits_for_another_change(self):
+        with open(self.root / "config.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = subprocess.Popen([sys.executable, str(self.tool), "join", "c"], env=self.env, stdout=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(1.5)
+            self.cfg["agents"]["d"] = {"pane": None}
+            self.save()
+        self.assertEqual(p.wait(20), 0)
+        self.assertEqual(sorted(json.loads((self.root / "config.json").read_text())["agents"]), ["a", "b", "boss", "c", "d"])
 
     def test_many_join_at_once(self):
         env = {**self.env, "AGENT_BUS_ROOT": str(self.dir / "new")}

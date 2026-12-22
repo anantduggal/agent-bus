@@ -3,9 +3,10 @@
 
 Set up
   agent-bus init                                  make the bus folder and an empty config.json; changes nothing that exists
-  agent-bus join NAME [--pane P|none] [--group G] [--no-ping]
+  agent-bus join NAME [--pane P|none] [--group G] [--ping on|off]
         add an agent, or change one. --pane is its Herdr pane, where bells ring; without one it reads its mail when it
-        looks. If Herdr has a name for the agent, NAME must be the same, or no bell rings. --no-ping: never remind it (for the pane where a person chats)
+        looks. If Herdr has a name for the agent, NAME must be the same, or no bell rings. --ping off: never remind it
+        (for the pane where a person chats)
 
 Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
@@ -105,6 +106,7 @@ CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 # Control characters, and what breaks a line, changes its reading order or hides text from a person.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
+PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
 # Said in full because an agent told only to read its mail may read it and stop.
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
@@ -261,7 +263,10 @@ def agent_dir(name: str) -> Path:
 # ---- config and names ------------------------------------------------------------------------------------------------
 
 def config() -> dict:
-    return read_json(ROOT / "config.json", {"agents": {}})
+    cfg = read_json(ROOT / "config.json", {})
+    if not isinstance(cfg, dict) or not isinstance(cfg.setdefault("agents", {}), dict):
+        raise Damaged(f'{ROOT / "config.json"}: it must look like {{"agents": {{"NAME": {{"pane": null}}}}}}')
+    return cfg
 
 
 @contextlib.contextmanager
@@ -288,11 +293,16 @@ def cmd_join(args) -> None:
     for word in filter(None, (name, args.group)):
         if not BELL_NAME.fullmatch(word):
             sys.exit(f"{word!r}: a name is at most 40 letters, digits, '.', '_' and '-'")
+    if args.pane and args.pane != "none" and not PANE_ID.fullmatch(args.pane):
+        sys.exit(f"{args.pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
     agent_path(name)
     with config_change() as cfg:
         agents, groups = cfg["agents"], cfg.setdefault("groups", {})
-        if name == "all" or name in groups:
-            sys.exit(f"{name!r} already means a group of agents: choose another name")
+        if name.lower() in ("all", PINGER) or name in groups:
+            sys.exit(f"{name!r} already means something else here: choose another name")
+        same = next((n for n in agents if n != name and n.lower() == name.lower()), None)
+        if same:  # on a Mac both would open the same folder, and one would read the other's mail
+            sys.exit(f"{name!r} differs from the agent {same!r} only in upper and lower case: choose another name")
         if args.group and (args.group == "all" or args.group in agents or args.group == name):
             sys.exit(f"{args.group!r} cannot be a group: it is an agent's name, or all")
         new = name not in agents
@@ -303,8 +313,10 @@ def cmd_join(args) -> None:
             if other:
                 sys.exit(f"pane {pane} is {other}'s: first run agent-bus join {shlex.quote(other)} --pane none")
             agent["pane"] = pane
-        if args.no_ping:
+        if args.ping == "off":
             agent["ping"] = False
+        elif args.ping:
+            agent.pop("ping", None)
         if args.group and name not in groups.setdefault(args.group, []):
             groups[args.group].append(name)
     print(f"{name} {'joined' if new else 'is updated'}: " + (f"bells ring in pane {agent['pane']}" if agent["pane"] else "no pane, so no bells"))
@@ -1242,7 +1254,7 @@ agent-bus help COMMAND shows one command with examples. agent-bus -h is the full
 
 EXAMPLES = {
     "init": ["agent-bus init"],
-    "join": ["agent-bus join planner --no-ping", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none"],
+    "join": ["agent-bus join planner --ping off", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none"],
     "send": ['agent-bus send --to builder --from planner --topic login "go ahead with the plan"'],
     "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
     "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing"],
@@ -1287,7 +1299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("--pane", metavar="P|none", help="its Herdr pane, such as w1:p2")
     p.add_argument("--group", metavar="G", help="also put it in this group, made when new")
-    p.add_argument("--no-ping", action="store_true", help="never remind it")
+    p.add_argument("--ping", choices=("on", "off"), help="off: never remind it")
 
     for name, default_to in (("send", None), ("broadcast", "all")):
         p = command(name, cmd_send)
