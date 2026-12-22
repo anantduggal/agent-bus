@@ -18,7 +18,7 @@ P0
 P2
   T3 P2  codex          open    write tests for the date parser
 BLOCKED
-  T2 P1  reviewer       blocked review the retry change  | open -> blocked; waiting for T1
+  T2 P1  reviewer       blocked review the retry change  waits for T1 (builder)
 ```
 
 ## Install
@@ -53,6 +53,13 @@ gets a message.
 
 ```sh
 agent-bus task add --owner builder --pri P0 --from lead "retry login on an expired token"
+```
+
+**The next step starts by itself.** The review waits for the fix. When the builder marks T1 done, the review opens and the
+reviewer is told.
+
+```sh
+agent-bus task add --owner reviewer --pri P1 --after T1 --from lead "review the retry change"
 ```
 
 **Claude Code and Codex work on the same thing.** Neither can see the other's chat. Here they use the same command and the
@@ -232,8 +239,8 @@ there, so no bell rings there either. Each agent can have one such pane.
 | `read --me NAME` | print new messages, mark them read, then list your open tasks |
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
-| `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 gets stuck, the owner hears that too |
-| `subscribe T4`, `publish topic:release "text"` | hear when a task, a topic or a path changes; tell everyone who follows it |
+| `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
+| `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open |
 | `wait --me NAME` | return as soon as there is new mail; for an agent whose program tells it when a background command ends |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
@@ -277,7 +284,6 @@ agents.
 
 - Messages that arrive directly in a running agent, without a second step to read them.
 - Urgent messages that reach a busy agent at once.
-- Events that agents can follow, and tasks that open when the ones they wait for are done.
 - A recording of two agents at work.
 
 [MIT licence](LICENSE) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
