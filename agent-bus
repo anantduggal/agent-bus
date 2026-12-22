@@ -111,7 +111,7 @@ and config.json, written by init and join, or by hand:
    "groups": {"team": ["planner", "builder"]}}
   pane      the agent's Herdr pane; null means no bell: without join --here, the agent reads its mail when it looks
   bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set. Lines queued
-            in a Codex session: 20 for both, unless set
+            in a Codex session: 5 for both, unless set
   ping      false: never remind this agent (use it for the pane where a person chats)
 Who leads a group, the quiet panes, the sessions of join --here and the questions are kept outside the bus folder, in
 ~/.config/agent-bus, so that an agent that can only write to the bus folder cannot change them.
@@ -191,12 +191,14 @@ CREATE_TRIES = 20  # to open a file that others are creating at the same moment
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\U000e0000-\U000e007f]")
 TASK_ID = re.compile(r"T[0-9]{1,9}")
 EVENT = re.compile(r"T[0-9]{1,9}|topic:[A-Za-z0-9._-]{1,40}|path:[A-Za-z0-9._@+/-]{1,200}")
+LEFT = re.compile(rb"# the first ([1-9][0-9]{0,17}) messages are in ")
 ARCHIVE = re.compile(r"inbox-\d{4}-\d\d\.jsonl")
 BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
 BARRED = "this shell may not connect to its session"
 STILL_QUEUED = "an earlier line still waits in its Codex session: it is at work, or closed"
+QUEUE_S = 5  # between two lines queued in a Codex session; while one waits there, no other goes in anyway
 LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
 QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once more, not for ever
 # Said in full because an agent told only to read its mail may read it and stop.
@@ -628,7 +630,7 @@ def targets(spec: str, sender: str) -> list[str]:
 def bell_interval(agent: dict, urgent: bool = False, queued: bool = False) -> float:
     """Seconds between two bells. A line queued in a Codex session disturbs nobody's typing, so unless the config says otherwise it
     only waits for what comes at the same time."""
-    return agent.get("urgent_s", JOIN_S if queued else 60) if urgent else agent.get("bell_s", JOIN_S if queued else 600)
+    return agent.get("urgent_s", QUEUE_S if queued else 60) if urgent else agent.get("bell_s", QUEUE_S if queued else 600)
 
 
 def this_command() -> str:
@@ -665,12 +667,10 @@ def locked_inbox(name: str, how: int = fcntl.LOCK_SH):
                     return
 
 
-def left_before(row: bytes) -> int:
-    """How many messages have left the inbox for the archive, if this is the row that says so, else 0."""
-    with contextlib.suppress(ValueError, RecursionError):
-        n = json.loads(row).get("before") if b'"before"' in row else 0
-        return n if type(n) is int and 0 < n < 1 << 60 else 0
-    return 0
+def left_before(first: bytes) -> int:
+    """How many messages have left the inbox for the archive, by its first line, which `tidy` writes."""
+    found = LEFT.match(first)
+    return int(found[1]) if found else 0
 
 
 def go_to(name: str, f, start: int, mark: bool = False) -> int:
@@ -688,8 +688,13 @@ def go_to(name: str, f, start: int, mark: bool = False) -> int:
             if not place["at"] or f.read(1) == b"\n":
                 n, at = place["n"], place["at"]
     f.seek(at)
-    while n < start and (line := f.readline()):
-        n, passed, at = n + bool(line.strip()), passed + 1, at + len(line)
+    while line := f.readline():
+        if line.strip():
+            if n >= start:
+                break
+            n += 1
+        passed, at = passed + 1, at + len(line)
+    f.seek(at)
     if mark and passed >= MARK_ROWS:
         with contextlib.suppress(OSError, ValueError):
             replace_file(agent_path(name) / "place.json", json.dumps({"n": n, "at": at, "file": about.st_ino}))
@@ -768,10 +773,11 @@ def tidy(name: str) -> None:
             return
         for month, lines in months.items():
             add_to_archive(agent_path(name) / f"inbox-{month}.jsonl", lines)
-        note = {"ts": utc(), "from": "agent-bus", "to": name, "topic": "", "urgent": False, "before": last,
-                "text": f"the first {last} messages are in inbox-YEAR-MONTH.jsonl beside this file"}
+        # An agent-bus from before this counts lines and reads each as JSON: with an empty line for each message that left it still
+        # numbers new ones rightly, and at the first line it stops with an error, where it would else overlook mail.
+        note = f"# the first {last} messages are in inbox-YEAR-MONTH.jsonl; an older agent-bus cannot read this file\n" + "\n" * (last - 1)
         rest = b"".join(line for _, line in rows_after(name, f, last))
-        replace_file(agent_path(name) / "inbox.jsonl", json.dumps(note) + "\n" + rest.decode())
+        replace_file(agent_path(name) / "inbox.jsonl", note + rest.decode())
 
 
 def add_to_archive(path: Path, lines: list[str]) -> None:

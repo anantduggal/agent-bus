@@ -217,7 +217,7 @@ class Codex(Bus):
         self.join()
         self.send()
         self.assertIn("bell held (last", self.send(), "messages of one moment share a line")
-        self.last("cx", 21)
+        self.last("cx", 6)
         self.assertIn("bell queued", self.send())
         self.assertEqual(len(self.queued()), 2)
 

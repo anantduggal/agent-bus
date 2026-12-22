@@ -5,8 +5,8 @@
 ### Let your coding agents talk to each other. Stop copy-pasting between them.
 
 One agent finishes, and you copy its answer into the next window. With agent-bus the agents send it themselves, and share one
-task list. It works with Claude Code, Codex and any agent that can run a shell command and write to one folder. One Python
-file, plain files on your computer, no server, no account.
+task list. New mail can wake Claude Code and Codex, and any other agent that can run a shell command and write to one folder can
+join in. No server, no account: messages and tasks are plain files on your computer.
 
 Who is doing what right now? Ask once, instead of walking through your tabs:
 
@@ -27,17 +27,17 @@ BLOCKED
 curl -fsSL https://raw.githubusercontent.com/anantduggal/agent-bus/main/install.sh | sh
 ```
 
-The script puts one file, `agent-bus`, in `~/.local/bin`. It does not touch your shell settings or your agents' files. Or use
-`uv tool install git+https://github.com/anantduggal/agent-bus`, or the same with `pipx install`. It needs macOS or Linux, and
-Python 3.9 or newer.
+The script puts `agent-bus`, a single Python file, in `~/.local/bin`. It does not touch your shell settings or your agents'
+files. Or use `uv tool install git+https://github.com/anantduggal/agent-bus`, or the same with `pipx install`. It needs macOS
+or Linux, and Python 3.9 or newer.
 
 ## What changes for you
 
 You paste [a few lines](#give-it-to-your-agents) into the `CLAUDE.md` or `AGENTS.md` that your agent reads, which tell it
 to check its mail at the start of every turn. New mail can also wake them, so that they start on it without you: a
 running Claude Code session [gets the message itself](#claude-code-gets-the-message-itself), and a Codex session [gets a line
-that says to read its mail](#codex-is-woken). Nothing else is needed for that. An agent of another kind can be woken in
-[Herdr](https://herdr.dev), a terminal workspace for coding agents.
+that says to read its mail](#codex-is-woken). Nothing else is needed for that. An agent of another kind sees its mail at its
+next turn; to wake it, it must run in a terminal workspace that agent-bus [can ring](#the-doorbell).
 
 Name each agent once with `agent-bus join NAME` (see [Try it](#try-it-in-a-minute)). Then:
 
@@ -198,15 +198,16 @@ the sandbox to do what it may not do itself. More under [Limits](#limits).
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/route-tall-dark.svg">
   <source media="(max-width: 600px)" srcset="assets/route-tall-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/route-dark.svg">
-  <img src="assets/route-light.svg" width="100%" alt="Four stops on a line. Planner runs agent-bus send. Builder's inbox gets one more line in a plain file. The doorbell gives one short nudge to look; it is optional and needs Herdr. Builder runs agent-bus read and gets to work.">
+  <img src="assets/route-light.svg" width="100%" alt="Four stops on a line. Planner runs agent-bus send. Builder's inbox gets one more line in a plain file. The doorbell gives one short nudge to look; it is optional. Builder runs agent-bus read and gets to work.">
 </picture>
 
 A message is one line of text, added to the receiver's inbox file. It is there as soon as `send` returns, whether or not
 the receiver is running. Long text goes in a file, and you send its path.
 
-An agent only ever gets its **new** messages into its context, never the file. Read messages older than a week move to a file per
-month beside it; unread ones never move. Without the ways below, it sees its mail when it next runs `agent-bus read`. **An agent that has stopped and is
-waiting for you will not notice new mail by itself.** Tell it to check its mail, or use one of these:
+An agent only ever gets its **new** messages into its context, never the file. Read messages older than a week move to a file
+per month beside it; unread ones never move. Without the ways below, it sees its mail when it next runs `agent-bus read`.
+**An agent that has stopped and is waiting for you will not notice new mail by itself.** Tell it to check its mail, or use one
+of these:
 
 ### Claude Code gets the message itself
 
@@ -263,9 +264,9 @@ Good to know: `send` says `queued`, which is not `read`: Codex also takes a line
 when you open that again. agent-bus looks into Codex' own list of waiting lines, so it never adds a second one while the
 first still waits.
 
-**What works without Herdr:** all of this page but two things: reminders to idle agents, and what has to do with the
-screen (raising and answering a dialog, showing who is working). Mail that a *sandboxed Codex* sends wakes the others only while
-`agent-bus ping --to NAME --watch 60` runs in a spare terminal.
+**What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
+idle agents, and what has to do with the screen (raising and answering a dialog, showing who is working). Mail that a
+*sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60` runs in a spare terminal.
 
 ### The doorbell
 
@@ -279,7 +280,8 @@ agent-bus join builder --pane w1:p2
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
 at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For Codex the bell is the
-[line in its session](#codex-is-woken), at most every 20 seconds; it is typed in the pane only when that fails or the mail is urgent.
+[line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane only when that fails or the mail
+is urgent.
 
 <details>
 <summary>Names, timing and reminders</summary>

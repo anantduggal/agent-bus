@@ -25,7 +25,7 @@ class Tidy(Bus):
         (d / "cursor").write_text(str(len(ages) if read is None else read))
 
     def texts(self, name="boss"):
-        return [r["text"] for r in self.inbox(name) if "before" not in r]
+        return [r["text"] for r in self.inbox(name)]
 
     def archived(self, name="boss"):
         rows = [x for p in sorted((self.root / name).glob("inbox-*.jsonl")) for x in p.read_text().splitlines()]
@@ -167,6 +167,15 @@ class Tidy(Bus):
         self.ok("send", "--to", "boss", "--from", "a", "again")
         self.assertEqual(self.shown(), [("1", "again")])
         self.assertEqual([t for _, t in self.shown("--all")], ["m1", "m2", "again"])
+
+    def test_an_older_agent_bus_fails_loudly_and_numbers_rightly(self):
+        """It counts the lines, and reads every line that is not empty as JSON."""
+        self.fill([40, 30, 9, 2])
+        self.ok("read", "--me", "boss")
+        lines = (self.root / "boss/inbox.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertRaises(ValueError, json.loads, next(x for x in lines if x.strip()))
+        self.assertEqual((self.root / "boss/cursor").read_text(), "4")
 
     def test_a_link_in_place_of_the_archive_is_refused(self):
         self.fill([40, 2])
