@@ -148,7 +148,9 @@ class Direct(Bus):
         self.addCleanup(p.kill)
         with self.assertRaises(subprocess.TimeoutExpired):
             p.wait(2.5)
-        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "not posted")
+        self.state["agents"][0]["agent_session"] = {"value": "gone"}  # the next send reaches only the inbox
+        self.save()
+        self.ok("send", "--to", "a", "--from", "b", "not posted")
         self.assertEqual(p.wait(WAIT_S), 0)
         self.assertIn("1 unread for a from b", p.stdout.read())
 

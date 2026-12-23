@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 
-from harness import WAIT_S, Bus
+from harness import WAIT_S, Bus, plant_mail
 
 
 class Events(Bus):
@@ -382,7 +382,7 @@ class Follow(Events):
 
     def test_pinger_rings_for_a_joined_bell_whose_process_is_gone(self):
         self.quick(60)
-        self.ok("send", "--to", "a", "--from", "b", "--no-bell", "hi")
+        plant_mail(self.root, "a", ["b"])
         (self.root / "a/pending_notice").write_text(str(time.time() - 40))
         with self.watch("b", 60):
             self.assertTrue(self.wait_for(self.bells))

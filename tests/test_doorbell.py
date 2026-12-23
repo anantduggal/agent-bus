@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import REPO, RULE, WAIT_S, Bus, box
+from harness import REPO, RULE, WAIT_S, Bus, box, plant_mail
 
 
 class Doorbell(Bus):
@@ -93,7 +93,7 @@ class Doorbell(Bus):
     def test_closed_pane_stops_trying_even_with_a_pinger(self):
         self.state["agents"] = []
         self.save()
-        self.ok("send", "--to", "a", "--from", "t", "--no-bell", "hi")
+        plant_mail(self.root, "a", ["t"])
         self.assertIn("its pane is gone", self.ok("bell", "--to", "a"))
         self.assertFalse((self.root / "a/bell_wanted").exists())
         self.state["herdr_exit"] = 1
@@ -255,7 +255,7 @@ class Doorbell(Bus):
         self.assertEqual(self.bells(), [])
 
     def test_pinger_rings_for_a_bell_whose_process_is_gone(self):
-        self.ok("send", "--to", "a", "--from", "t", "--no-bell", "hi")
+        plant_mail(self.root, "a", ["t"])
         (self.root / "a/pending_urgent").write_text(str(time.time() - 31))
         with self.watch():
             self.assertEqual(len(self.wait_for(self.bells)), 1)
@@ -292,7 +292,7 @@ class Doorbell(Bus):
     def test_retries_are_bounded(self):
         self.state["screen"] = box("draft")
         self.save()
-        self.ok("send", "--to", "a", "--from", "t", "--no-bell", "hello")
+        plant_mail(self.root, "a", ["t"])
         out = self.ok("bell", "--to", "a", "--held", "30")
         self.assertIn("gave up", out)
         self.assertFalse((self.root / "a/pending_bell").exists())

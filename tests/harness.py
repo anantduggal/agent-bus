@@ -89,6 +89,12 @@ def agent(name, pane, state="idle", **kw):
             "state_change_seq": 5, "agent_session": {"agent": "claude", "kind": "id", "value": f"sid-{name}"}, **kw}
 
 
+def plant_mail(root, name, senders, text="hi"):
+    (root / name).mkdir(exist_ok=True)
+    rows = [{"ts": "2026-01-01T00:00:00Z", "from": s, "to": name, "topic": "t", "urgent": False, "text": text} for s in senders]
+    (root / name / "inbox.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
 def cases(cls, name, check, examples):
     """Give each independent example a unittest ID, a process and a fresh bus."""
     for label, args in examples.items():

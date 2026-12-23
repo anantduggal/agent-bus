@@ -17,7 +17,7 @@ Messages
         WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
         A Claude Code agent gets the message itself in its session, marked as from another agent, and send says whether it
         was read; any other agent gets a bell that tells it to read its mail (in Codex, a line queued in its session).
-        --no-bell: neither, it finds it when it looks
+        --no-bell leaves the message for the next read without waking the agent or ending its wait
   agent-bus broadcast [--from NAME] [--to all|GROUP] [--topic T] [--urgent] [--no-bell] TEXT|-   same as send --to all
         WHO can also be path:REPO/FILE: whoever holds that file (see --files below)
   agent-bus read [--me NAME] [--keep] [--all]     print unread messages, mark them read, then list your open tasks
@@ -52,8 +52,8 @@ Ask, and do not get stuck
         the open questions, or one of them. --with-person: the orchestrator has passed it on and waits for a person.
         --used: said by who asked, when the answer has been used
   agent-bus wait [--me NAME]                       return when there is unread mail. Kept running in the background, it can wake an
-        agent whose program tells it when a background command ends; no Herdr needed. It does not return for a message that
-        is on its way into the agent's own session, unless that takes more than 10 minutes
+        agent whose program tells it when a background command ends. It skips quiet sends and broadcasts. It also skips mail
+        on its way into the agent's own session, unless that takes more than 10 minutes. No Herdr needed
         `ping --watch` also asks for the agents in its --to that sit on a dialog in Herdr: their orchestrator gets what the
         dialog shows. It also repeats what is still open, after 5 minutes and then every 15
 
@@ -1314,9 +1314,10 @@ def settle(name: str) -> dict[int, str]:
 
 
 def news(name: str, *but: str) -> list[dict]:
-    """The unread messages, without those that settle() gives one of these words."""
+    """If any message warrants a wake, count all unread mail outside the given delivery states."""
     known = settle(name)
-    return [row for n, row in inbox_after(name, cursor(name), mark=True) if known.get(n) not in but]
+    rows = [row for n, row in inbox_after(name, cursor(name), mark=True) if known.get(n) not in but]
+    return rows if any(row.get("bell") is not False for row in rows) else []
 
 
 def put_line(about: dict, said: str) -> None:
@@ -1376,6 +1377,8 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
     that was saved with the board, see keep_notices()."""
     row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text,
            **({"run": run} if run else {}), **({"says": says} if says else {}), **({"once": once} if once else {})}
+    if direct and not bell:  # --no-bell on send or broadcast. The pinger can ring separately after it writes.
+        row["bell"] = False
     n = append_message(to, row, once, position)
     sent = f"sent #{n} to {to}" if n else f"{to} has it already"  # its bell may still be missing
     try:

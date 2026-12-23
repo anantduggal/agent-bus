@@ -261,7 +261,7 @@ $ agent-bus nonsense
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "hello there", "run": "<run>"}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "again", "run": "<run>"}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "X", "urgent": true, "text": "urgent one", "run": "<run>"}
-{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all", "run": "<run>"}
+{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all", "run": "<run>", "bell": false}
 {"ts": "<ts>", "from": "t", "to": "a", "topic": "", "urgent": false, "text": "from stdin second line", "run": "<run>"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T1", "urgent": false, "text": "new task T1 P1 for you: first task", "run": "<run>", "says": "T1"}
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second", "run": "<run>", "says": "T2"}
@@ -361,7 +361,7 @@ $ agent-bus nonsense
 5
 
 == boss/inbox.jsonl
-{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all", "run": "<run>"}
+{"ts": "<ts>", "from": "b", "to": "all", "topic": "", "urgent": false, "text": "to all", "run": "<run>", "bell": false}
 {"ts": "<ts>", "from": "a", "to": "boss", "topic": "", "urgent": false, "text": "no pane", "run": "<run>"}
 {"ts": "<ts>", "from": "a", "to": "all", "topic": "", "urgent": false, "text": "cast", "run": "<run>"}
 {"ts": "<ts>", "from": "a", "to": "boss", "topic": "T2", "urgent": false, "text": "task T2 blocked: why", "run": "<run>", "says": "T2"}

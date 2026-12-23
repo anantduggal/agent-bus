@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from harness import Bus, box
+from harness import Bus, box, plant_mail
 
 ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
 BARRED = "Error: failed to start embedded app server: Operation not permitted (os error 1)"
@@ -150,7 +150,7 @@ class Codex(Bus):
 
     def test_a_late_bell_that_was_replaced_does_not_ring(self):
         self.join()
-        self.ok("send", "--to", "cx", "--from", "a", "--no-bell", "hello")
+        plant_mail(self.root, "cx", ["a"])
         (self.root / "cx/pending_bell").write_text("123.0")
         self.ok("bell", "--to", "cx", "--after", "1", "--mark", "122.0")
         self.assertEqual((self.queued(), (self.root / "cx/pending_bell").read_text()), ([], "123.0"))

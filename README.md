@@ -202,7 +202,9 @@ Put this in the file your agent reads at the start (`CLAUDE.md`, `AGENTS.md` or 
 
 ```
 You are "builder" on the agent-bus. Start every turn with: agent-bus read --me builder
-Do what your messages and tasks ask. Reply with: agent-bus send --to NAME --from builder "one line"
+Do what your messages and tasks ask. Answer only what needs an answer.
+To answer, run agent-bus send --to NAME --from builder "one line"
+Reading is the receipt. If you must write one, use agent-bus send --no-bell --to NAME --from builder "received"
 When a task is finished: agent-bus task update T1 --status done --note "the result" --from builder
 When you have to wait: the same with --status blocked --note "waiting for what"
 When you need a decision: agent-bus ask --to NAME --from builder "question"
@@ -267,8 +269,9 @@ so an update may close it; `send` then does not say `read`, and the message is i
 sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice, while
 idle and while busy).
 
-A way that does not depend on it is `agent-bus wait` alone: add these two lines to what you gave the agent. The command ends when
-there is new mail that did not go into the session, and Claude Code goes on when a background command ends.
+You can also use `agent-bus wait` alone. It returns when new mail misses the session, and Claude Code continues when the background
+command ends. A message sent with `--no-bell` stays in the inbox for the next read and leaves the wait running. Add these two lines
+to the agent's instructions.
 
 ```
 Keep "agent-bus wait --me builder" running in the background.
@@ -376,7 +379,7 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `who`, `who path:shop/src/cart.py`, `send --to path:shop/src/cart.py "text"` | the agents, and who holds what; who holds one file or folder; write to that agent |
 | `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
-| `wait --me NAME` | return when there is new mail that is not going into the agent's own session; for an agent whose program tells it when a background command ends |
+| `wait --me NAME` | return when new mail misses the session. Quiet sends and broadcasts leave the wait running |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
 | `now` | one row per agent: unread mail and main task; also working or idle, with Herdr |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
