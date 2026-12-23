@@ -428,6 +428,8 @@ MUTANTS = [
     ('no person without a terminal', 'if around or not sys.stdin.isatty():', 'if around:', ['test_a_program_without_a_terminal_must_say_its_name']),
     ('answers to a person', 'cfg["agents"].setdefault(PERSON, {"pane": None})', 'pass', ['test_a_person_at_a_terminal_is_you_and_gets_answers']),
     ('what waits for mail from Codex', '            print(f"NOW start this in the background', '            None and print(f"NOW start this in the background', ['test_a_session_with_a_name_in_herdr_joins_as_that']),
+    ('who you is, in the session', '          if sender == PERSON else f"agent', '          if False else f"agent', ['test_who_you_is_and_how_to_answer_is_said']),
+    ('who you is, in the mail', 'if me != PERSON and any(r["from"] == PERSON for _, r in new):', 'if False:', ['test_who_you_is_and_how_to_answer_is_said']),
 ]
 
 
