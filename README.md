@@ -275,7 +275,7 @@ real sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in He
 while idle and while busy).
 
 You can also use `agent-bus wait` alone. It returns when new mail misses the session, and Claude Code continues when the background
-command ends. A message sent with `--no-bell` stays in the inbox for the next read and leaves the wait running. Add these two lines
+command ends. A message or task assigned with `--no-bell` stays in the inbox for the next read and leaves the wait running. Add these two lines
 to the agent's instructions.
 
 ```
@@ -384,7 +384,7 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `who`, `who path:shop/src/cart.py`, `send --to path:shop/src/cart.py "text"` | the agents, and who holds what; who holds one file or folder; write to that agent |
 | `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
-| `wait --me NAME` | return when new mail misses the session. Quiet sends and broadcasts leave the wait running |
+| `wait --me NAME` | return when new mail misses the session. Quiet sends, broadcasts and task assignments leave the wait running |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
 | `now` | one row per agent: unread mail and main task; also working or idle, with Herdr |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |

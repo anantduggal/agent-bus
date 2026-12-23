@@ -34,6 +34,7 @@ Task board (one shared list of priorities and tasks)
   agent-bus board [--all]                                            open tasks by priority, then blocked, then done in 24 h
   agent-bus task add --owner NAME --pri P00|P0|P1|P2|P3 [--after IDS] [--with ID] [--files PATHS] [--pr N]
                      [--from NAME] [--no-bell] TITLE
+        --no-bell leaves the task notice for the next read without ending a wait or ringing later
   agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
   agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--after IDS|none]
                         [--with ID|none] [--files PATHS|none] [--note TEXT] [--from NAME]
@@ -52,7 +53,7 @@ Ask, and do not get stuck
         the open questions, or one of them. --with-person: the orchestrator has passed it on and waits for a person.
         --used: said by who asked, when the answer has been used
   agent-bus wait [--me NAME]                       return when there is unread mail. Kept running in the background, it can wake an
-        agent whose program tells it when a background command ends. It skips quiet sends and broadcasts. It also skips mail
+        agent whose program tells it when a background command ends. It skips quiet sends, broadcasts and task assignments. It also skips mail
         on its way into the agent's own session, unless that takes more than 10 minutes. No Herdr needed
         `ping --watch` also asks for the agents in its --to that sit on a dialog in Herdr: their orchestrator gets what the
         dialog shows. It also repeats what is still open, after 5 minutes and then every 15
@@ -1367,7 +1368,7 @@ def post(name: str, n: int, sender: str, text: str, topic: str) -> str:
 
 # ---- messages --------------------------------------------------------------------------------------------------------
 
-def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool = True,
+def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool | None = True,
             addressed_to: str | None = None, notice: bool = False, direct: bool = False, run: str = "", says: str = "",
             once: str = "", position: object = None) -> str:
     """Put a message in one inbox and tell the agent. `addressed_to` is what the sender typed, such as a group. A notice is what a
@@ -1377,7 +1378,7 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
     that was saved with the board, see keep_notices()."""
     row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text,
            **({"run": run} if run else {}), **({"says": says} if says else {}), **({"once": once} if once else {})}
-    if direct and not bell:  # --no-bell on send or broadcast. The pinger can ring separately after it writes.
+    if bell is False:  # Explicit --no-bell. None leaves the bell to the pinger after it writes.
         row["bell"] = False
     n = append_message(to, row, once, position)
     sent = f"sent #{n} to {to}" if n else f"{to} has it already"  # its bell may still be missing
@@ -3235,14 +3236,14 @@ class Pinger:
         tasks = [t for t in tasks if now[t["id"]]["owner"] == lead]
         for n, r in rows:
             deliver(lead, str(r["from"]), f"{r['text']} (first written to {name}, who does not answer: it is for you now)",
-                    topic=str(r.get("topic") or ""), bell=False, once=f"{name} had this as #{n}")
+                    topic=str(r.get("topic") or ""), bell=None, once=f"{name} had this as #{n}")
         what = [f"task{'s' if len(tasks) > 1 else ''} {', '.join(t['id'] for t in tasks)}"] if tasks else []
         what += [f"{len(rows)} unread message{'s' if len(rows) > 1 else ''}"] if rows else []  # they stand in its mail right before this
         if what:
             text += (" " if text else f"{name} still does not answer. ") + f"Yours now, do it or give it to another agent: {' and '.join(what)}"
             text += ", here in your mail" if rows else ""
             deliver(name, PINGER, f"while you did not answer, {lead} got your {' and '.join(what)}: leave that alone unless {lead} gives it back",
-                    bell=False)
+                    bell=None)
         silent["mail"] = new[-1][0] if new else silent["mail"]
         self.remember(name, mem)
         deliver(lead, PINGER, text, topic=topic or (tasks[0]["id"] if tasks else ""))
@@ -3257,7 +3258,7 @@ class Pinger:
         if not any(r["from"] == PINGER and r.get("topic") == task["id"] for r in unread(name)):
             text = (f"{task['id']} {task['pri']} is your main task and you are idle: {task['title']}. "
                     "Continue it, or set it: done, or blocked with a note.")
-            deliver(name, PINGER, text, topic=task["id"], bell=False)
+            deliver(name, PINGER, text, topic=task["id"], bell=None)
         about["bell"] = ring(name, False, defer=False)
         self.remember(name, mem)
         return f"PING {about['count']} of {len(PING_BACKOFF_S)} about {task['id']}: {about['bell']}"
@@ -3272,7 +3273,7 @@ class Pinger:
             return f"WOULD TELL {who} that {task['id']} is stuck"
         text = (f"{name} is idle on {task['id']} after {about['count']} pings and the task has not changed: {task['title']}. "
                 f"Last ping: {about.get('bell', 'unknown')}. Look inside: agent-bus look {name}")
-        deliver(who, PINGER, text, topic=task["id"], bell=False)
+        deliver(who, PINGER, text, topic=task["id"], bell=None)
         return f"TOLD {who} that {task['id']} is stuck"
 
 
@@ -3518,7 +3519,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pri", required=True, choices=PRIORITIES)
     p.add_argument("--pr")
     p.add_argument("--from", dest="sender")
-    p.add_argument("--no-bell", action="store_true")
+    p.add_argument("--no-bell", action="store_true", help="leave the task notice for the next read without waking the agent")
     p.add_argument("--after", metavar="IDS", help="wait until these tasks are done, such as T4,T7")
     p.add_argument("--with", dest="partner", metavar="ID", help="it is one problem with this task: tell both agents about each other")
     p.add_argument("--files", metavar="PATHS", help="the files and folders it holds while it is open, such as shop/src/cart.py,shop/docs")
