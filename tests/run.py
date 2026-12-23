@@ -15,7 +15,12 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ("pane: missing Herdr", "box = bool(pane) and problem not in (NO_HERDR, BARRED)", "box = bool(pane)", ["test_unreachable_herdr_stays_with_the_relay"]),
     ("view quiet chat", "codex_session(args.name, for_bell=False)", "codex_session(args.name)", ["test_look_can_show_a_quiet_registered_chat"]),
+    ("pane: read ends pause", "if pane and not urgent and typed_bell_read(name):", "if False:", ["test_read_releases_the_next_pane_only_bell"]),
+    ("pane: urgent pause", "if pane and not urgent and typed_bell_read(name):", "if pane and typed_bell_read(name):", ["test_pane_read_keeps_the_draft_check_and_urgent_interval"]),
+    ("pane: draft clears", "if not changed and time.monotonic() < check_box:", "if not changed:", ["test_short_draft_releases_a_pane_only_bell", "test_long_draft_releases_a_pane_only_bell", "test_multiline_draft_waits_for_a_readable_empty_box", "test_dialog_waits_for_a_readable_empty_box"]),
+    ("pane: racing read", "read = not args.urgent and typed_bell_read(args.to)", "read = False", ["test_deferred_bell_sees_a_read_that_missed_the_second_send", "test_old_sleeper_sees_a_new_draft_after_a_read"]),
     ("bell: quiet hang", "codex_session(name, for_bell=False) if joined", "codex_session(name) if joined", ["test_quiet_pane_hang_reaches_only_the_lead"]),
     ("bell: quiet failure", "sid = codex_session(name, for_bell=False)\n        failing", "sid = codex_session(name)\n        failing", ["test_quiet_pane_failure_reaches_only_the_lead"]),
     ("activity: explicit pane only", 'location = pane if name in chats else pane or member.get("pane")', 'location = pane or member.get("pane")', ["test_two_chats_ignore_the_shared_servers_pane"]),

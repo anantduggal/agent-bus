@@ -441,9 +441,9 @@ class Codex(Bus):
         self.assertTrue((self.root / "b/bell_wanted").exists())
         self.assertEqual(self.bells(), [])
 
-    def test_a_draft_is_not_looked_at_every_few_seconds(self):
+    def test_a_draft_gets_a_box_check_before_the_retry(self):
         self.in_pane(joined=True)
         self.state.update(codex_exit=1)
         self.state["screens"]["w1:p2"] = "text\n\n› a half typed thought\n\n  model\n"
         self.save()
-        self.assertIn("tries again in 600 s", self.send(to="b"))
+        self.assertIn("checks the box again in 10 s", self.send(to="b"))

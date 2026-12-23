@@ -375,6 +375,143 @@ class Activity(SessionBus):
         self.failure(2)
         self.check_owner(700, "lead")
 
+    def pane_only(self):
+        pane = "w1:p1"
+        row = {"name": "c", "agent": "codex", "agent_session": {"value": CODEX.replace("2", "4")}}
+        self.bus["herdr_agents"] = lambda: {pane: row}
+        self.command("join", "c", "--pane", pane)
+        self.bus["box_problem"] = Mock(return_value="")
+        self.defer = self.bus["defer_bell"]
+        self.bus["defer_bell"] = Mock()
+        self.bus["ring_codex"] = Mock(return_value="")
+        prompts = Mock(return_value=Mock(returncode=0))
+        self.use(patch("subprocess.run", prompts))
+        self.now = self.bus["seconds"]("2026-12-09T12:00:00Z")
+        self.use(patch("time.time", lambda: self.now))
+        return prompts
+
+    def test_read_releases_the_next_pane_only_bell(self):
+        prompts = self.pane_only()
+        send = ("send", "--to", "c", "--from", "a")
+        self.command(*send, "first")
+        self.assertEqual(prompts.call_count, 1)
+        self.now += 1
+        self.command(*send, "together")
+        self.assertEqual(prompts.call_count, 1)
+        self.assertIn("together", self.command("read", "--me", "c"))
+        self.now += 60
+        self.assertIn("bell rung", self.command(*send, "second"))
+        self.assertEqual(prompts.call_count, 2)
+        self.assertIn("1 unread for c", prompts.call_args.args[0][-1])
+        self.bus["ring_codex"].assert_not_called()
+
+    def test_pane_read_keeps_the_draft_check_and_urgent_interval(self):
+        prompts = self.pane_only()
+        send = ("send", "--to", "c", "--from", "a")
+        self.command(*send, "first")
+        self.command("read", "--me", "c")
+        self.now += 10
+        self.command(*send, "--urgent", "urgent")
+        self.assertEqual(prompts.call_count, 1)
+        self.now += 55
+        self.bus["box_problem"].return_value = "text in its input box"
+        self.assertIn("text in its input box", self.command(*send, "second"))
+        self.assertEqual(prompts.call_count, 1)
+
+    def after_draft(self, length, problem="text in its input box", after_read=False):
+        prompts = self.pane_only()
+        self.bus["defer_bell"] = self.defer
+        if after_read:
+            self.command("send", "--to", "c", "--from", "a", "read this")
+            self.command("read", "--me", "c")
+            prompts.reset_mock()
+            self.bus["box_problem"].reset_mock()
+        clear = self.now + length
+        self.bus["box_problem"].side_effect = lambda *_: problem if self.now < clear else ""
+        def sleep(seconds):
+            self.now += seconds
+            self.assertLessEqual(self.now, clear + 10, "a cleared box waited for the whole bell interval")
+        with patch("time.sleep", sleep), patch("time.monotonic", lambda: self.now), patch("subprocess.Popen") as child:
+            self.command("send", "--to", "c", "--from", "a", "first")
+            for i in range(3):
+                if prompts.called:
+                    break
+                self.assertGreater(child.call_count, i, "the sleeper stopped while there was still a draft")
+                self.command(*child.call_args_list[i].args[0][2:])
+        self.assertGreaterEqual(self.now, clear)
+        self.assertEqual(prompts.call_count, 1)
+        self.assertLessEqual(child.call_count, 2)
+        self.assertLessEqual(self.bus["box_problem"].call_count, length // 10 + 4)
+
+    def test_short_draft_releases_a_pane_only_bell(self):
+        self.after_draft(10)
+
+    def test_long_draft_releases_a_pane_only_bell(self):
+        self.after_draft(900, after_read=True)
+
+    def test_old_sleeper_sees_a_new_draft_after_a_read(self):
+        prompts = self.pane_only()
+        self.bus["defer_bell"] = self.defer
+        send = ("send", "--to", "c", "--from", "a")
+        start = self.now
+        def box(*_):
+            elapsed = self.now - start
+            return "text in its input box" if elapsed < 4 or 60 <= elapsed < 70 else ""
+        self.bus["box_problem"].side_effect = box
+        def sleep(seconds):
+            before = self.now
+            self.now += seconds
+            self.assertLessEqual(self.now, start + 80, "the old sleeper kept its original reason for waiting")
+            if before < start + 40 <= self.now:
+                self.command("read", "--me", "c")
+            if before < start + 60 <= self.now:
+                self.command(*send, "three")
+        with patch("time.sleep", sleep), patch("time.monotonic", lambda: self.now), patch("subprocess.Popen") as child:
+            self.command(*send, "one")
+            self.now = start + 5
+            self.command(*send, "two")
+            self.assertEqual(prompts.call_count, 1)
+            for i in range(3):
+                if prompts.call_count == 2:
+                    break
+                self.assertGreater(child.call_count, i)
+                self.command(*child.call_args_list[i].args[0][2:])
+        self.assertGreaterEqual(self.now, start + 70)
+        self.assertEqual(prompts.call_count, 2)
+        self.assertIn("1 unread for c", prompts.call_args.args[0][-1])
+
+    def test_multiline_draft_waits_for_a_readable_empty_box(self):
+        self.after_draft(20, "cannot read its input box")
+
+    def test_dialog_waits_for_a_readable_empty_box(self):
+        self.after_draft(20, "a dialog is open")
+
+    def test_unreachable_herdr_stays_with_the_relay(self):
+        prompts = self.pane_only()
+        self.bus["box_problem"].return_value = self.bus["NO_HERDR"]
+        self.bus["pinger_running"] = lambda: False
+        said = self.command("send", "--to", "c", "--from", "a", "first")
+        self.assertIn("tries again in 600 s", said)
+        self.assertEqual((self.root / "c/bell_wanted").read_text(), "normal 0\n")
+        prompts.assert_not_called()
+
+    def test_deferred_bell_sees_a_read_that_missed_the_second_send(self):
+        prompts = self.pane_only()
+        self.bus["defer_bell"] = self.defer
+        send = ("send", "--to", "c", "--from", "a")
+        self.command(*send, "first")
+        start = self.now
+        def sleep(seconds):
+            self.now += seconds
+            self.assertLessEqual(self.now, start + 5)
+            self.bus["set_cursor"]("c", 1)
+        with patch("time.sleep", sleep), patch("time.monotonic", lambda: self.now), patch("subprocess.Popen") as child:
+            self.command(*send, "second")
+            self.assertEqual(prompts.call_count, 1)
+            self.command(*child.call_args.args[0][2:])
+        self.assertEqual(prompts.call_count, 2)
+        self.assertIn("1 unread for c", prompts.call_args.args[0][-1])
+
     def test_a_pane_cannot_identify_an_unregistered_codex_chat(self):
         sid = CODEX.replace("2", "4")
         row = {"name": "c", "agent": "codex", "agent_session": {"value": sid}}
