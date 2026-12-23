@@ -112,8 +112,9 @@ and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}}
   pane      the agent's Herdr pane; null means no bell: without join --here, the agent reads its mail when it looks
-  bell_s    seconds between typed bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set.
-            For the codex queue command both default to 5. A read allows another direct Codex bell immediately
+  bell_s    seconds between ordinary typed bells while unread, 600 unless set. A read ends this pause.
+            urgent_s sets the interval for urgent mail, 60 by default. Both default to 5 for the Codex queue.
+            A read also allows another direct Codex bell immediately.
   ping      false: never remind this agent (use it for the pane where a person chats)
 Who leads a group, the quiet panes, the sessions of join --here and the questions are kept outside the bus folder, in
 ~/.config/agent-bus, so that an agent that can only write to the bus folder cannot change them.
@@ -125,8 +126,8 @@ A bell for Codex is one line put into its session with `codex queue`, never the 
 words. It runs when the turn ends. Only the chat registered by join can receive it. An explicit Herdr pane can receive a typed
 bell when the chat closes or cannot take a line, and gets the first try for urgent mail.
 Other bells need Herdr (herdr.dev). Such a bell is one short line typed into the recipient's pane, never the message itself, and
-only when the bell interval has passed. It is held while the input box holds text or a dialog is open, and tried again up to
-30 times. Claude Code and Codex boxes are read; any other agent's bell is held only while its pane is focused or shows a
+only when due. While a draft or dialog blocks the bell, the bus checks the pane every ten seconds for up to 30 bell
+intervals. It reads Claude Code and Codex boxes. Any other agent's bell is held only while its pane is focused or shows a
 dialog, so a draft there can go unnoticed. The message is saved even when the bell is held.
 
 Codex in its sandbox needs two things: write access to the bus folder (codex --add-dir ~/.agent-bus), and a running
@@ -213,6 +214,7 @@ QUEUE_S = 5  # between two lines queued in a Codex session; while one waits ther
 STEER_ORDINARY = True  # Urgent mail always goes into the running turn.
 LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
 MARK_LOOK_S = 2  # how often a late bell looks whether another took its place
+BOX_LOOK_S = 10  # check for a cleared draft without spending another bell attempt
 QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once more, not for ever
 # Said in full because an agent told only to read its mail may read it and stop.
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
@@ -1006,6 +1008,13 @@ def last_bell(name: str) -> float:
     return at if at <= time.time() else 0.0
 
 
+def typed_bell_read(name: str) -> bool:
+    """A read covers only the prompt that rang, never a subsequent queue or session bell."""
+    folder = agent_path(name)
+    stamp, _, at = read_file(folder / "typed_cursor").partition(" ")
+    return at.isdecimal() and stamp == read_file(folder / "last_bell") and cursor(name) > int(at)
+
+
 def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False, follow: str = "") -> None:
     """Leave one background bell for later, unless one of the same kind is already waiting, and not for much later."""
     if follow:
@@ -1383,13 +1392,16 @@ def ring_pane(name: str, pane: str, text: str) -> tuple[str, str]:
     """Type the bell into the agent's pane: (why it has to wait, what was done)."""
     if problem := box_problem(name, pane):
         return problem, ""
+    at = cursor(name)
     try:
         done = subprocess.run(["herdr", "agent", "prompt", pane, text], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:  # the other recipients must still get their message
         return "", f"bell failed ({type(e).__name__})"
     if done.returncode:
         return "", f"bell failed (exit {done.returncode})"
-    write_file(agent_dir(name) / "last_bell", str(time.time()))
+    stamp = str(time.time())
+    write_file(agent_dir(name) / "typed_cursor", f"{stamp} {at}")
+    write_file(agent_dir(name) / "last_bell", stamp)
     return "", f"bell rung on {pane}"
 
 
@@ -1409,6 +1421,8 @@ def ring_session(name: str, text: str) -> str:
 
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
     pane, passed = agent.get("pane"), time.time() - last_bell(name)
+    if pane and not urgent and typed_bell_read(name):
+        passed = float("inf")
     codex, problem = codex_session(name), ""
     if codex and pane:  # Without a pane Codex keeps the queued line until this chat resumes.
         try:
@@ -1473,6 +1487,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         return f"bell held ({problem})"
     if held >= BOX_TRIES:
         return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
+    box = bool(pane) and problem not in (NO_HERDR, BARRED)
     if problem in (NO_HERDR, BARRED) and relay:
         if someone_waits(name):
             return "it waits for its mail and gets it now"
@@ -1486,6 +1501,8 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
     due = max(int(bell_interval(agent, urgent)), 1)
     defer_bell(name, due, held + 1, urgent)
+    if box:
+        return f"bell held ({problem}); a deferred bell checks the box again in {min(due, BOX_LOOK_S)} s if still unread"
     return f"bell held ({problem}); a deferred bell tries again in {due} s if still unread"
 
 
@@ -1530,10 +1547,25 @@ def cmd_bell(args) -> None:
         observe_bell(args.to, args.follow, args.urgent)
         return
     due, waiting = time.monotonic() + args.after, waiting_file(args.to, args.urgent, args.joined)
+    check_box = time.monotonic() + BOX_LOOK_S
+    was_read = False
     while (left := due - time.monotonic()) > 0:
         time.sleep(min(left, MARK_LOOK_S))
         if args.mark and read_file(waiting) != args.mark:  # an earlier one took its place: else each of them would sleep on, and ring
             return
+        if not args.mark or args.joined:
+            continue
+        # The same sleeper can serve a later send. A draft can replace a pause and vice versa.
+        read = not args.urgent and typed_bell_read(args.to)
+        changed, was_read = read and not was_read, read
+        if not changed and time.monotonic() < check_box:
+            continue
+        agent = config()["agents"].get(args.to, {})
+        pane = agent.get("pane")
+        if pane and (read or time.time() - last_bell(args.to) >= bell_interval(agent, args.urgent)):
+            if news(args.to, "read", "coming") and not box_problem(args.to, pane):
+                break  # ring checks the name, consent, unread mail and input again under the bell lock
+        check_box = time.monotonic() + BOX_LOOK_S
     remove_file(waiting)
     if args.joined:
         write_file(agent_dir(args.to) / "last_notice", str(time.time()))
