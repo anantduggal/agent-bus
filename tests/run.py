@@ -15,6 +15,11 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ("look shows the screen", 'if not shutil.which("zoe"):', "if False:", ["test_look_without_zoetrope_shows_the_screen", "test_look_failures_are_plain"]),
+    ("no tab without the graph", "        if args.open:\n            sys.exit(\"the live", "        if False:\n            sys.exit(\"the live", ["test_look_failures_are_plain"]),
+    ("a screen that cannot be read", "            screen.check_returncode()\n", "", ["test_look_failures_are_plain"]),
+    ("a screen that takes too long", "screen.check_returncode()\n        except NO_ANSWER:", "screen.check_returncode()\n        except subprocess.CalledProcessError:", ["test_look_failures_are_plain"]),
+    ("a screen without codes", "(line := clean(row).rstrip())", "(line := row.rstrip())", ["test_look_without_zoetrope_shows_the_screen"]),
     ("main task", "if not task:\n            return", "if False:\n            return", ["test_all_hold_one_bell"]),
     ("blocked skipped", 't["status"] in ("open", "doing")), None)', 't["status"] in LIVE), None)', ["test_blocked_task"]),
     ("task age", 'if now_s - seconds(task["updated"]) < PING_TASK_AGE_S:', "if False:", ["test_fresh_task"]),

@@ -44,6 +44,9 @@ if me == "herdr":
     elif args[:2] in (["pane", "read"], ["agent", "read"]):
         if state.get("read_exit"):
             sys.exit(state["read_exit"])
+        if state.get("read_hangs"):
+            import time
+            time.sleep(state["read_hangs"])
         sys.stdout.write(state["screens"].get(args[2], state["screen"]))
     elif args[:2] == ["pane", "send-keys"] and args[3:] == ["esc"] and state.get("esc", "closes") != "closes":
         sys.exit(state["esc"])
