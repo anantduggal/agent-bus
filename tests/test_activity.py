@@ -267,6 +267,41 @@ class Activity(SessionBus):
         self.event("task_started", "live")
         self.check_owner(2200, "lead")
 
+    def test_quiet_pane_hang_reaches_only_the_lead(self):
+        self.joined_pane()
+        self.command("join", "b", "--quiet-pane", "w1:p1")
+        self.assertFalse(self.bus["codex_session"]("b"))
+        self.event("task_started", "live")
+        self.check_owner(2200, "lead")
+
+    def test_quiet_pane_failure_reaches_only_the_lead(self):
+        self.failure(2)
+        self.command("join", "b", "--quiet-pane", "w1:p1")
+        self.assertFalse(self.bus["codex_session"]("b"))
+        self.check_owner(700, "lead")
+
+    def test_late_summary_during_a_build_keeps_the_task(self):
+        self.command("join", "lead", "--leads", "team")
+        self.command("join", "a", "--pane", "w1:p1")
+        self.command("task", "add", "--owner", "a", "--pri", "P1", "--from", "lead", "--no-bell", "build")
+        row = {"name": "a", "agent": "claude", "agent_status": "working", "agent_session": {"value": CLAUDE}}
+        self.bus["herdr_agents"] = lambda: {"w1:p1": row}
+        self.bus["stands_still"] = lambda *args: False
+        log = self.root / f".claude/projects/p/{CLAUDE}.jsonl"
+        log.parent.mkdir(parents=True)
+        call = {"type": "assistant", "timestamp": "2026-12-09T12:00:08Z",
+                "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "build"}]}}
+        summary = {"type": "user", "timestamp": "2026-12-09T11:00:00Z", "isCompactSummary": True,
+                   "message": {"content": "summary"}}
+        log.write_text(json.dumps(call) + "\n" + json.dumps(summary) + "\n")
+        with patch("time.time", return_value=self.bus["seconds"]("2026-12-09T13:00:00Z")):
+            self.command("ping", "--to", "a")
+        self.assertEqual(self.bus["board_load"]()["tasks"]["T1"]["owner"], "a")
+        self.assertTrue(self.bus["command_runs"]("claude", CLAUDE))
+        with log.open("a") as file:
+            print(json.dumps({"type": "user", "message": {"content": "new turn"}}), file=file)
+        self.assertFalse(self.bus["command_runs"]("claude", CLAUDE))
+
     def test_a_command_does_not_hold_up_an_ended_turn(self):
         for end in ("task_complete", "turn_aborted"):
             self.event("task_started", end)
