@@ -53,7 +53,7 @@ class Silence(Bus):
             self.out += [x for x in self.ok("ping", "--to", "a").splitlines() if "TOLD" in x or "FAILED" in x]
 
     def reports(self):
-        return [m["text"] for m in self.inbox("boss") if "does not answer" in m["text"]]
+        return [m["text"] for m in self.inbox("boss") if m["from"] == "pinger" and "does not answer" in m["text"]]
 
     def refuses(self, program):
         self.session(program)
@@ -94,7 +94,9 @@ class Silence(Bus):
     def test_reminded_three_times_without_a_turn(self):
         self.reminded()
         (text,) = self.reports()
-        self.assertEqual(text, "a does not answer: it was reminded of T1 P0, and it has begun nothing since the first of 3 reminders. Look inside: agent-bus look a")
+        self.assertEqual(text, "a does not answer: it was reminded of T1 P0, and it has begun nothing since the first of 3 reminders. Look inside: agent-bus look a "
+                               "Yours now, do it or give it to another agent: task T1")
+        self.assertEqual(self.task("T1")["owner"], "boss")
         self.assertFalse([m for m in self.inbox("boss") if "is idle on T1" in m["text"]], "the same news twice")
 
     def test_an_update_in_the_middle_of_the_reminders_stops_none(self):
@@ -105,17 +107,76 @@ class Silence(Bus):
             del memory["tasks"]["T1"]["since"]
             memory["tasks"]["T1"]["reported"] = True  # and it had told the lead
             path.write_text(json.dumps(memory))
-            self.turn(800, fails=True)
-            self.look(1450)
-            self.turn(1500, "text")
-        self.reminded(update, reports=1)
-        self.assertEqual(len(self.reports()), 1, "of the failed requests")
+        self.reminded(update)
         self.assertTrue(self.out[-1].endswith("TOLD boss that T1 is stuck"), f"all three reminders came, and then its creator is told: {self.out}")
 
-    def test_its_creator_hears_of_it_too_when_that_is_another_agent(self):
-        self.reminded(by="b")
-        self.assertEqual(len(self.reports()), 1)
-        self.assertEqual(len([m for m in self.inbox("b") if "is idle on T1" in m["text"]]), 1)
+    def task(self, tid):
+        return json.loads((self.root / "board.json").read_text())["tasks"][tid]
+
+    def handed(self):
+        return [m["text"] for m in self.inbox("boss") if "Yours now" in m["text"]]
+
+    def test_what_a_silent_agent_has_goes_to_the_lead(self):
+        """Tasks and unread mail. It keeps the mail, and its last line says who has it."""
+        self.ok("send", "--to", "a", "--from", "b", "read before")
+        self.ok("read", "--me", "a")
+        for status in ("open", "doing", "blocked", "done"):
+            self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", f"was {status}")
+        for tid, status in (("T2", "doing"), ("T3", "blocked"), ("T4", "done")):
+            self.ok("task", "update", tid, "--status", status, "--from", "a")
+        self.ok("read", "--me", "a")
+        self.ok("send", "--to", "a", "--from", "boss", "how far are you?")
+        self.ok("send", "--to", "a", "--from", "b", "which port?")
+        self.stop_deferred()
+        self.turn(5, fails=True)
+        self.look(700)
+        self.assertEqual([(self.task(t)["owner"], self.task(t)["status"]) for t in ("T1", "T2", "T3", "T4")],
+                         [("boss", "open"), ("boss", "open"), ("boss", "blocked"), ("a", "done")])
+        (text,) = self.handed()
+        self.assertRegex(text, "Yours now, .*: tasks T1, T2, T3 and 1 unread message, here in your mail$")
+        self.assertRegex(self.ok("read", "--me", "boss"), r"b: which port\? \(first written to a, who does not answer: it is for you now\)\n#")
+        self.assertIn("which port?", self.ok("read", "--me", "a", "--keep"))
+        self.assertNotIn("read before", self.ok("read", "--me", "a", "--keep"))
+        self.look(760, 5000)
+        self.assertEqual(len(self.handed()), 1, "once")
+        *_, asked, last = self.ok("read", "--me", "a").split("#")
+        self.assertIn("which port?", asked)
+        self.assertIn("boss got your tasks T1, T2, T3 and 1 unread message: leave that alone unless boss gives it back", last)
+
+    def test_what_comes_while_it_is_silent_goes_to_the_lead_too(self):
+        self.turn(5, fails=True)
+        self.look(700)
+        self.assertEqual(self.handed(), [], "it had nothing")
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "b", "--no-bell", "try this")
+        self.ok("send", "--to", "a", "--from", "b", "and this")
+        self.stop_deferred()
+        self.look(1200)
+        self.assertEqual((self.handed(), self.task("T1")["owner"]), ([], "a"), "it may be a try whether it answers again")
+        self.look(1400, 1460, 5000)
+        (text,) = self.handed()
+        self.assertRegex(text, "^a still does not answer. Yours now, .*: task T1 and 1 unread message, here in your mail$")
+        self.assertEqual(self.task("T1")["owner"], "boss")
+
+    def test_mail_that_the_lead_has_does_not_come_twice(self):
+        self.ok("send", "--to", "a", "--from", "b", "which port?")
+        self.stop_deferred()
+        self.turn(5, fails=True)
+        self.look(700)
+        self.turn(800, "reasoning")
+        self.look(900)
+        self.turn(1000, fails=True)
+        self.look(1650, 2400)
+        self.assertEqual((len(self.reports()), str(self.inbox("boss")).count("which port?"), len(self.handed())), (2, 1, 1))
+
+    def test_an_agent_that_answers_again_keeps_what_comes(self):
+        self.turn(5, fails=True)
+        self.look(700)
+        self.turn(800, "reasoning")
+        self.shows("working")
+        self.shows("idle")
+        self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", "new work")
+        self.look(900, 3000)
+        self.assertEqual((self.handed(), self.task("T1")["owner"]), ([], "a"))
 
     def test_a_short_turn_between_two_reminders_is_life(self):
         self.reminded(lambda: (self.shows("working"), self.shows("idle")))

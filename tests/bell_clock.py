@@ -14,6 +14,10 @@ def time():
     return float((HERE / "now").read_text())
 
 
+def gmtime(at=None):
+    return real.gmtime(time() if at is None else at)  # stamps go by this clock, too
+
+
 def monotonic():
     # Read the start before telling the test that it can advance to this bell's deadline.
     now = time()
