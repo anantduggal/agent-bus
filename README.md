@@ -347,8 +347,10 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and, with Herdr, remind idle agents of their main task |
 | `help`, `help COMMAND` | the guide, or one command with examples |
 
-`--from` and `--me` can be left out if the agent's shell has `AGENT_BUS_NAME` set. `AGENT_BUS_ROOT` moves the bus to
-another folder.
+`--from` and `--me` can be left out in a session that ran `join NAME --here`, in an agent's Herdr pane, and where
+`AGENT_BUS_NAME` is set. When you type a command in a terminal of your own, you are `you`: `agent-bus send --to lead "ship it"`
+comes from you, and `agent-bus read` shows what the agents send back. A program of another kind that gives its commands a terminal
+counts as you, too: set `AGENT_BUS_NAME` there. `AGENT_BUS_ROOT` moves the bus to another folder.
 
 ## Questions
 

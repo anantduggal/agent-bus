@@ -418,6 +418,15 @@ MUTANTS = [
     ('a dry run tells nothing', '[] if self.dry else tell_rest()', 'tell_rest()', ['test_a_dry_run_tells_nothing']),
     ('one damaged inbox and the rest', '            with contextlib.suppress(Exception):  # tried again', '            if True:  # tried again', ['test_a_damaged_inbox_keeps_nobody_behind_it_waiting_and_is_told_later']),
     ('from the board into no session', 'notice=True, run=m["run"]', 'notice=False, direct=True, run=m["run"]', ['test_a_notice_that_comes_from_the_board_goes_into_no_session']),
+    ('known by its session', 'if its == session), None)', 'if False), None)', ['test_an_agent_is_known_by_the_session_it_registered']),
+    ('known by its pane', '    if not around:\n        names = [owner]', '    if not around:\n        names = [None]', ['test_an_agent_is_known_by_its_pane']),
+    ('the session in its pane', '== around[0][1] and not other_agent(owner, seen):\n            names = [owner]', '== around[0][1] and not other_agent(owner, seen):\n            pass', ['test_an_agent_is_known_by_its_pane']),
+    ('another session in the pane', 'if (seen.get("agent_session") or {}).get("value") == around[0][1] and not', 'if not', ['test_another_session_in_the_pane_must_say_its_name']),
+    ('the pane of an agent with a session', 'names == [None] and not any(owner in local.get(key, {}) for key in ("here", "codex")):', 'names == [None]:', ['test_another_session_in_the_pane_must_say_its_name']),
+    ('a session that an agent started', '    if names[0] and len(set(names)) == 1:\n        return names[0]', '    if any(names):\n        return next(filter(None, names))', ['test_a_session_that_an_agent_started_does_not_speak_for_it', 'test_a_session_inside_another_must_say_its_name']),
+    ('a session that nobody knows', 'if around or not sys.stdin.isatty():', 'if not sys.stdin.isatty():', ['test_a_session_that_never_joined_must_say_its_name']),
+    ('no person without a terminal', 'if around or not sys.stdin.isatty():', 'if around:', ['test_a_program_without_a_terminal_must_say_its_name']),
+    ('answers to a person', 'cfg["agents"].setdefault(PERSON, {"pane": None})', 'pass', ['test_a_person_at_a_terminal_is_you_and_gets_answers']),
 ]
 
 

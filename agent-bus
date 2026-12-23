@@ -139,7 +139,8 @@ $AGENT_BUS_SWARM is optional: a command that reports context, cost and subagents
 never reminded. It is not a config.json setting on purpose: a sandboxed agent may write there, and must not choose a command
 that others run.
 
-NAME defaults to $AGENT_BUS_NAME. Times ending in Z are UTC; the ping log uses local time.
+NAME can be left out in a session that ran join NAME --here, in an agent's Herdr pane, and where $AGENT_BUS_NAME is set. Typed in
+a terminal of your own you are "you". Times ending in Z are UTC; the ping log uses local time.
 """
 
 from __future__ import annotations
@@ -207,6 +208,7 @@ QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once 
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
 PINGER = "pinger"  # the name reminders are sent from
+PERSON = "you"  # the name of whoever types a command in a terminal of their own, without saying a name
 LOCAL = Path.home() / ".config/agent-bus"  # for what must not be changed by whoever can only write to the bus folder
 UNANSWERED = ("raised", "with the orchestrator", "with the person")
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
@@ -480,7 +482,7 @@ def cmd_join(args) -> None:
     for word in filter(None, (name, args.group)):
         if not BELL_NAME.fullmatch(word):
             sys.exit(f"{word!r}: a name is at most 40 letters, digits, '.', '_' and '-'")
-    claude, codex = (x if SESSION_ID.fullmatch(x) else "" for x in (os.environ.get("CLAUDE_CODE_SESSION_ID", ""), os.environ.get("CODEX_THREAD_ID", "")))
+    claude, codex = sessions_here()
     if args.here and claude and codex:  # one was started from inside the other, and the inner one cannot be told
         sys.exit(f"a Claude Code and a Codex session are both around this command. In Codex, run: {this_command()} join {name} --codex {codex}\n"
                  f"In Claude Code, run: env -u CODEX_THREAD_ID {this_command()} join {name} --here")
@@ -580,10 +582,40 @@ def cmd_join(args) -> None:
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
 
+def sessions_here() -> tuple[str, str]:
+    """The ids of the Claude Code and of the Codex session that this command runs in, "" for none."""
+    claude, codex = (os.environ.get(key, "") for key in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"))
+    return claude if SESSION_ID.fullmatch(claude) else "", codex if SESSION_ID.fullmatch(codex) else ""
+
+
+def name_here() -> str:
+    """Who runs this command without saying a name. Every session around it must be registered, all under one name: an agent may start
+    another one, and that must not speak for it. A Herdr pane speaks where no session is around, or for the very session that Herdr
+    shows in it, if its agent registered none. Else whoever types at a terminal is a person, and an agent must say its name."""
+    around = [(key, session) for key, session in zip(("here", "codex"), sessions_here()) if session]
+    local, pane = read_local("local.json"), os.environ.get("HERDR_PANE_ID")
+    names = [next((name for name, its in local.get(key, {}).items() if its == session), None) for key, session in around]
+    owner = next((name for name, agent in config()["agents"].items() if pane and agent.get("pane") == pane), None)
+    if not around:
+        names = [owner]
+    elif owner and names == [None] and not any(owner in local.get(key, {}) for key in ("here", "codex")):
+        seen = (herdr_agents() or {}).get(pane) or {}
+        if (seen.get("agent_session") or {}).get("value") == around[0][1] and not other_agent(owner, seen):
+            names = [owner]
+    if names[0] and len(set(names)) == 1:
+        return names[0]
+    if around or not sys.stdin.isatty():
+        sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME" +
+                 (f", or once in this session: {this_command()} join NAME --here" if around else ""))
+    if PERSON not in config()["agents"]:
+        with config_change() as cfg:
+            cfg["agents"].setdefault(PERSON, {"pane": None})
+        print(f"here you are {PERSON!r}: read what is sent to you with {this_command()} read", file=sys.stderr)
+    return PERSON
+
+
 def who_am_i(name: str | None) -> str:
-    me = name or os.environ.get("AGENT_BUS_NAME")
-    if not me:
-        sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME")
+    me = name or os.environ.get("AGENT_BUS_NAME") or name_here()
     agent_path(me)  # refuse an unusable name before anything is saved under it
     return me
 
