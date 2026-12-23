@@ -203,7 +203,9 @@ class Direct(Bus):
     def test_a_session_with_a_name_in_herdr_joins_as_that(self):
         r = self.run_bus("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
         self.assertIn("Herdr calls this session a", r.stderr)
-        self.ok("join", "a", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.assertRegex(self.ok("join", "a", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE}),
+                         r"NOW start this in the background, for mail from Codex.*: \S+ wait --me a\n", "else nothing tells it of that mail")
+        self.assertNotIn("wait --me", self.ok("join", "b", "--here", env={"CODEX_THREAD_ID": TWO}), "Codex is woken by its own command")
 
     def test_never_to_an_agent_with_a_quiet_pane(self):
         self.ok("join", "boss", "--quiet-pane", "w1:p9")

@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- An answer from Codex wakes Claude Code without a third terminal: `join NAME --here` tells Claude Code to keep `agent-bus wait` running in the background, for the mail that Codex's sandbox keeps out of its session ([#15](https://github.com/anantduggal/agent-bus/pull/15)).
 - Commands work without `--from` and `--me`: an agent is known by the session that it registered with `join NAME --here`, or by its Herdr pane, and in a terminal of your own you are `you` ([#14](https://github.com/anantduggal/agent-bus/pull/14)).
 - What a changed task means for others is saved in the same step as the change. When `task add`, `task update` or `publish` is stopped before it has told them, the next command that reads or sends, or the pinger, does; before, nobody was told ([#13](https://github.com/anantduggal/agent-bus/pull/13)).
 - Tests now wait for the pinger to finish each step and control when bells ring so a busy machine has time to catch up ([#11](https://github.com/anantduggal/agent-bus/pull/11)).

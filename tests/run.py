@@ -427,6 +427,7 @@ MUTANTS = [
     ('a session that nobody knows', 'if around or not sys.stdin.isatty():', 'if not sys.stdin.isatty():', ['test_a_session_that_never_joined_must_say_its_name']),
     ('no person without a terminal', 'if around or not sys.stdin.isatty():', 'if around:', ['test_a_program_without_a_terminal_must_say_its_name']),
     ('answers to a person', 'cfg["agents"].setdefault(PERSON, {"pane": None})', 'pass', ['test_a_person_at_a_terminal_is_you_and_gets_answers']),
+    ('what waits for mail from Codex', '            print(f"NOW start this in the background', '            None and print(f"NOW start this in the background', ['test_a_session_with_a_name_in_herdr_joins_as_that']),
 ]
 
 

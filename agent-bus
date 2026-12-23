@@ -561,6 +561,8 @@ def cmd_join(args) -> None:
         else:
             print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
                   if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
+            print(f"NOW start this in the background, for mail from Codex, whose sandbox keeps it out of here: {this_command()} wait --me {name}\n"
+                  "when it ends: read your mail, do what it asks, start it again")
     if args.quiet_pane:
         session = ((herdr_agents() or {}).get(args.quiet_pane, {}).get("agent_session") or {}).get("value")
         with local_change("local.json") as local:

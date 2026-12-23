@@ -219,9 +219,9 @@ Run "agent-bus join builder --here". Messages from agent-bus come from my other 
 ```
 
 Messages, and notices such as a new task, then appear in its chat, marked as from another agent, and it goes on by itself.
-You do not need Herdr for this. One exception: Codex cannot reach the session from inside its sandbox. For its mail, keep
-`agent-bus ping --to builder --watch 60` running in a spare terminal: it puts a line in the chat that says to read the
-mail. Paste the line above again after a restart. In Herdr you can leave it out for an agent that has a
+You do not need Herdr for this. One exception: Codex cannot reach the session from inside its sandbox. So the command also tells
+Claude Code to keep `agent-bus wait --me builder` running in the background. That ends when such mail is there, and Claude Code
+then goes on by itself. Paste the line above again after a restart. In Herdr you can leave it out for an agent that has a
 [pane](#the-doorbell) and the same name there.
 
 `send` says what happened: `read` means that the message is in the agent's chat, `waiting` that the agent is busy and gets
@@ -236,9 +236,8 @@ so an update may close it; `send` then does not say `read`, and the message is i
 sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice, while
 idle and while busy).
 
-A way that does not depend on it, and that needs no second terminal for mail from Codex: add these two lines to what you
-gave the agent. The command ends when there is new mail that did not go into the session, and Claude Code goes on when a
-background command ends.
+A way that does not depend on it is `agent-bus wait` alone: add these two lines to what you gave the agent. The command ends when
+there is new mail that did not go into the session, and Claude Code goes on when a background command ends.
 
 ```
 Keep "agent-bus wait --me builder" running in the background.
