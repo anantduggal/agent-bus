@@ -2973,7 +2973,7 @@ def command_runs(program: str | None, session: str | None) -> bool:
                     return True
                 if row["type"] == "user" and not parts:
                     return False
-            elif (said := row["payload"]).get("type") == "task_started":
+            elif (said := row["payload"]).get("type") in ("task_started", "task_complete", "turn_aborted"):
                 return False
             elif call := said.get("call_id"):
                 if str(said["type"]).endswith("_output"):

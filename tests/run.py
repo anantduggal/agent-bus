@@ -440,6 +440,7 @@ MUTANTS = [
     ('hung in a turn', 'stretch or self.hung(pane, seen)', 'stretch', ['test_a_hung_agent_gives_its_work_away_claude', 'test_a_hung_agent_gives_its_work_away_codex']),
     ('hung only after its time', 'if time.time() - seconds(sign) < HUNG_S or command_runs', 'if command_runs', ['test_a_hung_agent_gives_its_work_away_claude']),
     ('a command may take long', 'or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):', ':', ['test_a_long_command_is_no_hang_claude', 'test_a_long_command_is_no_hang_codex']),
+    ('a turn that is over runs nothing', 'in ("task_started", "task_complete", "turn_aborted"):', '== "task_started":', ['test_no_command_runs_in_a_turn_that_was_interrupted_codex', 'test_no_command_runs_in_a_turn_that_is_complete_codex']),
     ('stopped in a command', ' and not stands_still(seen["agent"], session):', ':', ['test_a_stopped_program_hangs_also_in_a_command_claude', 'test_a_stopped_program_hangs_also_in_a_command_codex']),
     ('asking again is no life', 'if kind in ("user", "response_item") or kind == "assistant" and is_answer(row) or row["payload"].get("type") == "task_started":', 'if True:', ['test_a_hung_agent_gives_its_work_away_claude', 'test_a_hung_agent_gives_its_work_away_codex']),
     ('a note of its own is no life', 'kind == "assistant" and is_answer(row) or', 'kind == "assistant" or', ['test_a_hung_agent_gives_its_work_away_claude']),

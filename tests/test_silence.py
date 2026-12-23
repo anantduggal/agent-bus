@@ -219,6 +219,20 @@ class Silence(Bus):
         self.look(1000, 2000, 90000)
         self.assertEqual((self.reports(), self.task("T1")["owner"]), ([], "a"))
 
+    def is_over(self, end):
+        """Codex' turn ended before a command had its result: that one holds nothing up any more."""
+        self.calls_tools("codex")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + 110))
+        self.add(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {"type": end}}) + "\n")
+        self.look(1000, 2000)
+        self.assertEqual((len(self.reports()), self.task("T1")["owner"]), (1, "boss"))
+
+    def test_no_command_runs_in_a_turn_that_was_interrupted_codex(self):
+        self.is_over("turn_aborted")
+
+    def test_no_command_runs_in_a_turn_that_is_complete_codex(self):
+        self.is_over("task_complete")
+
     def holds(self, how):
         """A process that has the file of the session open."""
         with open(self.chat, how) as chat:
