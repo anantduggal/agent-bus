@@ -2833,36 +2833,6 @@ def tool_call(payload: dict) -> bool:
     return str(payload.get("type")).endswith("_call")
 
 
-def codex_work(tree: dict, pid: int, latest: dict, earlier) -> bool:
-    """A command may survive its turn. Did this process call a tool by the time a child started?"""
-    def program(child: int) -> Path:
-        executable = tree[child][1]
-        if sys.platform.startswith("linux") and not os.path.isabs(executable):
-            executable = os.readlink(f"/proc/{child}/exe")
-        return Path(executable)
-
-    newest = None
-    for child, (parent, _, started) in tree.items():
-        if parent != pid:
-            continue
-        app, exe = program(pid), program(child)
-        if app.is_absolute() and exe.parent == app.parent and exe.name.startswith(app.name + "-"):
-            continue  # A bundled helper bearing the program's name can start during the first turn.
-        newest = max(newest or 0, process_time(started))
-    if newest is None:
-        return False
-    began = process_time(tree[pid][2])
-    # A server can start in the same second as the first turn, before any tools were called.
-    for row in itertools.chain([latest], earlier):
-        if row.get("type") == "response_item" and tool_call(row["payload"]):
-            when = seconds(row_time(row))
-            if when < began:
-                break  # older process of a resumed session
-            if when <= newest:
-                return True
-    return False  # only services started before any tool call
-
-
 def claude_activity(name: str, sid: str, tree: dict) -> tuple[str, list]:
     record = claude_sessions()[sid]
     pid, changed = record["pid"], record["statusUpdatedAt"]
@@ -2886,35 +2856,100 @@ def claude_activity(name: str, sid: str, tree: dict) -> tuple[str, list]:
     return "idle", mark
 
 
+def codex_history(path: Path, sid: str) -> tuple[dict, int]:
+    """Forks copy the parent's rows after the new header. Start at this thread's first settings event."""
+    with path.open("rb") as stream:
+        first = json.loads(stream.readline())
+        meta = first["payload"] if first.get("type") == "session_meta" else {}
+        if not meta.get("forked_from_id"):
+            return meta, 0
+        for raw in stream:
+            if b"thread_settings_applied" not in raw:
+                continue
+            row = json.loads(raw)
+            event = row.get("payload") or {}
+            if row.get("type") == "event_msg" and event.get("type") == "thread_settings_applied" and event.get("thread_id") == sid:
+                return meta, stream.tell()
+    raise ValueError  # still only the parent's history
+
+
 def codex_activity(sid: str, tree: dict) -> tuple[str, list]:
+    """A writer can serve many windows. Only this chat's turn and command events say whether it is working."""
     path = session_file("codex", sid)
     if path is None:
         raise ValueError
     writer, = writers(str(path))
     pid = int(writer)
     start = tree[pid][2]
-    end = None
-    first_call = {}
-    rows = rows_back(path)
-    for row in rows:
-        if row.get("type") == "response_item" and tool_call(row["payload"]):
-            first_call = row  # walking backwards to task_started, keep the earliest call of this turn
-        if row.get("type") != "event_msg":
-            continue
-        event = row["payload"]
-        if event.get("type") in ("task_complete", "turn_aborted"):
-            if end is not None:
-                raise ValueError
-            end = event["turn_id"]
-            if not end:
-                raise ValueError
-        elif event.get("type") == "task_started":
-            turn = event["turn_id"]
-            if not isinstance(turn, str) or not turn or end is not None and end != turn:
-                raise ValueError
-            busy = end is None or codex_work(tree, pid, first_call, rows)
-            return ("working" if busy else "idle"), [pid, start, turn]
-    raise ValueError
+    began = utc(process_time(start))[:19]
+    end = turn = None
+    finished = set()
+    omitted = None
+    trailing_output = None
+    snapshot = running = called = reported = False
+    meta, offset = codex_history(path, sid)
+    for row in rows_back(path, offset):
+        current = row["timestamp"][:19] >= began
+        kind, event = row.get("type"), row.get("payload") or {}
+        if turn is None and kind == "event_msg":
+            if event.get("type") in ("task_complete", "turn_aborted"):
+                if end is not None:
+                    raise ValueError
+                end = event["turn_id"]
+                if not end:
+                    raise ValueError
+            elif event.get("type") == "task_started":
+                turn = event["turn_id"]
+                if not isinstance(turn, str) or not turn or end is not None and end != turn:
+                    raise ValueError
+                if current and end is None:
+                    return "working", [pid, start, turn]
+        if not current:
+            snapshot = True  # A resumed session cannot inherit work from the previous process.
+        if not snapshot and kind == "world_state":
+            if trailing_output is None:
+                trailing_output = False
+            state = event["state"]
+            snapshot = event.get("full", False)
+            if "command_sessions" in state:
+                reported = True
+                commands = state["command_sessions"]
+                if commands is None:
+                    snapshot = True
+                else:
+                    if omitted is None:
+                        omitted = commands.get("omitted")
+                    for number, info in (commands.get("sessions") or {}).items():
+                        if number in finished:
+                            continue
+                        if info is None or info.get("status") == "Exited":
+                            finished.add(number)
+                        elif info.get("status") == "Running":
+                            running = True
+                        elif "status" in info:
+                            raise ValueError
+        elif not snapshot and kind == "event_msg" and event.get("type") == "item_completed":
+            item = event["item"]
+            if item.get("type") == "CommandExecution" and item.get("process_id") is not None:
+                finished.add(str(item["process_id"]))
+                if trailing_output is None:
+                    trailing_output = False
+        elif not snapshot and kind == "response_item" and turn is None:
+            called = called or tool_call(event)
+            if trailing_output is None:
+                if str(event.get("type")).endswith("_call_output"):
+                    trailing_output = True  # interrupted before the command was made visible
+                elif is_answer(row):
+                    trailing_output = False
+        if turn and (snapshot or running):
+            break
+    # Codex core/context/world_state/command_sessions.rs, enabled by default in 0.174.0.
+    version = re.match(r"(\d+)\.(\d+)", meta.get("cli_version", ""))
+    if called and not reported and version and tuple(map(int, version.groups())) < (0, 174):
+        raise ValueError
+    if not turn or not running and (omitted or trailing_output):
+        raise ValueError
+    return ("working" if running else "idle"), [pid, start, turn]
 
 
 def session_activity(name: str, herdr: dict, tree) -> dict:
@@ -3140,16 +3175,16 @@ def session_file(program: str | None, session: str | None) -> Path | None:
     return chat_file(session) if program == "claude" else next(CODEX.glob(f"sessions/*/*/*/*{session}.jsonl"), None)
 
 
-def rows_back(path: Path | None):
+def rows_back(path: Path | None, offset: int = 0):
     """The rows of a session's file, the last one first; it may be very long. Damaged ones are left out."""
     with contextlib.suppress(OSError, TypeError), open(path, "rb") as f:
         end, rest = f.seek(0, os.SEEK_END), b""
-        while end:
-            start = max(end - SESSION_BLOCK, 0)
+        while end > offset:
+            start = max(end - SESSION_BLOCK, offset)
             f.seek(start)
             first, *lines = (f.read(end - start) + rest).split(b"\n")
             end, rest = start, first
-            for line in reversed(lines if start else [first, *lines]):
+            for line in reversed(lines if start > offset else [first, *lines]):
                 with contextlib.suppress(ValueError, RecursionError):  # half a row, or damaged
                     if isinstance(row := json.loads(line), dict):
                         yield row
