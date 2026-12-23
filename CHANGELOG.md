@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The README says at the top what agent-bus is for: Claude Code together with Codex and other agents, and one task list. Whoever runs only Claude Code is told that its sessions can message each other by themselves. In the first steps the agents are called `claude` and `codex`, so that "ask codex" finds it ([#41](https://github.com/anantduggal/agent-bus/pull/41)).
 - `send --no-bell` and `broadcast --no-bell` leave mail for the next read. A quiet receipt no longer ends a running `wait` or rings a delayed bell ([#38](https://github.com/anantduggal/agent-bus/pull/38)).
 - Task and publish notices check for earlier delivery only in mail that arrived since the notice was saved. A long history of read mail no longer slows down that check ([#37](https://github.com/anantduggal/agent-bus/pull/37)).
 - After an upgrade, an idle agent's work reaches the lead after three unanswered reminders even if the old version never recorded when the agent went idle ([#36](https://github.com/anantduggal/agent-bus/pull/36)).
