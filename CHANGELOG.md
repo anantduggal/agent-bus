@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- Text that you pipe in at your terminal (`git log -1 | agent-bus send --to lead -`) comes from `you`, as a typed command does; before, it asked for a name ([#26](https://github.com/anantduggal/agent-bus/pull/26)).
 - What the installer tells you to paste works everywhere: the line for your agent also in a session that is already open, and the line for Bash in login shells and in others, without hiding a `~/.profile` that you have ([#25](https://github.com/anantduggal/agent-bus/pull/25)).
 - `look NAME`, the command that the word to the lead names, works without zoetrope: it shows the agent's screen as Herdr reads it, with the error that keeps it silent. Before, it ended with an error of its own ([#24](https://github.com/anantduggal/agent-bus/pull/24)).
 - The word to the lead about failed requests was tried with a real Claude Code session whose requests failed; the README no longer says that this is open ([#22](https://github.com/anantduggal/agent-bus/pull/22)).

@@ -608,7 +608,7 @@ def name_here() -> str:
             names = [owner]
     if names[0] and len(set(names)) == 1:
         return names[0]
-    if around or not sys.stdin.isatty():
+    if around or not (sys.stdin.isatty() or sys.stdout.isatty()):  # a person may pipe the text in; an agent's tool keeps what is printed
         sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME" +
                  (f", or once in this session: {this_command()} join NAME --here" if around else ""))
     if PERSON not in config()["agents"]:

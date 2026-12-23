@@ -36,6 +36,15 @@ class Names(Bus):
         self.assertIn("boss: done", self.typed("read").stdout)
         self.assertEqual(self.typed("send", "--to", "boss", "thanks").stderr, "", "it says only once who you are")
 
+    def test_a_person_who_pipes_text_in_is_you(self):
+        ours, theirs = pty.openpty()
+        self.addCleanup(os.close, ours)
+        r = subprocess.run([sys.executable, str(self.tool), "send", "--to", "boss", "-"], input="fix the login\n", stdout=theirs, stderr=subprocess.PIPE,
+                           text=True, env=self.env, timeout=60)
+        os.close(theirs)
+        self.assertEqual((r.returncode, [(m["from"], m["text"]) for m in self.inbox("boss")]), (0, [("you", "fix the login")]), r.stderr)
+        self.ok("send", "--to", "you", "--from", "boss", "done")
+
     def test_an_agent_is_known_by_the_session_it_registered(self):
         for key, kind in ((CLAUDE, "--here"), (CODEX, "--here")):
             with self.subTest(key):
