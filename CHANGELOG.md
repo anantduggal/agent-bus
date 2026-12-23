@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- `ping --watch` can remind registered Claude Code and Codex sessions and hand a silent or closed session’s work to a group lead without Herdr. Claude Code keeps receiving messages and reminders after `/clear`.
 - On the shared Codex server, a working chat can see new mail at its next step, even during a long turn.
 - A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
 - Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. An explicit pane can still receive a typed bell.

@@ -42,7 +42,7 @@ The second one wakes up, answers, and the first one tells you. You can write to 
 |---|---|
 | **Tried with** | Claude Code, Codex, and an agent written for the test: 37 lines around a text model, with the shell as its only tool |
 | **Any other agent** | needs a shell and permission to write to `~/.agent-bus`: see [Give it to your agents](#give-it-to-your-agents) |
-| **Needs [Herdr](https://herdr.dev) today** | waking agents other than these two, reminders to idle agents, word to the lead when one does not answer, open dialogs and reading screens |
+| **Needs [Herdr](https://herdr.dev) today** | typing into panes, showing screens and handling dialogs on screen |
 
 Who is doing what? Ask once, instead of walking through your tabs:
 
@@ -139,13 +139,18 @@ mail and your own changes are not in it, and nobody's mail is marked as read. Th
 agent-bus read --group team --me lead
 ```
 
-**An agent that forgot its task is reminded.** Leave this running in a spare terminal. It needs Herdr, and the agent's
-[pane](#the-doorbell). For Claude Code and Codex it first looks at the input box, and waits while you have something typed
-there.
+**Remind idle agents and hand work to the lead.** After your agents join the group `team`, run this once in your
+usual terminal outside the agents’ sandboxes. Leave that shell open. The `&` keeps the command in the background.
+It stays quiet there. Redirect its output to a file if you want a log.
 
 ```sh
-agent-bus ping --to builder --watch 60
+agent-bus ping --to team --watch 60 &
 ```
+
+Claude Code and Codex receive reminders through the sessions they registered with `join NAME --here`.
+If an agent stops responding, the lead you named with `agent-bus join lead --leads team` gets its work.
+Naming a lead alone starts nothing. Reminders can start model turns and use your allowance.
+Run `agent-bus now` to check the watcher. See [timing and opt-out](#the-doorbell) below.
 
 ## Why not just...
 
@@ -321,11 +326,13 @@ This gives Codex time to close the previous chat’s log after `/new`.
 
 If `send` says `queued`, Codex has saved the bell. Only a read advances the inbox.
 
-**What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
-idle agents (and word to the lead when one stays silent), and reading the screen to show or answer a dialog.
+**Without Herdr**, registered Claude Code and Codex sessions can receive mail, show activity, get reminders
+and hand work to a lead. Other programs can run `agent-bus wait` followed by `agent-bus read` when it returns.
+Typing a bell into a pane, showing a screen and handling a dialog on screen still need Herdr.
+
 A *sandboxed Codex* cannot ring for its own mail. Claude Code hears of it by `agent-bus wait`. To wake
 another Codex, `send` tells it to run `agent-bus bell --to NAME` outside its sandbox, and Codex asks you to allow that. While
-`agent-bus ping --to NAME --watch 60` runs in a spare terminal, that rings, and nothing is asked.
+`agent-bus ping --to NAME --watch 60 &` runs in your terminal, that rings, and nothing is asked.
 
 After `join NAME --here`, `who` and `now` show whether Claude Code or Codex is working even without Herdr.
 Codex can run several chats in one process. The bus checks each chat’s own turn and any commands still
@@ -335,12 +342,17 @@ If you disable it, Codex can leave a command out of the log and the chat can loo
 
 A background `agent-bus wait` alone counts as idle. A build beside it counts as work. The bus checks the local
 session files and running processes. If it cannot verify the session, for example inside a sandbox that blocks
-process listing, it shows `?`. When a verified process exits, the state changes to `gone`. Run the join command again in its new session.
+process listing, it shows `?`. Claude Code shows as `gone` when its process exits. Using `/clear` changes
+the conversation while that process keeps running, so mail, activity and reminders follow automatically.
+
+After the last window closes, Codex releases the chat’s log. The chat then shows as `gone` even if another
+window keeps the process running. Run the join command again after restarting in a plain terminal.
 
 ### The doorbell
 
-If your agents run in [Herdr](https://herdr.dev), agent-bus can also wake them there. Say which pane each agent is in (`herdr pane
-list` shows the ids):
+In [Herdr](https://herdr.dev), Claude Code can pick up the current pane on its first join. For Codex,
+set a pane explicitly. A later `--here` keeps the pane in either program. Use `--pane none` when moving
+to a plain terminal. Find the pane id with `herdr pane list`.
 
 ```bash
 agent-bus join builder --pane w1:p2
@@ -366,21 +378,27 @@ typed there it waits and tries again up to 30 times. The message is already in t
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
 
-`agent-bus ping --to builder --watch 60`, left running in a spare terminal, does five more things:
+`agent-bus ping --to team --watch 60 &` does five things for the group. You can also give one agent’s name.
+For an agent with a pane, the watcher uses Herdr even after the agent restarts in that pane. A missed
+Herdr reply leaves the idle time intact. The watcher checks focus and the input box before typing.
+Without a pane, the watcher checks the registered Claude Code process or Codex chat. If it cannot verify
+activity, the idle timer starts over at the next confirmed idle check. Direct delivery leaves drafts alone.
 
 - It reminds an idle agent of its most important open task, once the agent has been idle for five minutes and the task has
   not changed for ten. The second and third reminders come at least 15 and 30 minutes after the one before. Then it stops,
   and at least an hour later it leaves a message for whoever added the task, if that is another agent on the bus.
   `agent-bus join builder --ping off` leaves an agent alone.
-- It tells the agent that leads the group, once, when an agent does not answer. It goes by three facts: every request of the
-  agent to its model has failed for ten minutes, for example because a limit is used up; the agent has not begun a single turn
-  since the first of three reminders; or it hangs in the middle of a turn, which means that Herdr shows it at work and neither
-  its model nor a tool has added anything to its session for 30 minutes. A command that runs for longer is no hang, unless the
-  program itself is stopped. This is read in the file that Claude Code or Codex
-  keeps of the session. The lead gets what that agent has: its tasks are the lead's from then on, and its unread messages come
-  into the lead's mail, from those who wrote them, so that they get their answers. What comes for it later goes the same way,
-  until it answers again. The agent keeps its mail, with a last line that says who has the work.
-- It looks for agents in `--to` that sit on a question or permission dialog, and sends what the dialog shows to the agent
+- It tells the lead once and passes over the agent’s open tasks and unread mail. For a registered session without a
+  pane that has closed, the watcher allows five minutes for a restart from the first check that confirms the exit. The state
+  shows as `gone` immediately. A return or an inconclusive check resets the timer.
+  The watcher also acts if every request to the model has failed for ten
+  minutes, if the agent has begun no turn since the first of three reminders, or if a turn hangs. A failed delivery
+  never counts as an ignored reminder. A line still waiting in the Codex queue counts only once.
+  A hang requires 30 minutes without a sign of life during an open turn.
+  The agent keeps its work while it waits for approval, runs a command or finishes a build in the background.
+  The original senders stay on the forwarded messages so the lead can answer them. The agent
+  keeps its mail and gets a note saying who has the work. New work follows until the agent responds or joins again.
+- In Herdr it looks for agents in `--to` that sit on a question or permission dialog, and sends what the dialog shows to the agent
   that leads their group. To set that up: `agent-bus join builder --group team`, then `agent-bus join lead --leads team`.
   If it is Claude Code in Herdr, and [its messages reach its session](#claude-code-gets-the-message-itself), the lead can
   answer a question without going there: `agent-bus answer Q1 "text"` closes it with Esc and sends the text. The text goes
@@ -416,7 +434,7 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
 | `now` | one row per agent: unread mail and main task; also the state of a registered session or Herdr pane |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
-| `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and, with Herdr, remind idle agents of their main task |
+| `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and remind idle agents of their main task |
 | `help`, `help COMMAND` | the guide, or one command with examples |
 
 `--from` and `--me` can be left out in a session that ran `join NAME --here`, in a non-Codex agent’s Herdr pane, and where

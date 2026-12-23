@@ -431,9 +431,9 @@ class Activity(SessionBus):
         start = "Wed Dec  9 12:00:00 2026"
         self.claude(procStart=start)
         self.processes[11] = (1, "/path with spaces/claude", " ".join(start.split()))
-        self.assertEqual(self.states()["a"], "idle")
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": CLAUDE}):
             self.command("join", "a", "--here")
+        self.assertEqual(self.states()["a"], "idle")
         self.assertIsNotNone(self.snapshot)
         with patch("subprocess.run") as ps:
             ps.return_value.stdout = f" 11 1 {start} /path with spaces/claude\n"
@@ -442,6 +442,9 @@ class Activity(SessionBus):
             self.assertEqual((env["TZ"], env["LC_ALL"]), ("UTC", "C"))
         self.claude(procStart=start.replace("12:", "13:"))
         self.assertEqual(self.states()["a"], "?")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": CLAUDE}):
+            self.command("join", "a", "--here")
+        self.assertNotIn("a", self.bus["read_local"]("local.json")["process"])
 
     def test_quiet_and_conflicting_names_do_not_expose_activity(self):
         self.assertEqual(self.states()["a"], "idle")
