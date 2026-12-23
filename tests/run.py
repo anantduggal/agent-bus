@@ -16,6 +16,7 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
     ("look shows the screen", 'if not shutil.which("zoe"):', "if False:", ["test_look_without_zoetrope_shows_the_screen", "test_look_failures_are_plain"]),
+    ("look at the agent itself", "if other := other_agent(args.name, seen):", "if False:", ["test_look_does_not_show_another_agent_in_the_pane"]),
     ("no tab without the graph", "        if args.open:\n            sys.exit(\"the live", "        if False:\n            sys.exit(\"the live", ["test_look_failures_are_plain"]),
     ("a screen that cannot be read", "            screen.check_returncode()\n", "", ["test_look_failures_are_plain"]),
     ("a screen that takes too long", "screen.check_returncode()\n        except NO_ANSWER:", "screen.check_returncode()\n        except subprocess.CalledProcessError:", ["test_look_failures_are_plain"]),

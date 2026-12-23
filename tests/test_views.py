@@ -75,7 +75,7 @@ class Views(Bus):
     def test_live_graph_runs_nothing_free_form(self):
         name = "x'; echo y"
         self.cfg["agents"][name] = {"pane": "w1:p1"}
-        self.state["agents"][0]["agent_session"]["value"] = "sid; echo z"
+        self.state["agents"][0].update(name=name, agent_session={"agent": "claude", "kind": "id", "value": "sid; echo z"})
         self.save()
         self.ok("look", name, "--open")
         self.assertEqual(self.calls("herdr", "pane", "run")[0][-1], "zoe --provider claude --follow 'sid; echo z'")
@@ -99,6 +99,17 @@ class Views(Bus):
         self.assertEqual(whole.count("timeout: int = 10)"), 1)
         self.tool.write_text(whole.replace("timeout: int = 10)", "timeout: int = 1)"))
         self.look_fails("could not read the screen of a", "a")
+
+    def test_look_does_not_show_another_agent_in_the_pane(self):
+        self.state["agents"] = [agent("b", "w1:p1")]
+        self.save()
+        for zoe in (True, False):
+            if not zoe:
+                (self.dir / "bin/zoe").unlink()
+            for more in ((), ("--open",)):
+                with self.subTest(zoe=zoe, more=more):
+                    self.look_fails("a cannot be shown: its pane now runs b", "a", *more)
+        self.assertEqual([self.calls("zoe"), self.calls("herdr", "pane", "read"), self.calls("herdr", "tab", "create")], [[], [], []])
 
     def test_look_needs_a_session_for_its_tree(self):
         self.state["agents"] = [{**agent("b", "w1:p2"), "agent_session": None}]

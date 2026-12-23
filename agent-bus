@@ -2773,6 +2773,8 @@ def cmd_look(args) -> None:
     if agents is None:
         sys.exit("herdr did not answer")
     seen = agents.get(pane) or sys.exit(f"{args.name} has no running agent in Herdr (pane {pane or 'none'})")
+    if other := other_agent(args.name, seen):
+        sys.exit(f"{args.name} cannot be shown: {other}")
     if not shutil.which("zoe"):
         if args.open:
             sys.exit("the live graph needs zoetrope, which is not installed here; the agent's screen: agent-bus look " + args.name)
