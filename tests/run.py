@@ -15,6 +15,8 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ("activity: reassigned pane", 'if other_agent(name, seen):\n        return session_activity', 'if False:\n        return session_activity', ["test_reassigned_pane_does_not_supply_another_agents_activity", "test_now_does_not_use_a_reassigned_pane_without_a_registration"]),
+    ("activity: reassigned swarm row", "if other_agent(name, member):", "if False:", ["test_reassigned_pane_does_not_supply_another_agents_activity"]),
     ("activity: latest tool", "first_call = row  # walking", "first_call = {}  # walking", ["test_server_in_the_second_of_the_first_turn_and_work_in_that_turn"]),
     ("activity: output is not a call", 'return str(payload.get("type")).endswith("_call")', "return True", ["test_a_turn_without_a_call_does_not_start_work"]),
     ("activity: pid reuse", 'if not same_process(pid, tree[pid][2], record["procStart"]):', 'if False:', ["test_process_start_uses_utc_and_normalizes_spaces"]),

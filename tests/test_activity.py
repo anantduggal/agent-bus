@@ -230,3 +230,32 @@ class Activity(SessionBus):
         del self.processes[22]
         self.bus["writers"] = lambda path: []
         self.assertEqual(self.states()["b"], "?")
+
+    def test_reassigned_pane_does_not_supply_another_agents_activity(self):
+        self.command("join", "a", "--pane", "w1:p1")
+        pane = {"name": "b", "agent_status": "working"}
+        swarm = [{"name": "b", "pane": "w1:p1", "pct": 35, "ours": 2, "tool": "other build"}]
+        with patch.dict(self.bus, herdr_agents=lambda: {"w1:p1": pane}, swarm_rows=lambda: swarm):
+            def check(state):
+                row = next(line for line in self.command("who").splitlines() if line.startswith("a "))
+                self.assertIn("state=" + state, row)
+                self.assertEqual(self.states()["a"], state)
+            check("idle")
+            self.claude(status="busy")
+            check("working")
+            agent = next(r for r in json.loads(self.command("now", "--json"))["agents"] if r["name"] == "a")
+            self.assertEqual((agent["doing"], agent["context_pct"], agent["usd"]), ("", None, None))
+            self.record.unlink()
+            check("?")
+            del pane["name"]
+            check("working")
+            pane["name"] = "a"
+            check("working")
+
+    def test_now_does_not_use_a_reassigned_pane_without_a_registration(self):
+        self.command("join", "c", "--pane", "w1:p2")
+        pane = {"name": "b", "agent_status": "working"}
+        with patch.dict(self.bus, herdr_agents=lambda: {"w1:p2": pane}):
+            self.assertEqual(self.states()["c"], "?")
+            del pane["name"]
+            self.assertEqual(self.states()["c"], "working")

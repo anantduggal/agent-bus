@@ -1567,7 +1567,7 @@ def cmd_who(args) -> None:
         pane, waiting = agent.get("pane") or "none", len(unread(name))
         live = sum(t["owner"] == name and t["status"] in LIVE for t in tasks)
         queued = bool(codex_session(name)[0])
-        seen = (herdr.get(agent.get("pane")) or session_activity(name, herdr, tree)) if registered(name) else {}
+        seen = view_activity(name, agent.get("pane"), herdr, tree) if registered(name) else {}
         state = f" state={seen['agent_status']}" if seen.get("agent_status") else ""
         print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent, queued=queued)} urgent_s={bell_interval(agent, urgent=True, queued=queued and pane == 'none')} "
               f"unread={waiting} tasks={live}{state}")
@@ -2952,6 +2952,14 @@ def session_activity(name: str, herdr: dict, tree) -> dict:
             "name": name, "agent_status": status, "state_change_seq": mark}
 
 
+def view_activity(name: str, pane: str | None, herdr: dict, tree) -> dict:
+    """A configured pane can have a new occupant. Ask the agent’s own session in that case."""
+    seen = herdr.get(pane) or {}
+    if other_agent(name, seen):
+        return session_activity(name, herdr, tree) or {"agent_status": "?"}
+    return seen or session_activity(name, herdr, tree)
+
+
 def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
     agents = config()["agents"]
     herdr, swarm = herdr_agents(), swarm_rows()
@@ -2963,7 +2971,9 @@ def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
     for name in agents_in(group):
         pane = agents.get(name, {}).get("pane")
         member = (by_pane.get(pane) if pane else by_name.get(name)) or {}
-        seen = (herdr or {}).get(pane or member.get("pane")) or session_activity(name, herdr or {}, tree)
+        if other_agent(name, member):
+            member = {}
+        seen = view_activity(name, pane or member.get("pane"), herdr or {}, tree)
         state = seen.get("agent_status") or ("?" if herdr is None else "no pane")
         mine = [t for t in tasks if t["owner"] == name and t["status"] in LIVE]
         rows.append({"name": name, "pane": pane, "state": state, "context_pct": member.get("pct"), "usd": member.get("ours"),
