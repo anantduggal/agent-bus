@@ -225,8 +225,8 @@ ASK_AGAIN_S = (300, 900)  # repeat a question, or an answer that was not read: f
 STUCK_LOOK_S = 5  # how often the pinger looks for dialogs; it raises one that it sees twice
 PING_TASK_AGE_S = 600  # leave a task alone this long after it was added or updated
 PING_IDLE_S = 300  # the agent must have been idle without a break this long
-SILENT_S = 600  # after a reminder without any sign of life the orchestrator is told
-WORK_S = 45  # work seen for this long is one: longer than a model takes to refuse
+SILENT_S = 600  # requests to a model that fail for this long, or a last reminder without effect for this long, are told to the orchestrator
+SESSION_BLOCK = 1 << 18  # how much of the end of a session's file is read first
 PING_BACKOFF_S = (900, 1800, 3600)  # wait after ping 1, 2 and 3; after the last one the task's creator is told
 # What a missing, slow or confused program, or a damaged file, can raise
 NO_ANSWER = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
@@ -802,15 +802,6 @@ def all_mail(name: str, start: int = 0, since: str = "") -> tuple[int, list[tupl
                 (n, clean(json.loads(line))) for n, line in rows]
     except FileNotFoundError:
         return 0, []
-
-
-def wrote_since(name: str, ts: str) -> bool:
-    """Has this agent sent a message since then? A damaged inbox does not hide the others."""
-    for path in ROOT.glob("*/inbox.jsonl"):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-            if any(r["from"] == name and r["ts"] >= ts for _, r in all_mail(path.parent.name, since=ts)[1]):
-                return True
-    return False
 
 
 def tidy(name: str) -> None:
@@ -2874,6 +2865,46 @@ def ping_memory(name: str) -> dict:
         return {}
 
 
+def failing_since(program: str | None, session: str | None) -> str:
+    """When the first of those requests failed that this session's model has answered nothing after, by the file that Claude Code or
+    Codex keeps of the session, read from its end. "" when it answered since, and when there is no such file."""
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return ""
+    path = chat_file(session) if program == "claude" else next(CODEX.glob(f"sessions/*/*/*/*{session}.jsonl"), None)
+    block, answered, first = SESSION_BLOCK, False, ""
+    with contextlib.suppress(OSError, TypeError), open(path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        while not answered:
+            f.seek(max(size - block, 0))
+            first = ""
+            for line in f.read(min(block, size)).splitlines():
+                with contextlib.suppress(ValueError, RecursionError, AttributeError, KeyError, TypeError):  # half a row, or damaged
+                    row = json.loads(line)
+                    if request_failed(row):
+                        first = first or utc(seconds(f"{row['timestamp'][:19]}Z"))
+                    elif is_answer(row):
+                        answered, first = True, ""
+            if block >= size:
+                break
+            block *= 4
+    return first
+
+
+def request_failed(row: dict) -> bool:
+    """Does this row of a Claude Code or Codex session say that a request to the model failed? Codex's was seen in real sessions,
+    Claude Code's only as a field in its program."""
+    said = row.get("payload") or {}
+    return bool(row.get("isApiErrorMessage") or (row.get("type") == "event_msg" and said.get("type") == "task_complete" and said.get("error")))
+
+
+def is_answer(row: dict) -> bool:
+    """Does this row come from the model? Claude Code writes notes of its own as an assistant's rows, too."""
+    if row.get("type") == "assistant":
+        return row["message"].get("model") != "<synthetic>"
+    said = row["payload"] if row.get("type") == "response_item" else {}
+    return said.get("role") == "assistant" or said.get("type") == "reasoning" or str(said.get("type")).endswith("_call")
+
+
 class Pinger:
     """One pass decides for each agent whether to remind it, and says why not. Its memory per agent is <name>/ping.json:
     since when it has been idle, and per task how often it was pinged about it as it stands. A dry run keeps it in RAM."""
@@ -2949,11 +2980,11 @@ class Pinger:
 
         if agent.get("ping") is False:
             return "skip: set never to be pinged"
+        if silent := self.report_silence(name, task, mem, seen, stretch):
+            return silent
         if not task:
             return "skip: no open or doing task"
         about = mem["tasks"][task["id"]]
-        if silent := self.report_silence(name, task, mem, seen):
-            return silent
         if about["told"]:
             return f"skip: {task['id']}'s creator was told; quiet until the task changes"
         if now_s - seconds(task["updated"]) < PING_TASK_AGE_S:
@@ -2986,37 +3017,32 @@ class Pinger:
             return f"skip: {problem}"
         return self.ping(name, task, mem)
 
-    def report_silence(self, name: str, task: dict, mem: dict, seen: dict) -> str:
-        """Tell the orchestrator, once, of an agent with an important task that was reminded and has shown no sign of life since: no
-        message, no change of the task, no work. One whose model refuses every answer looks busy for a few seconds at most, and
-        cannot say what is wrong."""
-        about, now_s = mem["tasks"][task["id"]], time.time()  # a changed task starts with a new `about`
-        first, busy, state = about.get("first"), about.get("busy"), [seen.get("agent_status"), seen.get("state_change_seq")]
-        if not first:
+    def report_silence(self, name: str, task: dict | None, mem: dict, seen: dict, stretch: list | None) -> str:
+        """Tell the orchestrator, once, of an idle agent that cannot say itself what is wrong, by one of two facts: every request to its
+        model fails, or it was reminded as often as reminders go and has not begun a single turn since the first."""
+        lead, now_s = orchestrator_of(name), time.time()
+        if not lead or not stretch or other_agent(name, seen):
             return ""
-        about["busy"] = None if state[0] != "working" else busy if busy and busy[1] == state[1] else [now_s, state[1]]
-        if about["busy"] and now_s - about["busy"][0] >= WORK_S:
-            about.update(first=None, busy=None, reported=False)
-        lead = orchestrator_of(name)
-        due = lead and about["first"] and not about.get("reported") and task["pri"] in PRIORITIES[:3] and state[0] != "blocked"
-        if due and now_s - first >= SILENT_S:
-            if wrote_since(name, utc(first)):
-                about["first"] = None
-            else:
-                about["reported"] = True
-                self.remember(name, mem)  # before the message: a crash must not send it twice
-                if self.dry:
-                    return f"WOULD TELL {lead} that {name} does not answer"
-                text = (f"{name} does not answer: it was reminded of {task['id']} {task['pri']} at {utc(first)[11:16]} UTC, and since then "
-                        f"it sent no message, did not change the task and was not seen at work. Look inside: agent-bus look {name}")
-                deliver(lead, PINGER, text, topic=task["id"])
-                return f"TOLD {lead} that {name} does not answer"
-        self.remember(name, mem)
-        return ""
+        about = mem["tasks"][task["id"]] if task else {"count": 0}
+        failing = failing_since(seen.get("agent"), stretch[1])
+        if failing and failing != mem.get("failing") and now_s - seconds(failing) >= SILENT_S:
+            mem["failing"] = failing
+            why = f"every request to its model has failed since {failing[:10]} {failing[11:16]} UTC"
+        elif about["count"] >= len(PING_BACKOFF_S) and about.get("since") == stretch and not about.get("reported") and now_s - about["last"] >= SILENT_S:
+            about.update(reported=True, told=about["told"] or task["by"] == lead)  # not the same news again as its creator
+            why = f"it has begun nothing since the first of {about['count']} reminders"
+        else:
+            return ""
+        self.remember(name, mem)  # before the message: a crash must not send it twice
+        if self.dry:
+            return f"WOULD TELL {lead} that {name} does not answer"
+        reminded = f"it was reminded of {task['id']} {task['pri']}, and " if about["count"] else ""
+        deliver(lead, PINGER, f"{name} does not answer: {reminded}{why}. Look inside: agent-bus look {name}", topic=task["id"] if task else "")
+        return f"TOLD {lead} that {name} does not answer"
 
     def ping(self, name: str, task: dict, mem: dict) -> str:
         about = mem["tasks"][task["id"]]
-        about.update(count=about["count"] + 1, last=time.time(), first=about.get("first") or time.time())
+        about.update(count=about["count"] + 1, last=time.time(), since=about.get("since") if about["count"] else mem["stretch"])  # the version before kept none
         self.remember(name, mem)  # before the bell: a crash must not ping twice
         if self.dry:
             return f"WOULD PING about {task['id']} (ping {about['count']} of {len(PING_BACKOFF_S)})"

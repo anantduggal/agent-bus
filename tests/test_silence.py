@@ -1,0 +1,245 @@
+"""Stories of a session over time, told by the file that its program keeps: the clock is moved on, and the pinger looks. The Codex rows
+have the shape of real refused turns. No refused request of Claude Code was at hand: its row is built from the field that the program has for it."""
+import json
+import time
+
+from harness import Bus, cases
+
+ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
+
+
+class Silence(Bus):
+    def setUp(self):
+        super().setUp()
+        self.hold_clock()
+        self.start, self.seq, self.out = self.now, 5, []
+        self.ok("join", "boss", "--leads", "g")
+        self.session()
+
+    def shows(self, status, **kw):
+        self.seq += 1
+        self.state["agents"][0].update(agent_status=status, state_change_seq=self.seq, **kw)
+        self.save()
+
+    def session(self, program="codex", session=ONE):
+        """A session with one answered turn, long ago."""
+        self.shows("idle", agent=program, agent_session={"agent": program, "kind": "id", "value": session})
+        name = f".claude/projects/p/{session}.jsonl" if program == "claude" else f".codex/sessions/2026/12/22/rollout-x-{session}.jsonl"
+        self.chat = self.dir / "home" / name
+        self.chat.parent.mkdir(parents=True, exist_ok=True)
+        self.turn(-5000, "text" if program == "claude" else "reasoning")
+
+    def turn(self, t, *answers, fails=False):
+        """A turn at `t` seconds: the line that the session got, what came from the model, and whether a request failed at its end."""
+        if ".claude" in str(self.chat):
+            rows = [{"type": "user", "message": {"role": "user", "content": "a line"}},
+                    *({"type": "assistant", "message": {"model": "<synthetic>" if a == "note" else "m", "content": []}} for a in answers),
+                    *([{"type": "assistant", "isApiErrorMessage": True, "message": {"model": "<synthetic>", "content": []}}] if fails else [])]
+        else:
+            said = [{"type": "message", "role": "user"}, *({"type": a, **({"role": "assistant"} if a == "message" else {})} for a in answers)]
+            end = {"type": "task_complete", **({"error": {"message": "no", "codex_error_info": "x"}} if fails else {})}
+            rows = [{"type": "event_msg", "payload": {"type": "task_started"}}, *({"type": "response_item", "payload": p} for p in said),
+                    {"type": "event_msg", "payload": end}]
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + t))
+        self.add(*(json.dumps({"timestamp": stamp, **r}) + "\n" for r in rows))
+
+    def add(self, *lines):
+        with open(self.chat, "a") as f:
+            f.writelines(lines)
+
+    def look(self, *times):
+        for t in times:
+            self.set_clock(self.start + t)
+            self.out += [x for x in self.ok("ping", "--to", "a").splitlines() if "TOLD" in x or "FAILED" in x]
+
+    def reports(self):
+        return [m["text"] for m in self.inbox("boss") if "does not answer" in m["text"]]
+
+    def refuses(self, program):
+        self.session(program)
+        self.turn(5, fails=True)
+        self.look(60, 600)
+        self.assertEqual(self.reports(), [])
+        self.turn(603, fails=True)
+        self.look(610, 670, 5000, 90000)
+        (text,) = self.reports()
+        first = time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.start + 5))
+        self.assertEqual(text, f"a does not answer: every request to its model has failed since {first} UTC. Look inside: agent-bus look a")
+
+    def test_the_lead_hears_which_task_it_was_reminded_of(self):
+        self.session("claude")
+        self.ok("task", "add", "--owner", "a", "--pri", "P0", "--from", "boss", "--no-bell", "login is down")
+        self.ok("read", "--me", "a")
+        self.look(0, 700)
+        self.assertIn("T1 P0 is your main task and you are idle: login is down", self.inbox("a")[-1]["text"])
+        self.turn(703, fails=True)
+        self.look(760, 1310)
+        (text,) = self.reports()
+        self.assertRegex(text, r"^a does not answer: it was reminded of T1 P0, and every request to its model has failed since ")
+        self.assertEqual(self.inbox("boss")[-1]["topic"], "T1")
+
+    def reminded(self, act=None, by="boss", reports=0):
+        """Three reminders of a task; `act` is what the agent does between the first and the second."""
+        self.session("claude")
+        self.ok("task", "add", "--owner", "a", "--pri", "P0", "--from", by, "--no-bell", "login is down")
+        self.ok("read", "--me", "a")
+        self.look(0, 700)
+        self.assertEqual(len(self.bells()), 1)
+        if act:
+            act()
+        self.look(1700, 2100, 3700, 4000, 4200)
+        self.assertEqual((len(self.bells()), len(self.reports())), (3, reports), "three reminders, and the last one has its time")
+        self.look(4400, 4460, 8000, 12000)
+
+    def test_reminded_three_times_without_a_turn(self):
+        self.reminded()
+        (text,) = self.reports()
+        self.assertEqual(text, "a does not answer: it was reminded of T1 P0, and it has begun nothing since the first of 3 reminders. Look inside: agent-bus look a")
+        self.assertFalse([m for m in self.inbox("boss") if "is idle on T1" in m["text"]], "the same news twice")
+
+    def test_an_update_in_the_middle_of_the_reminders_stops_none(self):
+        """The version before kept no `since` of a task that it had reminded of."""
+        def update():
+            path = self.root / "a/ping.json"
+            memory = json.loads(path.read_text())
+            del memory["tasks"]["T1"]["since"]
+            memory["tasks"]["T1"]["reported"] = True  # and it had told the lead
+            path.write_text(json.dumps(memory))
+            self.turn(800, fails=True)
+            self.look(1450)
+            self.turn(1500, "text")
+        self.reminded(update, reports=1)
+        self.assertEqual(len(self.reports()), 1, "of the failed requests")
+        self.assertTrue(self.out[-1].endswith("TOLD boss that T1 is stuck"), f"all three reminders came, and then its creator is told: {self.out}")
+
+    def test_its_creator_hears_of_it_too_when_that_is_another_agent(self):
+        self.reminded(by="b")
+        self.assertEqual(len(self.reports()), 1)
+        self.assertEqual(len([m for m in self.inbox("b") if "is idle on T1" in m["text"]]), 1)
+
+    def test_a_short_turn_between_two_reminders_is_life(self):
+        self.reminded(lambda: (self.shows("working"), self.shows("idle")))
+        self.assertEqual(self.reports(), [])
+        self.assertEqual(len([m for m in self.inbox("boss") if "is idle on T1" in m["text"]]), 1, "its creator hears that the task stands still")
+
+    def answered(self, program, *answers):
+        self.session(program)
+        self.turn(5, fails=True)
+        self.turn(300, *answers)
+        self.look(400, 700, 5000)
+        self.assertEqual(self.reports(), [])
+
+    def test_a_program_s_own_note_is_no_answer(self):
+        self.session("claude")
+        self.turn(5, fails=True)
+        self.turn(300, "note")
+        self.look(700)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_a_turn_that_failed_at_its_end_counts_from_there(self):
+        self.turn(5, "reasoning", "function_call", fails=True)
+        self.look(700)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_nothing_is_said_of_an_agent_that_was_only_quiet(self):
+        """Unread mail, a turn without an answer that did not fail, hours without work: none of it is a refusal."""
+        self.ok("send", "--to", "a", "--from", "b", "hello")
+        self.stop_deferred()
+        self.turn(5)
+        self.look(700, 5000, 90000)
+        self.assertEqual(self.reports(), [])
+
+    def test_a_later_stop_is_a_new_one(self):
+        self.turn(5, fails=True)
+        self.look(700)
+        self.turn(800, "reasoning")
+        self.look(900)
+        self.turn(1000, fails=True)
+        self.look(1010, 1550)
+        self.assertEqual(len(self.reports()), 1)
+        self.look(1650, 2400)
+        self.assertEqual(len(self.reports()), 2)
+
+    def reported_once(self, what):
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "the work")
+        self.turn(5, fails=True)
+        self.look(700)
+        pane = self.state["agents"][0]
+        session = pane["agent_session"]
+        if what == "away":
+            self.state["agents"].remove(pane)
+            self.save()
+        elif what == "no session":
+            self.shows("idle", agent_session=None)
+        elif isinstance(what, str):
+            self.shows(what)
+        else:
+            self.ok("task", "update", "T1", *what, "--from", "boss")
+        self.look(760)
+        if what == "away":
+            self.state["agents"].insert(0, pane)
+        self.shows("idle", agent_session=session)
+        self.look(820, 1600)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_a_new_session_in_the_pane_has_its_own_file(self):
+        self.turn(5, fails=True)
+        self.shows("idle", agent_session={"agent": "codex", "kind": "id", "value": TWO})
+        self.look(700, 1400)
+        self.assertEqual(self.reports(), [])
+
+    def test_nothing_is_said_while_a_turn_goes_on(self):
+        self.turn(5, fails=True)
+        self.shows("working")
+        self.look(700, 1400)
+        self.shows("blocked")
+        self.look(1460, 2400)
+        self.assertEqual(self.reports(), [])
+        self.shows("idle")
+        self.look(2460)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_the_first_refusal_may_stand_far_from_the_end_of_the_file(self):
+        self.turn(5, fails=True)
+        self.add(json.dumps({"timestamp": "2026-12-22T00:00:00Z", "type": "response_item",
+                             "payload": {"type": "function_call_output", "output": "\u00e9" * 900000}}) + "\n")
+        self.turn(200, fails=True)
+        self.look(700)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_only_with_a_lead_and_only_the_agent_itself(self):
+        self.turn(5, fails=True)
+        self.shows("idle", name="b")
+        self.look(700)
+        self.shows("idle", name="a")
+        lead = self.dir / "home/.config/agent-bus/local.json"
+        kept = lead.read_text()
+        lead.unlink()
+        self.look(760)
+        self.assertEqual((self.reports(), self.out), ([], []))
+        lead.write_text(kept)
+        self.look(820)
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_a_dry_run_changes_nothing(self):
+        self.turn(5, fails=True)
+        self.look(60)
+        self.set_clock(self.start + 700)
+        before = self.files()
+        self.assertIn("WOULD TELL boss that a does not answer", self.ok("ping", "--to", "a", "--dry-run"))
+        self.assertEqual(self.files(), before)
+
+    def test_damaged_rows_stop_nothing(self):
+        self.turn(5, fails=True)
+        self.add("{half a row\n", "[1]\n", "7\n", '{"type": "assistant"}\n', '{"type": "assistant", "message": 5}\n', '{"type": "event_msg", "payload": [1]}\n',
+                 '{"type": "response_item"}\n', '{"timestamp": 5, "isApiErrorMessage": true}\n', '{"timestamp": "x", "isApiErrorMessage": true}\n', "[" * 100000 + "\n")
+        self.look(700, 760)
+        self.assertEqual((len(self.reports()), len(self.out)), (1, 1), self.out)
+
+
+cases(Silence, "a_refusing_model_is_reported_once", Silence.refuses, {"claude": ("claude",), "codex": ("codex",)})
+cases(Silence, "an_answer_ends_it", Silence.answered,
+      {"text": ("claude", "text"), "reasoning": ("codex", "reasoning"), "message": ("codex", "message"), "call": ("codex", "function_call")})
+cases(Silence, "no_second_report_when", Silence.reported_once,
+      {"away": ("away",), "no_session": ("no session",), "blocked": ("blocked",), "unknown": ("unknown",),
+       "task_blocked": (("--status", "blocked"),), "task_dropped": (("--status", "dropped"),)})
