@@ -343,7 +343,8 @@ agent-bus join builder --pane w1:p2
 
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
-at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For a registered Codex chat the bell is the
+at most once every ten minutes while unread. Reading the mail lets the next ordinary prompt through right away.
+Urgent prompts (`send --urgent`) keep their one-minute interval. For a registered Codex chat the bell is the
 [line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
 line still waits there after ten minutes, and when the mail is urgent.
 
@@ -355,8 +356,8 @@ belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only l
 at most 40 characters.
 
 To ring more or less often, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For
-Claude Code and Codex the bell reads the input box first. While you have something typed there it waits and tries again,
-up to 30 times; the message itself is already delivered.
+Claude Code and Codex the bell reads the input box first. If a draft or dialog is in the way, it checks every ten
+seconds for an empty box. It keeps trying for up to 30 bell intervals. The message is already in the inbox.
 
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
