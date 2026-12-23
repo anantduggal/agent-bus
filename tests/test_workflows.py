@@ -15,7 +15,7 @@ class Workflows(unittest.TestCase):
         def triggers(text):
             return text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0].strip()
 
-        self.assertEqual(triggers(linux), "push:\n    branches: [main]\n  pull_request:")
+        self.assertEqual(triggers(linux), "push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:")
         self.assertRegex(triggers(mac), r'^schedule:\n    - cron: "[0-9]+ [0-9]+ \* \* \*"\n  workflow_dispatch:$')
         self.assertNotIn("pull_request", mac)
         for text, platform in ((linux, "ubuntu-24.04"), (mac, "macos-latest")):
@@ -25,3 +25,12 @@ class Workflows(unittest.TestCase):
         self.assertIn('python: ["3.9", "3.15"]', mac)
         self.assertIn("run: python tests/run.py", mac)
         self.assertIn('"$RUNNER_TEMP/venv/bin/agent-bus" help', mac)
+
+    def test_only_newer_pull_request_runs_cancel_earlier_checks(self):
+        linux = (WORKFLOWS / "test.yml").read_text()
+        concurrency = linux.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(
+            concurrency,
+            "  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        )
