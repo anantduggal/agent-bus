@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- A Codex that keeps `agent-bus wait` in the background no longer counts as awake: an idle Codex begins no turn when that command ends, so `send` now says how to wake it, as for any other sleeping Codex ([#30](https://github.com/anantduggal/agent-bus/pull/30)).
 - The line that you paste into an agent now asks for the background wait itself. Claude Code sometimes joined and left the wait out, since only the output of the command had asked for it, and then an answer from Codex did not wake it ([#28](https://github.com/anantduggal/agent-bus/pull/28)).
 - `look NAME` shows nothing when the agent's pane now runs another agent, and says which one; before, it showed that other agent under the name you asked for ([#27](https://github.com/anantduggal/agent-bus/pull/27)).
 - Text that you pipe in at your terminal (`git log -1 | agent-bus send --to lead -`) comes from `you`, as a typed command does; before, it asked for a name ([#26](https://github.com/anantduggal/agent-bus/pull/26)).

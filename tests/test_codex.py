@@ -1,5 +1,6 @@
 """Codex is woken by its own command, `codex queue`; a typed line in its Herdr pane is the second way."""
 import fcntl
+import signal
 import subprocess
 import sys
 import time
@@ -256,25 +257,74 @@ class Codex(Bus):
         self.assertNotIn("sandbox", said)
         self.assertRegex(said, r"Herdr cannot be reached .* a deferred bell tries again in \d+ s if still unread")
 
+    def waiter(self, name, env=None):
+        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", name], env={**self.env, **(env or {})}, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def held(self, name):
+        try:
+            with open(self.root / name / "wait.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
+
     def test_who_waits_for_mail_needs_no_bell_from_a_sandbox(self):
+        self.state.update(codex_exit=1, codex_says=BARRED, herdr_exit=1)
+        self.save()
+        p = self.waiter("b")
+        self.assertTrue(self.wait_for(lambda: self.held("b")))
+        p.send_signal(signal.SIGSTOP)  # on a busy computer it would have its mail, and be gone, before the sender looks
+        self.assertIn("it waits for its mail and gets it now", self.ok("send", "--to", "b", "--from", "a", "x", env={"CODEX_THREAD_ID": TWO}))
+        p.send_signal(signal.SIGCONT)
+        self.assertRegex(p.communicate(timeout=60)[0], "1 unread for b from a.*start this wait again")
+
+    def test_a_wait_does_not_make_an_idle_codex_look_awake(self):
         self.join()
         self.state.update(codex_exit=1, codex_says=BARRED, herdr_exit=1)
         self.save()
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "cx"], env=self.env, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(p.stdout.close)
-        self.addCleanup(p.kill)
+        p = self.waiter("cx", env={"CODEX_THREAD_ID": ONE})
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(2)
+        said = self.ok("send", "--to", "cx", "--from", "b", "x", env={"CODEX_THREAD_ID": TWO})
+        self.assertRegex(said, "NOT WOKEN.*outside the sandbox: .* bell --to cx")
+        out = p.communicate(timeout=60)[0]
+        self.assertIn("1 unread for cx from b", out)
+        self.assertNotIn("start this wait again", out)
+        self.assertNotIn("nobody waits", self.ok("read", "--me", "cx", env={"CODEX_THREAD_ID": ONE}))
 
-        def held():
-            try:
-                with open(self.root / "cx/wait.lock") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except FileNotFoundError:
-                return False
-            except BlockingIOError:
-                return True
-        self.assertTrue(self.wait_for(held))
-        self.assertIn("it waits for its mail and gets it now", self.ok("send", "--to", "cx", "--from", "b", "x", env={"CODEX_THREAD_ID": TWO}))
-        self.assertIn("1 unread for cx from b", p.communicate(timeout=60)[0])
+    def test_no_codex_is_asked_for_a_wait_that_an_older_version_left(self):
+        """The file of the lock stays when a wait has ended."""
+        self.join()
+        for name, env in (("cx", {"CODEX_THREAD_ID": ONE}), ("boss", {"CODEX_THREAD_ID": TWO})):  # boss never registered a session
+            (self.root / name).mkdir(exist_ok=True)
+            (self.root / name / "wait.lock").touch()
+            for _ in range(2):
+                self.assertNotIn("nobody waits", self.ok("read", "--me", name, env=env))
+        self.assertIn("nobody waits", self.ok("read", "--me", "boss", env={"CLAUDE_CODE_SESSION_ID": TWO}))
+
+    def test_a_codex_that_waits_for_another_agent_does_not_make_it_look_awake(self):
+        self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": TWO})
+        p = self.waiter("boss", env={"CODEX_THREAD_ID": ONE})
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(2)
+        self.assertFalse(self.held("boss"))
+
+    def test_the_board_asks_no_codex_for_a_wait(self):
+        self.join()
+        self.ok("join", "cx", "--leads", "g")
+        self.ok("ask", "--from", "a", "x")
+        self.assertIn("a -> cx", self.ok("board"))
+        self.assertNotIn("nobody waits", self.ok("board"))
+
+    def test_a_claude_session_that_a_codex_started_is_woken_by_its_wait(self):
+        self.ok("join", "b", "--here", env={"CLAUDE_CODE_SESSION_ID": TWO})
+        self.waiter("b", env={"CODEX_THREAD_ID": ONE, "CLAUDE_CODE_SESSION_ID": TWO})
+        self.assertTrue(self.wait_for(lambda: self.held("b")))
 
     def test_from_a_sandbox_the_pinger_rings_without_herdr(self):
         self.join()

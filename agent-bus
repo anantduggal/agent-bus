@@ -1490,7 +1490,7 @@ def cmd_read(args) -> None:
     print_tasks(f"your open tasks ({len(tasks)}):", tasks)
     if new and not before and not args.all:
         print_partners(me)
-    if (agent_path(me) / "wait.lock").exists() and config()["agents"].get(me, {}).get("pane") is None and not someone_waits(me):
+    if (agent_path(me) / "wait.lock").exists() and lacks_a_wait(me, here=True):
         print(f"nobody waits for your mail now; run this again in the background: {this_command()} wait --me {me}")
 
 
@@ -1856,7 +1856,7 @@ def print_questions(questions: list[dict]) -> None:
         where = f" (dialog in pane {q['pane']})" if q["pane"] else ""
         print(f"  {q['id']} {q['from']} -> {q['to']}  {q['state']}{where}  {clip(q['text'], 100)}")
     for name in sorted({q["to"] for q in questions if q["state"] == "raised"}):
-        if config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name):
+        if lacks_a_wait(name):
             print(f"  nobody waits for {name}'s mail: it should keep agent-bus wait --me {name} running in the background")
 
 
@@ -2115,12 +2115,29 @@ def someone_waits(name: str) -> bool:
     return False
 
 
+def wait_wakes(name: str, here: bool = False) -> bool:
+    """Does mail wake this agent through its `wait`? Claude Code goes on when a background command of its own ends; an idle Codex begins
+    no turn then. `here`: it is the agent that runs this command, also when it has registered no session."""
+    local = read_local("local.json")
+    if here:
+        claude, codex = sessions_here()
+        return not codex or bool(claude) and local.get("here", {}).get(name) == claude
+    return name not in local.get("codex", {})
+
+
+def lacks_a_wait(name: str, here: bool = False) -> bool:
+    """Should this agent start a `wait`, because nothing else wakes it?"""
+    return config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name) and wait_wakes(name, here)
+
+
 def cmd_wait(args) -> None:
     me, parent = reader(args.me), os.getppid()
-    with open_file(agent_dir(me) / "wait.lock", "a") as lock:
+    wakes = wait_wakes(me, here=True)  # the lock says so to everybody else
+    with open_file(agent_dir(me) / "wait.lock", "a") if wakes else contextlib.nullcontext() as lock:
         while True:
             with contextlib.suppress(BlockingIOError):  # held, so that the board can say whether anybody waits; mail matters more
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if wakes:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             if news(me, "read", "coming"):
                 time.sleep(QUEUE_LOOK_S)  # a message is in the inbox a moment before it is posted
                 if new := news(me, "read", "coming"):
@@ -2128,8 +2145,8 @@ def cmd_wait(args) -> None:
             if os.getppid() != parent:  # whoever started it is gone
                 return
             time.sleep(1)
-    print(f"{len(new)} unread for {me} from {bell_senders({str(r['from']) for r in new})}. Run: {this_command()} read --me {me} , "
-          "then start this wait again in the background")
+    print(f"{len(new)} unread for {me} from {bell_senders({str(r['from']) for r in new})}. Run: {this_command()} read --me {me}"
+          + (" , then start this wait again in the background" if wakes else ""))
 
 
 def dialog_text(screen: str) -> tuple[str, str, str]:

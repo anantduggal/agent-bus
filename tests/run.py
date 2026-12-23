@@ -208,7 +208,7 @@ MUTANTS = [
     ('old questions dropped', '> FORGET_S:', '> 1e12:', ["test_old_finished_questions_are_dropped"]),
     ('question ids', 'default=0) + 1}"\n        for q in list', 'default=0) * 0 + len(questions)}"\n        for q in list', ["test_old_finished_questions_are_dropped"]),
     ('only finished questions dropped', 'if q["state"] in ("used", "closed") and not q["dialog"]', 'if not q["dialog"]', ["test_old_finished_questions_are_dropped"]),
-    ('nobody waits', 'and not someone_waits(me):', 'and True:', ["test_read_says_that_nobody_waits_any_more"]),
+    ('nobody waits', 'is None and not someone_waits(name) and', 'is None and', ["test_read_says_that_nobody_waits_any_more"]),
     ('dialog closed by hand', 'if steady and q["dialog"] != dialog:', 'if False:', ["test_a_dialog_closed_by_hand_closes_its_question"]),
     ('draft below a dialog', 'if last is None:', 'last = len(rows) if last is None else last\n    if first == len(rows):', ["test_what_a_dialog_says"]),
     ('dialog ends at its last line', 'default=len(rows))\n    last = max(', 'default=len(rows))\n    last = len(rows) if len(rows) > first else max(', ["test_a_dialog_is_raised_once_with_its_text"]),
@@ -452,6 +452,10 @@ MUTANTS = [
     ('a sandboxed agent is told the way', '        if (barred or problem == BARRED) and any(sessions_here()):', '        if False:', ['test_from_a_sandbox_an_agent_is_told_how_to_wake_another']),
     ('no sandbox where Herdr is closed', 'if (barred or problem == BARRED) and any(sessions_here()):', 'if any(sessions_here()):', ['test_with_herdr_closed_it_is_no_sandbox_and_is_tried_again']),
     ('barred, and then no Herdr either', '            barred = barred or queued == BARRED\n', '', ['test_from_a_sandbox_the_pane_of_another_does_not_hide_the_way']),
+    ('a wait in Codex wakes nobody', 'return not codex or bool(claude)', 'return True or bool(claude)', ['test_a_wait_does_not_make_an_idle_codex_look_awake', 'test_no_codex_is_asked_for_a_wait_that_an_older_version_left']),
+    ('a Claude session inside Codex', 'return not codex or bool(claude) and local.get("here", {}).get(name) == claude', 'return not codex', ['test_a_claude_session_that_a_codex_started_is_woken_by_its_wait']),
+    ('a wait for somebody else', 'or bool(claude) and local.get("here", {}).get(name) == claude', 'or name in local.get("here", {})', ['test_a_codex_that_waits_for_another_agent_does_not_make_it_look_awake']),
+    ('the board and a waiting Codex', 'return name not in local.get("codex", {})', 'return True', ['test_the_board_asks_no_codex_for_a_wait']),
     ('who waits needs no bell', '        if someone_waits(name):\n            return "it waits', '        if False:\n            return "it waits', ['test_who_waits_for_mail_needs_no_bell_from_a_sandbox']),
 ]
 
