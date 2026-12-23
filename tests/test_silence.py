@@ -1,5 +1,5 @@
-"""Stories of a session over time, told by the file that its program keeps: the clock is moved on, and the pinger looks. The Codex rows
-have the shape of real refused turns. No refused request of Claude Code was at hand: its row is built from the field that the program has for it."""
+"""Stories of a session over time, told by the file that its program keeps: the clock is moved on, and the pinger looks. The rows have the
+shape of real failed requests of Codex and of Claude Code."""
 import json
 import time
 

@@ -2898,8 +2898,7 @@ def failing_since(program: str | None, session: str | None) -> str:
 
 
 def request_failed(row: dict) -> bool:
-    """Does this row of a Claude Code or Codex session say that a request to the model failed? Codex's was seen in real sessions,
-    Claude Code's only as a field in its program."""
+    """Does this row of a Claude Code or Codex session say that a request to the model failed? Both were seen in real sessions."""
     said = row.get("payload") or {}
     return bool(row.get("isApiErrorMessage") or (row.get("type") == "event_msg" and said.get("type") == "task_complete" and said.get("error")))
 
