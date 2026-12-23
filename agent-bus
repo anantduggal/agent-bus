@@ -154,6 +154,7 @@ import fcntl
 import functools
 import glob
 import io
+import itertools
 import json
 import os
 import re
@@ -2139,7 +2140,9 @@ def cmd_wait(args) -> None:
     me, parent = reader(args.me), os.getppid()
     wakes = wait_wakes(me, here=True)  # the lock says so to everybody else
     with open_file(agent_dir(me) / "wait.lock", "a") if wakes else contextlib.nullcontext() as lock:
-        while True:
+        for look in itertools.count():
+            if look % 10 == 0:  # an agent that only waits runs none of the commands that tell it of an interrupted one's news
+                tell_rest()
             with contextlib.suppress(BlockingIOError):  # held, so that the board can say whether anybody waits; mail matters more
                 if wakes:
                     fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)

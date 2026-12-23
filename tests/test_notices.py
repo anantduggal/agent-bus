@@ -66,6 +66,18 @@ class Notices(Bus):
         self.save()
         self.finish("ping", "--to", "b")
 
+    def test_and_so_does_a_wait_that_is_running(self):
+        """An agent that only waits runs no other command."""
+        self.ok("read", "--me", "c")
+        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "c"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(self.wait_for((self.root / "c/wait.lock").exists))
+        self.stop(next(iter(STOPPED.values())), "task", "update", "T1", "--from", "a", "--status", "done")
+        self.assertIn("1 unread for c from a", p.communicate(timeout=60)[0])
+        self.assertIn("Open now: your T2", self.told()["c"][0])
+
     def test_and_the_look_of_a_lead(self):
         self.ok("join", "c", "--leads", "g")
         self.finish("read", "--group", "g", "--me", "c")

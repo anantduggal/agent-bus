@@ -474,6 +474,7 @@ MUTANTS = [
     ('a Claude session inside Codex', 'return not codex or bool(claude) and local.get("here", {}).get(name) == claude', 'return not codex', ['test_a_claude_session_that_a_codex_started_is_woken_by_its_wait']),
     ('a wait for somebody else', 'or bool(claude) and local.get("here", {}).get(name) == claude', 'or name in local.get("here", {})', ['test_a_codex_that_waits_for_another_agent_does_not_make_it_look_awake']),
     ('the board and a waiting Codex', 'return name not in local.get("codex", {})', 'return True', ['test_the_board_asks_no_codex_for_a_wait']),
+    ('a wait tells the rest', '                tell_rest()\n            with contextlib.suppress(BlockingIOError)', '                pass\n            with contextlib.suppress(BlockingIOError)', ['test_and_so_does_a_wait_that_is_running']),
     ('who waits needs no bell', '        if someone_waits(name):\n            return "it waits', '        if False:\n            return "it waits', ['test_who_waits_for_mail_needs_no_bell_from_a_sandbox']),
 ]
 
