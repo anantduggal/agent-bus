@@ -3235,14 +3235,20 @@ def failing_since(program: str | None, session: str | None) -> str:
     return first
 
 
+def turn_rows(program: str | None, session: str | None):
+    """A late background summary is neither fresh input nor the end of a running command."""
+    for row in rows_back(session_file(program, session)):
+        if row.get("isCompactSummary"):
+            continue
+        yield row
+
+
 def last_sign(program: str | None, session: str | None) -> str:
     """When the model, a tool or a user last added something to this session. A program that asks a silent model again and again adds
     only notes of its own."""
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             kind = row.get("type")
-            if row.get("isCompactSummary"):  # A background summary can be older than the preceding turn events.
-                continue
             if kind in ("user", "response_item") or kind == "assistant" and is_answer(row) or row["payload"].get("type") == "task_started":
                 return row_time(row)
     return ""
@@ -3251,7 +3257,7 @@ def last_sign(program: str | None, session: str | None) -> str:
 def command_runs(program: str | None, session: str | None) -> bool:
     """Is a tool of the turn at work: a call without its result? Then the model is not asked, and a command may take hours."""
     done: set[str] = set()
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             if row.get("type") in ("user", "assistant"):
                 parts = tool_parts(row)
@@ -3384,7 +3390,7 @@ class Pinger:
     def hung(name: str, pane: str | None, seen: dict) -> list | None:
         """The same for an agent that hangs in the middle of a turn: Herdr shows it at work, and nothing is added to its session any more."""
         joined = pane and seen.get("agent") == "codex"
-        session = codex_session(name) if joined else (seen.get("agent_session") or {}).get("value")
+        session = codex_session(name, for_bell=False) if joined else (seen.get("agent_session") or {}).get("value")
         if seen.get("agent_status") != "working" or not (sign := last_sign(seen.get("agent"), session)):
             return None
         if time.time() - seconds(sign) < HUNG_S or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
@@ -3483,7 +3489,7 @@ class Pinger:
         before attributing an unanswered request to the chat still in this pane."""
         if time.time() - mem["idle_since"] < LET_GO_S:
             return ""
-        sid = codex_session(name)
+        sid = codex_session(name, for_bell=False)
         failing = failing_since("codex", sid)
         if failing:
             with contextlib.suppress(*NO_ANSWER):
