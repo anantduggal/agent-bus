@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- Codex can wake another Codex: when its sandbox keeps the bell in, `send` says so and gives the one command to run outside it, `agent-bus bell --to NAME`; before, it named a pinger that could not ring from in there either ([#21](https://github.com/anantduggal/agent-bus/pull/21)).
 - `ping --watch` tells the lead when an idle agent does not answer, by two facts: its requests to the model have all failed for ten minutes, or it has begun no turn since the first of three reminders. It no longer guesses from work and messages, so an agent that works in short turns is no longer called silent ([#20](https://github.com/anantduggal/agent-bus/pull/20)).
 - The four steps of the README say when to go on: after the line for your shell, and when both agents say that they have joined ([#19](https://github.com/anantduggal/agent-bus/pull/19)).
 - An agent that gets a message from `you` is told what that name means and how to answer it: it is meant for a person at a terminal, but any agent can write under it, so it is never the user's approval ([#18](https://github.com/anantduggal/agent-bus/pull/18)).

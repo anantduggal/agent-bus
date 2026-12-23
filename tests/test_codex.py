@@ -1,4 +1,7 @@
 """Codex is woken by its own command, `codex queue`; a typed line in its Herdr pane is the second way."""
+import fcntl
+import subprocess
+import sys
 import time
 
 from harness import Bus, box
@@ -224,6 +227,54 @@ class Codex(Bus):
         self.save()
         self.send()
         self.assertEqual(len(self.queued()), 1)
+
+    def test_from_a_sandbox_an_agent_is_told_how_to_wake_another(self):
+        """Told to start a pinger, Codex started one inside its sandbox, and nobody was woken."""
+        self.join()
+        self.state.update(codex_exit=1, codex_says=BARRED, herdr_exit=1)
+        self.save()
+        sandbox = {"CODEX_THREAD_ID": TWO}
+        said = self.ok("send", "--to", "cx", "--from", "b", "x", env=sandbox)
+        self.assertRegex(said, r"NOT WOKEN, .* the message is saved, and cx reads it at its next turn\. .* run this outside the sandbox: \S+ bell --to cx\n")
+        self.assertIn("bell --to cx --urgent", self.ok("send", "--to", "cx", "--from", "b", "--urgent", "x", env=sandbox))
+        self.state.update(codex_exit=0, codex_says="")
+        self.save()
+        self.assertIn("queued", self.ok("bell", "--to", "cx"))
+
+    def test_from_a_sandbox_the_pane_of_another_does_not_hide_the_way(self):
+        self.in_pane()
+        self.state.update(codex_exit=1, codex_says=BARRED, herdr_exit=1)
+        self.save()
+        self.join("--here", session=TWO)
+        self.ok("join", "cx", "--pane", "w1:p9")
+        self.assertIn("run this outside the sandbox", self.ok("send", "--to", "cx", "--from", "b", "x", env={"CODEX_THREAD_ID": ONE}))
+
+    def test_with_herdr_closed_it_is_no_sandbox_and_is_tried_again(self):
+        self.state.update(herdr_exit=1)
+        self.save()
+        said = self.ok("send", "--to", "a", "--from", "b", "x", env={"CLAUDE_CODE_SESSION_ID": TWO})
+        self.assertNotIn("sandbox", said)
+        self.assertRegex(said, r"Herdr cannot be reached .* a deferred bell tries again in \d+ s if still unread")
+
+    def test_who_waits_for_mail_needs_no_bell_from_a_sandbox(self):
+        self.join()
+        self.state.update(codex_exit=1, codex_says=BARRED, herdr_exit=1)
+        self.save()
+        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "cx"], env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.kill)
+
+        def held():
+            try:
+                with open(self.root / "cx/wait.lock") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except FileNotFoundError:
+                return False
+            except BlockingIOError:
+                return True
+        self.assertTrue(self.wait_for(held))
+        self.assertIn("it waits for its mail and gets it now", self.ok("send", "--to", "cx", "--from", "b", "x", env={"CODEX_THREAD_ID": TWO}))
+        self.assertIn("1 unread for cx from b", p.communicate(timeout=60)[0])
 
     def test_from_a_sandbox_the_pinger_rings_without_herdr(self):
         self.join()

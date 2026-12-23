@@ -297,9 +297,9 @@ first still waits.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
 idle agents (and word to the lead when one stays silent), and what has to do with the screen (raising and answering a dialog,
-showing who is working). Mail that a *sandboxed Codex* sends wakes the others only while `agent-bus ping --to NAME --watch 60`
-runs in a spare terminal, or while they keep `agent-bus wait` running. Without either, mail that others send in the same
-moments may wake nobody too.
+showing who is working). A *sandboxed Codex* cannot ring for its own mail. Claude Code hears of it by `agent-bus wait`. To wake
+another Codex, `send` tells it to run `agent-bus bell --to NAME` outside its sandbox, and Codex asks you to allow that. While
+`agent-bus ping --to NAME --watch 60` runs in a spare terminal, that rings, and nothing is asked.
 
 ### The doorbell
 

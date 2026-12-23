@@ -1070,6 +1070,7 @@ def ring_session(name: str, text: str) -> str:
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
     pane, passed = agent.get("pane"), time.time() - last_bell(name)
     codex, problem = codex_session(name)
+    barred = False  # by a sandbox around this shell, whatever the next way then says
     # A queued line waits until the turn ends and leaves the input box alone; a typed one comes at the next step.
     typed_first = bool(pane) and (urgent or not codex)
     wait_s = bell_interval(agent, urgent, queued=not typed_first and bool(codex))
@@ -1101,6 +1102,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
                 return said
         elif way == "queue" and codex:
             queued = ring_codex(name, codex, text)
+            barred = barred or queued == BARRED
             if not queued:
                 write_file(agent_dir(name) / "last_bell", str(time.time()))
                 if defer and held < QUEUE_TRIES - 1:  # queued is not read, and a closed session takes lines too: look again
@@ -1118,10 +1120,15 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
     if held >= BOX_TRIES:
         return f"bell held ({problem}); gave up after {held} tries, the next send starts again"
     if problem in (NO_HERDR, BARRED) and relay:
+        if someone_waits(name):
+            return "it waits for its mail and gets it now"
         with open_file(agent_dir(name) / "bell_wanted", "a") as wanted:  # the count goes along, so handing over cannot loop
             wanted.write(f"{'urgent' if urgent else 'normal'} {held}\n")
         if pinger_running():
             return f"this shell cannot reach {'Herdr' if pane else 'its session'}: the pinger rings the bell"
+        if (barred or problem == BARRED) and any(sessions_here()):  # a pinger that it starts in its sandbox could ring nobody either
+            return (f"NOT WOKEN, your sandbox keeps the bell in: the message is saved, and {name} reads it at its next turn. "
+                    f"To wake it now, run this outside the sandbox: {this_command()} bell --to {name}{' --urgent' if urgent else ''}")
         problem += f" and no pinger is running, so nobody may ring: start agent-bus ping --to {name} --watch 60"
     due = max(int(bell_interval(agent, urgent)), 1)
     defer_bell(name, due, held + 1, urgent)
@@ -3342,7 +3349,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("event", metavar="EVENT", help="topic:NAME or path:REPO/FOLDER; or the word commit, then REF is the text")
     p.add_argument("text", nargs="+")
 
-    p = command("bell", cmd_bell)  # internal: ring a held bell later, only if mail is still unread
+    p = command("bell", cmd_bell)  # rings only if mail is unread: for a sandboxed agent to run outside, and for bells that ring later
     p.add_argument("--to", required=True)
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--mark", help="what its waiting file holds, as long as no other late bell took its place")

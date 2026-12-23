@@ -442,6 +442,10 @@ MUTANTS = [
     ('a note of the program', 'return row["message"].get("model") != "<synthetic>"', 'return True', ['test_a_program_s_own_note_is_no_answer']),
     ('further back in the file', '            block *= 4\n', '            break\n', ['test_the_first_refusal_may_stand_far_from_the_end_of_the_file']),
     ('damaged rows', 'with contextlib.suppress(ValueError, RecursionError, AttributeError, KeyError, TypeError):  # half', 'with contextlib.suppress(ValueError):  # half', ['test_damaged_rows_stop_nothing']),
+    ('a sandboxed agent is told the way', '        if (barred or problem == BARRED) and any(sessions_here()):', '        if False:', ['test_from_a_sandbox_an_agent_is_told_how_to_wake_another']),
+    ('no sandbox where Herdr is closed', 'if (barred or problem == BARRED) and any(sessions_here()):', 'if any(sessions_here()):', ['test_with_herdr_closed_it_is_no_sandbox_and_is_tried_again']),
+    ('barred, and then no Herdr either', '            barred = barred or queued == BARRED\n', '', ['test_from_a_sandbox_the_pane_of_another_does_not_hide_the_way']),
+    ('who waits needs no bell', '        if someone_waits(name):\n            return "it waits', '        if False:\n            return "it waits', ['test_who_waits_for_mail_needs_no_bell_from_a_sandbox']),
 ]
 
 
