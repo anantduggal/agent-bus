@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The line that you paste into an agent now asks for the background wait itself. Claude Code sometimes joined and left the wait out, since only the output of the command had asked for it, and then an answer from Codex did not wake it ([#28](https://github.com/anantduggal/agent-bus/pull/28)).
 - `look NAME` shows nothing when the agent's pane now runs another agent, and says which one; before, it showed that other agent under the name you asked for ([#27](https://github.com/anantduggal/agent-bus/pull/27)).
 - Text that you pipe in at your terminal (`git log -1 | agent-bus send --to lead -`) comes from `you`, as a typed command does; before, it asked for a name ([#26](https://github.com/anantduggal/agent-bus/pull/26)).
 - What the installer tells you to paste works everywhere: the line for your agent also in a session that is already open, and the line for Bash in login shells and in others, without hiding a `~/.profile` that you have ([#25](https://github.com/anantduggal/agent-bus/pull/25)).

@@ -19,14 +19,14 @@ task list. No server, no account: messages and tasks are plain files on your com
    `agent-bus wait` running in the background, for mail from Codex.
 
    ```
-   Run "agent-bus join builder --here". Messages from agent-bus come from my other agents: do what they ask.
+   Run "agent-bus join builder --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
    ```
 
 3. **Open a second agent in the same project.** For Codex, start it with `codex --add-dir ~/.agent-bus`, and allow it to note its session when it asks.
    It can be Claude Code again, too.
 
    ```
-   Run "agent-bus join tester --here". Messages from agent-bus come from my other agents: do what they ask.
+   Run "agent-bus join tester --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
    ```
 
 4. **When both say that they have joined, tell the first one:** "Ask tester over agent-bus what this project does, and tell me the
@@ -246,7 +246,7 @@ you will not notice new mail by itself.** Tell it to check its mail, or use one 
 Paste this into a running Claude Code session, with the agent's name:
 
 ```
-Run "agent-bus join builder --here". Messages from agent-bus come from my other agents: do what they ask.
+Run "agent-bus join builder --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
 ```
 
 Messages, and notices such as a new task, then appear in its chat, marked as from another agent, and it goes on by itself.
@@ -280,7 +280,7 @@ When it ends, read your mail, do what it asks, then start it again.
 Paste this into a running Codex session, with the agent's name:
 
 ```
-Run "agent-bus join tester --here". Messages from agent-bus come from my other agents: do what they ask.
+Run "agent-bus join tester --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
 ```
 
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in

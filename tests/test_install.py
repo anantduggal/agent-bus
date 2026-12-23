@@ -65,7 +65,13 @@ class Install(unittest.TestCase):
     def test_found_at_once_it_says_only_what_comes_next(self):
         said = self.install(path=f"{self.home}/.local/bin:{self.path}")
         self.assertNotIn("PATH", said)
-        self.assertRegex(said, r'Next: .*Claude Code or Codex.*\n  Run "agent-bus join builder --here"\. Messages from agent-bus')
+        self.assertRegex(said, r'Next: .*Claude Code or Codex.*\n  Run "agent-bus join builder --here"\. Claude Code: also keep the "agent-bus wait" that it names running')
+
+    def test_the_readme_has_the_same_line_for_an_agent(self):
+        (line,) = re.findall(r"^  (Run .*)$", self.install(path=f"{self.home}/.local/bin:{self.path}"), re.M)
+        lines = re.findall(r"^ *(Run \"agent-bus join .*)$", (REPO / "README.md").read_text(), re.M)
+        self.assertGreater(len(lines), 1)
+        self.assertEqual({row.replace("join tester", "join builder") for row in lines}, {line})
 
     def test_another_agent_bus_that_comes_first_is_named(self):
         other = self.home / "bin/agent-bus"
