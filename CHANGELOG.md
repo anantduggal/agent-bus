@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- `ping --watch` tells the lead of an agent whose requests to its model have all failed for ten minutes, by what Claude Code or Codex wrote in the file of the session, with or without an open task. It no longer guesses from work, messages and reminders, so an agent that works in short turns is no longer called silent ([#12](https://github.com/anantduggal/agent-bus/pull/12)).
 - Tests now wait for the pinger to finish each step and control when bells ring so a busy machine has time to catch up ([#11](https://github.com/anantduggal/agent-bus/pull/11)).
 - Bell and command tests now control when reminders are due, waits keep the observation that ended them, and dialog examples run separately so a slow machine has time for each ([#10](https://github.com/anantduggal/agent-bus/pull/10)).
 - GitHub now runs the macOS tests nightly and on request so pull requests can finish their Linux checks without waiting for a Mac ([#8](https://github.com/anantduggal/agent-bus/pull/8)).
