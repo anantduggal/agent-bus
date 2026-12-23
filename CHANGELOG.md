@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- `look NAME`, the command that the word to the lead names, works without any other program: it shows the agent's screen, with the error that keeps it silent. Before, it ended with an error of its own ([#23](https://github.com/anantduggal/agent-bus/pull/23)).
 - The word to the lead about failed requests was tried with a real Claude Code session whose requests failed; the README no longer says that this is open ([#22](https://github.com/anantduggal/agent-bus/pull/22)).
 - Codex can wake another Codex: when its sandbox keeps the bell in, `send` says so and gives the one command to run outside it, `agent-bus bell --to NAME`; before, it named a pinger that could not ring from in there either ([#21](https://github.com/anantduggal/agent-bus/pull/21)).
 - `ping --watch` tells the lead when an idle agent does not answer, by two facts: its requests to the model have all failed for ten minutes, or it has begun no turn since the first of three reminders. It no longer guesses from work and messages, so an agent that works in short turns is no longer called silent ([#20](https://github.com/anantduggal/agent-bus/pull/20)).

@@ -67,7 +67,8 @@ See the work
   agent-bus now [--group G] [--json] [--watch SECS]
         one row per agent: state, context, cost, unread, MAIN task, what it is doing; then whether the pinger is running
   agent-bus look NAME [--open]
-        inside one agent: its session tree (subagents, tool calls, tokens), shown by zoetrope (the `zoe` command).
+        inside one agent: its screen as Herdr shows it; where zoetrope is installed, its session tree instead (subagents,
+        tool calls, tokens).
         --open shows the live graph in a new Herdr tab, without moving your focus
   agent-bus graph [--since HOURS] [--group G] [--mermaid]
         who messages whom (count, last topic) and each agent's tasks by state; default: the last 24 h
@@ -2772,6 +2773,15 @@ def cmd_look(args) -> None:
     if agents is None:
         sys.exit("herdr did not answer")
     seen = agents.get(pane) or sys.exit(f"{args.name} has no running agent in Herdr (pane {pane or 'none'})")
+    if not shutil.which("zoe"):
+        if args.open:
+            sys.exit("the live graph needs zoetrope, which is not installed here; the agent's screen: agent-bus look " + args.name)
+        screen = ask_herdr("pane", "read", pane, "--source", "visible")
+        if screen.returncode:
+            sys.exit(f"Herdr could not read the screen of {args.name}")
+        print(f"The screen of {args.name} now:")
+        print("\n".join(line for row in screen.stdout.splitlines() if (line := clean(row).rstrip())))
+        return
     session = seen.get("agent_session") or {}
     kind, sid = session.get("agent"), session.get("value")
     if kind not in ("claude", "codex") or session.get("kind") != "id" or not sid:

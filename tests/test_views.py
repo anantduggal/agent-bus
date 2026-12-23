@@ -85,11 +85,31 @@ class Views(Bus):
         (self.dir / "bin/zoe").unlink()
         self.state["agents"] = [agent("a", "w1:p1"), {**agent("b", "w1:p2"), "agent_session": None}]
         self.save()
-        for name, text in (("a", "zoe is not on PATH"), ("b", "no Claude or Codex session"), ("boss", "no running agent"), ("zz", "unknown agent")):
-            r = self.run_bus("look", name)
-            self.assertEqual(r.returncode, 1)
-            self.assertIn(text, r.stderr)
-            self.assertNotIn("Traceback", r.stderr)
+        for name, text in (("boss", "no running agent"), ("zz", "unknown agent")):
+            self.look_fails(text, name)
+        self.look_fails("needs zoetrope", "a", "--open")
+        self.assertEqual(self.calls("herdr", "tab", "create"), [])
+        self.state["read_exit"] = 1
+        self.save()
+        self.look_fails("could not read the screen of a", "a")
+
+    def test_look_needs_a_session_for_its_tree(self):
+        self.state["agents"] = [{**agent("b", "w1:p2"), "agent_session": None}]
+        self.save()
+        self.look_fails("no Claude or Codex session", "b")
+
+    def test_look_without_zoetrope_shows_the_screen(self):
+        (self.dir / "bin/zoe").unlink()
+        self.state["agents"] = [{**agent("b", "w1:p2"), "agent_session": None}]
+        self.state["screens"] = {"w1:p2": "\n  API Error: \x1b[31mConnection refused  \n\n> try again\n"}
+        self.save()
+        self.assertEqual(self.ok("look", "b").splitlines(), ["The screen of b now:", "  API Error:  [31mConnection refused", "> try again"])
+
+    def look_fails(self, text, *args):
+        r = self.run_bus("look", *args)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(text, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_help(self):
         out = self.ok("help")
