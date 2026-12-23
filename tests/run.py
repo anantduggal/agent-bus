@@ -16,6 +16,8 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
     ("view quiet chat", "codex_session(args.name, for_bell=False)", "codex_session(args.name)", ["test_look_can_show_a_quiet_registered_chat"]),
+    ("bell: quiet hang", "codex_session(name, for_bell=False) if joined", "codex_session(name) if joined", ["test_quiet_pane_hang_reaches_only_the_lead"]),
+    ("bell: quiet failure", "sid = codex_session(name, for_bell=False)\n        failing", "sid = codex_session(name)\n        failing", ["test_quiet_pane_failure_reaches_only_the_lead"]),
     ("activity: explicit pane only", 'location = pane if name in chats else pane or member.get("pane")', 'location = pane or member.get("pane")', ["test_two_chats_ignore_the_shared_servers_pane"]),
     ("activity: shared Codex writer", '"working" if running else "idle"', '"working" if running or any(parent == pid for parent, _, _ in tree.values()) else "idle"', ["test_one_codex_writer_can_serve_an_idle_and_a_working_chat", "test_completed_codex_turn_ignores_helpers_and_overlapping_commands"]),
     ("activity: command still running", 'elif info.get("status") == "Running":', 'elif False:', ["test_yielded_command_ends_after_the_turn"]),

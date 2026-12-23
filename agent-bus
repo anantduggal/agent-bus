@@ -3382,7 +3382,7 @@ class Pinger:
     def hung(name: str, pane: str | None, seen: dict) -> list | None:
         """The same for an agent that hangs in the middle of a turn: Herdr shows it at work, and nothing is added to its session any more."""
         joined = pane and seen.get("agent") == "codex"
-        session = codex_session(name) if joined else (seen.get("agent_session") or {}).get("value")
+        session = codex_session(name, for_bell=False) if joined else (seen.get("agent_session") or {}).get("value")
         if seen.get("agent_status") != "working" or not (sign := last_sign(seen.get("agent"), session)):
             return None
         if time.time() - seconds(sign) < HUNG_S or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
@@ -3481,7 +3481,7 @@ class Pinger:
         before attributing an unanswered request to the chat still in this pane."""
         if time.time() - mem["idle_since"] < LET_GO_S:
             return ""
-        sid = codex_session(name)
+        sid = codex_session(name, for_bell=False)
         failing = failing_since("codex", sid)
         if failing:
             with contextlib.suppress(*NO_ANSWER):

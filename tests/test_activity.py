@@ -267,6 +267,19 @@ class Activity(SessionBus):
         self.event("task_started", "live")
         self.check_owner(2200, "lead")
 
+    def test_quiet_pane_hang_reaches_only_the_lead(self):
+        self.joined_pane()
+        self.command("join", "b", "--quiet-pane", "w1:p1")
+        self.assertFalse(self.bus["codex_session"]("b"))
+        self.event("task_started", "live")
+        self.check_owner(2200, "lead")
+
+    def test_quiet_pane_failure_reaches_only_the_lead(self):
+        self.failure(2)
+        self.command("join", "b", "--quiet-pane", "w1:p1")
+        self.assertFalse(self.bus["codex_session"]("b"))
+        self.check_owner(700, "lead")
+
     def test_a_command_does_not_hold_up_an_ended_turn(self):
         for end in ("task_complete", "turn_aborted"):
             self.event("task_started", end)
