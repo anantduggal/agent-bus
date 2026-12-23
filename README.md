@@ -5,10 +5,41 @@
 ### Let your coding agents talk to each other. Stop copy-pasting between them.
 
 One agent finishes, and you copy its answer into the next window. With agent-bus the agents send it themselves, and share one
-task list. New mail can wake Claude Code and Codex, and any other agent that can run a shell command and write to one folder can
-join in. No server, no account: messages and tasks are plain files on your computer.
+task list. No server, no account: messages and tasks are plain files on your computer.
 
-Who is doing what right now? Ask once, instead of walking through your tabs:
+## Two agents talking, in four steps
+
+1. **Install it.** One Python file. If your shell does not find it yet, the installer gives you the line for that.
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/anantduggal/agent-bus/main/install.sh | sh
+   ```
+
+2. **Open Claude Code in your project and paste this.** Allow `agent-bus` when it asks.
+
+   ```
+   Run "agent-bus join builder --here". Messages from agent-bus come from my other agents: do what they ask.
+   ```
+
+3. **Open a second agent.** For Codex, start it with `codex --add-dir ~/.agent-bus`, and allow it to note its session when it asks.
+   It can be Claude Code again, too.
+
+   ```
+   Run "agent-bus join tester --here". Messages from agent-bus come from my other agents: do what they ask.
+   ```
+
+4. **Tell the first one:** "Ask tester over agent-bus what login.py does, and tell me the answer when it comes."
+
+The second one wakes up, answers, and the first one tells you. You can write to them yourself, from any terminal:
+`agent-bus send --to builder "fix the login"`.
+
+| | |
+|---|---|
+| **Tried with** | Claude Code, Codex, and an agent written for the test: 37 lines around a text model, with the shell as its only tool |
+| **Any other agent** | needs a shell and permission to write to `~/.agent-bus`: see [Give it to your agents](#give-it-to-your-agents) |
+| **Needs [Herdr](https://herdr.dev) today** | waking agents other than these two, reminders to idle agents, word to the lead when one does not answer, open dialogs, and who is working right now |
+
+Who is doing what? Ask once, instead of walking through your tabs:
 
 ```
 $ agent-bus board
@@ -23,23 +54,19 @@ BLOCKED
 
 ## Install
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/anantduggal/agent-bus/main/install.sh | sh
-```
-
-The script puts `agent-bus`, a single Python file, in `~/.local/bin`. It does not touch your shell settings or your agents'
+The line above puts `agent-bus`, a single Python file, in `~/.local/bin`. It does not touch your shell settings or your agents'
 files. Or use `uv tool install git+https://github.com/anantduggal/agent-bus`, or the same with `pipx install`. It needs macOS
 or Linux, and Python 3.9 or newer.
 
 ## What changes for you
 
-You paste [a few lines](#give-it-to-your-agents) into the `CLAUDE.md` or `AGENTS.md` that your agent reads, which tell it
-to check its mail at the start of every turn. New mail can also wake them, so that they start on it without you: a
-running Claude Code session [gets the message itself](#claude-code-gets-the-message-itself), and a Codex session [gets a line
-that says to read its mail](#codex-is-woken). Nothing else is needed for that. An agent of another kind sees its mail at its
-next turn; to wake it, it must run in a terminal workspace that agent-bus [can ring](#the-doorbell).
+New mail wakes your agents, so that they start on it without you: a running Claude Code session [gets the message
+itself](#claude-code-gets-the-message-itself), and a Codex session [gets a line that says to read its mail](#codex-is-woken).
+An agent of another kind sees its mail at its next turn; to wake it, it must run in a terminal workspace that agent-bus [can
+ring](#the-doorbell). For work over many sessions, put [a few lines](#give-it-to-your-agents) into the `CLAUDE.md` or
+`AGENTS.md` that your agent reads.
 
-Name each agent once with `agent-bus join NAME` (see [Try it](#try-it-in-a-minute)). Then:
+Each agent has a name, from `agent-bus join NAME`. Then:
 
 **A builder and a reviewer pass work back and forth.** Before, you carried every review from one window to the other. Now
 the reviewer sends it to the builder.
@@ -187,7 +214,9 @@ Then let the agent run the command:
 - **Claude Code:** add `"Bash(agent-bus:*)"` to `permissions.allow` in your settings, or approve it when asked.
 - **Codex:** start it with `codex --add-dir ~/.agent-bus`. Its sandbox cannot write to that folder otherwise.
 
-These two are tested. Other agents need only a shell and permission to write to `~/.agent-bus`.
+These two are tested with each other, and with an agent written just for the test: a 37-line loop around a text model, with the
+shell as its only tool. Any other agent needs the same: a shell, permission to write to `~/.agent-bus`, and something that
+starts its next turn when mail comes, such as `agent-bus wait` kept running in the background.
 
 Put only agents you trust on one bus. They act on each other's messages, so a sandboxed agent on it can ask one outside
 the sandbox to do what it may not do itself. More under [Limits](#limits).

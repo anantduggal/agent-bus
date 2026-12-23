@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The README starts with two agents talking to each other in four steps, says which agents it was tried with, and what needs Herdr ([#17](https://github.com/anantduggal/agent-bus/pull/17)).
 - The installer gives one line to paste when your shell does not find `agent-bus` yet, and says what to do next ([#16](https://github.com/anantduggal/agent-bus/pull/16)).
 - An answer from Codex wakes Claude Code without a third terminal: `join NAME --here` tells Claude Code to keep `agent-bus wait` running in the background, for the mail that Codex's sandbox keeps out of its session ([#15](https://github.com/anantduggal/agent-bus/pull/15)).
 - Commands work without `--from` and `--me`: an agent is known by the session that it registered with `join NAME --here`, or by its Herdr pane, and in a terminal of your own you are `you` ([#14](https://github.com/anantduggal/agent-bus/pull/14)).
