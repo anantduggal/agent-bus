@@ -16,7 +16,7 @@ Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
         WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
         A Claude Code agent gets the message itself in its session, marked as from another agent, and send says whether it
-        was read; any other agent gets a bell that tells it to read its mail (in Codex, a line queued in its session).
+        was read; any other agent gets a bell that tells it to read its mail (in Codex, a line in its session).
         --no-bell leaves the message for the next read without waking the agent or ending its wait
   agent-bus broadcast [--from NAME] [--to all|GROUP] [--topic T] [--urgent] [--no-bell] TEXT|-   same as send --to all
         WHO can also be path:REPO/FILE: whoever holds that file (see --files below)
@@ -112,8 +112,8 @@ and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}}
   pane      the agent's Herdr pane; null means no bell: without join --here, the agent reads its mail when it looks
-  bell_s    seconds between two bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set. Lines queued
-            in a Codex session: 5 for both, unless set
+  bell_s    seconds between typed bells, 600 unless set; urgent_s is the same for --urgent mail, 60 unless set.
+            For the codex queue command both default to 5. A read allows another direct Codex bell immediately
   ping      false: never remind this agent (use it for the pane where a person chats)
 Who leads a group, the quiet panes, the sessions of join --here and the questions are kept outside the bus folder, in
 ~/.config/agent-bus, so that an agent that can only write to the bus folder cannot change them.
@@ -148,12 +148,14 @@ a terminal of your own you are "you". Times ending in Z are UTC; the ping log us
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import contextlib
 import errno
 import fcntl
 import functools
 import glob
+import hashlib
 import io
 import itertools
 import json
@@ -168,6 +170,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(os.environ.get("AGENT_BUS_ROOT", Path.home() / ".agent-bus"))
@@ -206,6 +209,7 @@ NO_HERDR = "Herdr cannot be reached"
 BARRED = "this shell may not connect to its session"
 STILL_QUEUED = "an earlier line still waits in its Codex session: it is at work, or closed"
 QUEUE_S = 5  # between two lines queued in a Codex session; while one waits there, no other goes in anyway
+STEER_ORDINARY = True  # Urgent mail always goes into the running turn.
 LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
 MARK_LOOK_S = 2  # how often a late bell looks whether another took its place
 QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once more, not for ever
@@ -219,6 +223,7 @@ LOCAL = Path.home() / ".config/agent-bus"  # for what must not be changed by who
 UNANSWERED = ("raised", "with the orchestrator", "with the person")
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 CODEX = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+CODEX_SOCKET = CODEX / "app-server-control/app-server-control.sock"
 SESSION_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 COMING_S = 600  # how long a posted message may wait in a session before it counts as plain unread again
 CLOSED_AFTER_ESC_S = 8
@@ -597,7 +602,7 @@ def cmd_join(args) -> None:
             print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session else
                   ". CHECK the pane id: Herdr shows no agent session there"))
     quiet = name in read_local("local.json").get("quiet", {})
-    bells = ("bells are queued in its Codex session" if codex_session(name) else
+    bells = ("bells go to its Codex session" if codex_session(name) else
              f"bells ring in pane {agent['pane']}" if agent.get("pane") else
              "nothing is put into its session, because a person chats there" if quiet and registered(name) else
              "bells are put into its session" if registered(name) else "no pane, so no bells")
@@ -1056,6 +1061,272 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
         return ring_locked(name, agent, urgent, held, defer, relay)
 
 
+# ---- Codex app server: its existing local WebSocket, never a new server ----------------------------------------------
+
+class CodexRefusal(Exception):
+    """A reply to this request. A lost connection is different: Codex may have accepted the input."""
+
+
+class CodexSocket:
+    """RFC 6455, text JSON-RPC on Codex's Unix socket. No extensions or compression negotiated."""
+    def __init__(self, line, stream):
+        self.line, self.stream = line, stream
+        self.ids = itertools.count(1)
+        key = base64.b64encode(secrets.token_bytes(16))
+        self.line.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n")
+        if stream.readline(4096).split()[1:2] != [b"101"]:
+            raise OSError("Codex refused the WebSocket upgrade")
+        headers = {}
+        for _ in range(64):
+            row = stream.readline(4096)
+            if row == b"\r\n":
+                break
+            field, _, value = row.partition(b":")
+            headers[field.lower()] = value.strip()
+        else:
+            raise OSError("incomplete Codex upgrade")
+        accept = hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11", usedforsecurity=False).digest()
+        if headers.get(b"sec-websocket-accept") != base64.b64encode(accept):
+            raise OSError("invalid Codex WebSocket reply")
+
+    def send(self, data: bytes, opcode: int = 1) -> None:
+        size = len(data)
+        if size > 65535:
+            raise ValueError("Codex bell too large")
+        length = bytes([128 + size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big")
+        mask = secrets.token_bytes(4)
+        self.line.sendall(bytes([128 + opcode]) + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def take(self, size: int) -> bytes:
+        data = self.stream.read(size)
+        if len(data) != size:
+            raise OSError("Codex closed the connection")
+        return data
+
+    def receive(self, end: float) -> dict:
+        parts = bytearray()
+        while time.monotonic() < end:
+            flag, size = self.take(2)
+            opcode = flag & 15
+            if size >= 128 or flag & 112 or opcode not in (0, 1, 9, 10):
+                raise OSError("unexpected Codex frame")
+            if size >= 126:
+                size = int.from_bytes(self.take(2 if size == 126 else 8), "big")
+            if size + len(parts) > 8 * 1024 * 1024:
+                raise OSError("Codex reply too long")
+            data = self.take(size)
+            if opcode == 9:
+                self.send(data, 10)
+            elif opcode != 10:
+                parts.extend(data)
+                if flag & 128:
+                    packet = json.loads(parts)
+                    if not isinstance(packet, dict):
+                        raise ValueError("invalid Codex packet")
+                    return packet
+        raise TimeoutError
+
+    def __call__(self, method: str, **params) -> dict:
+        number = next(self.ids)
+        self.send(json.dumps({"id": number, "method": method, "params": params}).encode())
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            reply = self.receive(end)
+            if reply.get("id") == number and "method" not in reply:
+                if "error" in reply:
+                    raise CodexRefusal(reply["error"])
+                return reply["result"]
+        raise TimeoutError
+
+
+@contextlib.contextmanager
+def codex_link():
+    # A missing daemon under a long temporary HOME must not look like a failed request (AF_UNIX length limit).
+    if not stat.S_ISSOCK(CODEX_SOCKET.stat().st_mode):
+        raise ConnectionRefusedError
+    with socket.socket(socket.AF_UNIX) as line:
+        line.settimeout(5)
+        line.connect(str(CODEX_SOCKET))
+        with line.makefile("rb") as stream:
+            call = CodexSocket(line, stream)
+            call("initialize", clientInfo={"name": "agent-bus", "version": "1"}, capabilities={"experimentalApi": True})
+            call.send(b'{"method":"initialized"}')
+            yield call
+
+
+CODEX_ERRORS = NO_ANSWER + (CodexRefusal, AttributeError, RecursionError)
+UNCONFIRMED = "Codex bell unconfirmed: the server may have taken it"
+
+
+def codex_state(call, session: str) -> str:
+    thread = call("thread/read", threadId=session)["thread"]
+    if thread["id"] != session:
+        raise ValueError("wrong Codex thread")
+    return thread["status"]["type"]
+
+
+def live_receipt(name: str, session: str) -> dict:
+    note = read_local("bells.json").get(name, {})
+    return note if note.get("session") == session else {}
+
+
+def remember_bell(name: str, note: dict) -> None:
+    with local_change("bells.json") as bells:
+        bells[name] = note
+
+
+def pending_item(call, note: dict) -> str:
+    """Only our submission, still containing exactly the fixed line. A user may edit a queued prompt."""
+    page = None
+    while True:
+        result = call("thread/queue/list", threadId=note["session"], cursor=page)
+        for item in result["data"]:
+            if item["clientUserMessageId"] == note["client"]:
+                if "item" in note and item["id"] != note["item"]:
+                    return ""
+                inputs = item["input"]
+                if len(inputs) == 1 and inputs[0]["type"] == "text" and inputs[0]["text"] == note["text"]:
+                    return item["id"]
+                return ""
+        page = result.get("nextCursor")
+        if not page:
+            return ""
+
+
+def withdraw(call, session: str, item: str) -> bool:
+    return call("thread/queue/delete", threadId=session, queuedSubmissionId=item)["deleted"] is True
+
+
+def withdraw_read_bell(name: str) -> None:
+    """A sandbox may only advance the cursor. A subsequent outside read can still remove the old line."""
+    with contextlib.suppress(*CODEX_ERRORS):
+        note = read_local("bells.json").get(name, {})
+        if "client" in note and cursor(name) > note["cursor"] and codex_session(name, for_bell=False) == note["session"]:
+            with codex_link() as call:
+                if item := pending_item(call, note):
+                    withdraw(call, note["session"], item)
+            with local_change("bells.json") as bells:
+                if bells.get(name) == note:  # a second send may already have happened
+                    del bells[name]
+
+
+def active_turn(session: str) -> str:
+    with contextlib.suppress(*NO_ANSWER):
+        state, identity = codex_activity(session, process_tree(), turn_only=True)
+        if state == "working":
+            return identity[-1]
+    return ""
+
+
+def submit_turn(call, session: str, inputs: list) -> None:
+    """One request covers the race where an active turn ends during delivery."""
+    try:
+        if not call("turn/start", threadId=session, input=inputs)["turn"]["id"]:
+            raise ValueError("no Codex turn")
+    except CodexRefusal as e:
+        if e.args[0].get("code") != -32601 or not (turn := active_turn(session)):
+            raise
+        call("turn/steer", threadId=session, input=inputs, expectedTurnId=turn)
+
+
+def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
+    """Only a successful delete hands delivery back to the sender. All other outcomes stop it."""
+    session = note["session"]
+    while True:
+        item = pending_item(call, note)
+        if not item:
+            return "Codex took the bell off its queue"
+        if cursor(name) != note["cursor"]:
+            withdraw(call, session, item)
+            return "mail already read"
+        state = codex_state(call, session)
+        if state == "notLoaded":
+            return "bell queued for the Codex chat when it resumes"
+        if not note["steer"]:
+            return "bell queued in its Codex session for the next turn"
+        if state == "idle" and "refused" in note:
+            del note["refused"]
+            remember_bell(name, note)
+        if state == "active" and ("refused" not in note or note["refused"] != active_turn(session)):
+            if not withdraw(call, session, item):
+                return "Codex already took the bell"
+            return ""
+        if time.monotonic() >= end:  # let other senders through the lock during a long review
+            defer_bell(name, 1, urgent=urgent)
+            return "bell queued in Codex, checking again in 1 s"
+        time.sleep(0.1)
+
+
+def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: bool) -> str:
+    """Called under bell.lock. Empty means the CLI may try because nothing has been submitted."""
+    note = live_receipt(name, session)
+    if note.get("cursor") == at and "client" not in note and defer and not urgent:
+        return note["result"]
+    if note and note["cursor"] != at:
+        withdraw_read_bell(name)
+        note = {}
+    inputs = [{"type": "text", "text": text, "text_elements": []}]
+    fresh = {"session": session, "cursor": at}
+    steer = urgent or STEER_ORDINARY or note.get("steer", False)
+    submitting = False
+    end = time.monotonic() + 1
+    try:
+        with codex_link() as call:
+            state = codex_state(call, session)
+            while True:
+                if "client" in note:
+                    note["steer"] = steer
+                    if result := follow_queue(call, name, note, end, urgent):
+                        return result
+                    note, state = {}, "active"
+                if cursor(name) != at or codex_session(name) != session:
+                    return "mail read or chat changed before the bell"
+                refused = {}
+                if steer and state == "active":
+                    submitting = True
+                    try:
+                        submit_turn(call, session, inputs)
+                    except CodexRefusal:
+                        submitting = False
+                        refused = {"refused": active_turn(session)}
+                    else:
+                        break
+                # Idle can mean the window just closed. Let the UI claim the line.
+                note = dict(fresh, client=str(uuid.uuid4()), text=text, steer=steer, **refused)
+                try:
+                    added = call("thread/queue/add", threadId=session, clientUserMessageId=note["client"], input=inputs)
+                    note["item"] = added["queuedSubmission"]["id"]
+                except CodexRefusal as e:
+                    note = {}
+                    if state != "idle" or e.args[0].get("code") != -32601:
+                        raise
+                    submitting = True
+                    submit_turn(call, session, inputs)
+                    break
+                remember_bell(name, note)
+    except CODEX_ERRORS as error:
+        if submitting and not isinstance(error, CodexRefusal):
+            remember_bell(name, dict(fresh, result=UNCONFIRMED))
+            return UNCONFIRMED
+        if isinstance(error, PermissionError):
+            return BARRED
+        if "client" in note:
+            remember_bell(name, note)  # even if the add reply was lost, look up its client id
+            if isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+                return "Codex disconnected with a bell pending"
+        elif isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+            return ""
+        elif isinstance(error, CodexRefusal) and error.args[0].get("code") == -32601:
+            return ""
+        # A draining server can refuse the queue as well. Reconnect from a short-lived deferred bell.
+        defer_bell(name, 1, urgent=urgent)
+        return "Codex unavailable, checking again in 1 s"
+    result = "bell sent into its Codex turn"
+    remember_bell(name, dict(fresh, result=result))
+    return result
+
+
 def codex_queue_has(session: str, name: str) -> bool:
     """Does a bell for `name` still wait there? Codex keeps queued lines in a database that it does not document: when that cannot
     be read, none does."""
@@ -1121,7 +1392,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         except NO_ANSWER:
             codex, problem = "", BARRED if any(sessions_here()) else "cannot verify the joined chat"
     barred = False  # by a sandbox around this shell, whatever the next way then says
-    # A queued line waits until the turn ends and leaves the input box alone; a typed one comes at the next step.
+    # Without a serving daemon, keep urgent typing and its pause.
     typed_first = bool(pane) and (urgent or not codex)
     wait_s = bell_interval(agent, urgent, queued=not typed_first and bool(codex))
 
@@ -1132,15 +1403,23 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         defer_bell(name, due, held, urgent)
         return f"bell held (last {int(passed)} s ago); a deferred bell rings in {due} s if still unread"
 
-    if passed < wait_s:
+    if passed < wait_s and not codex:
         return hold(wait_s)
+    at = cursor(name)
     rows = news(name, "read", "coming")
     if not rows:
+        withdraw_read_bell(name)
         if defer and news(name, "read"):  # still on its way: look again when it no longer counts as that
             defer_bell(name, COMING_S, 0, urgent)
         return "nothing unread: no bell"
     senders = bell_senders({str(r["from"]) for r in rows})
     text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
+    live = ring_live(name, codex, text, at, urgent, defer) if codex else ""
+    if live and live != BARRED:
+        write_file(agent_dir(name) / "last_bell", str(time.time()))
+        return live
+    if not live and passed < wait_s:
+        return hold(wait_s)
     for way in ("pane", "queue") if typed_first else ("queue", "pane"):
         if way == "pane" and pane:
             if passed < bell_interval(agent, urgent):  # the line could not be queued
@@ -1151,7 +1430,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
             if said:
                 return said
         elif way == "queue" and codex:
-            queued = ring_codex(name, codex, text)
+            queued = live or ring_codex(name, codex, text)
             barred = barred or queued == BARRED
             if not queued:
                 write_file(agent_dir(name) / "last_bell", str(time.time()))
@@ -1548,6 +1827,7 @@ def cmd_read(args) -> None:
         set_cursor(me, new[-1][0])
         questions_read(me, [r for _, r in new])
     if not args.keep and not args.all:
+        withdraw_read_bell(me)
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):  # its mail was shown; that counts
             tidy(me)
     tasks = [t for t in board_tasks() if t["owner"] == me and t["status"] in LIVE]

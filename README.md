@@ -294,12 +294,19 @@ Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" t
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in
 another terminal: `agent-bus join codex --codex` and the session's id.
 After `/new`, run `agent-bus join codex --here` again. Several chats can share one Codex process, so
-its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a queued
+its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a direct
 bell or speak for this agent. A pane you set stays in place until you change it or run `agent-bus join codex --pane none`.
 
-New mail then puts one line into that session with Codex' own command, `codex queue`: how many messages wait, and to run
-`agent-bus read`. The message itself is not in it, because Codex would take it for your words. The line leaves alone what
-you have typed. When Codex is busy, it comes at the end of the turn.
+On the shared Codex server, new mail reaches a running chat at its next model request. The bell tells
+Codex how many messages wait and asks it to run `agent-bus read`. The message stays in the inbox
+because Codex treats the bell as your words. Your draft and any open permission question stay untouched.
+One bell covers the mail waiting for that read. Mail that arrives after the read can ring immediately.
+
+The bus uses the local socket that Codex already provides. An idle window takes the line from its
+queue. If you start a task first, the bus can move its own waiting line into that turn. During review
+or compaction, Codex can refuse new input, so the line waits for the first turn that accepts it.
+Reading the mail outside the sandbox removes a waiting line the bus put there through the server.
+Without a shared server, the bus uses `codex queue`, which waits until the current turn ends.
 
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
 If the chat closes or never joined, a bell can still ring in that pane. Without a pane, Codex keeps
@@ -312,9 +319,7 @@ registered chat itself has an unfinished turn. To report repeated failures the w
 uninterrupted idle minutes and checks that Codex still has the registered chat’s log open for writing.
 This gives Codex time to close the previous chat’s log after `/new`.
 
-Good to know: `send` says `queued`, which is not `read`: Codex also takes a line for a session that is closed, and runs it
-when you open that again. agent-bus looks into Codex' own list of waiting lines, so it never adds a second one while the
-first still waits.
+If `send` says `queued`, Codex has saved the bell. Only a read advances the inbox.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
 idle agents (and word to the lead when one stays silent), and reading the screen to show or answer a dialog.
@@ -354,9 +359,9 @@ If the agent has a name in Herdr, it must be the same as its name here: the bell
 belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names,
 at most 40 characters.
 
-To ring more or less often, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For
-Claude Code and Codex the bell reads the input box first. While you have something typed there it waits and tries again,
-up to 30 times; the message itself is already delivered.
+To space out typed bells, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`.
+Before typing in a Claude Code or Codex pane, the bus reads the input box. While you have something
+typed there it waits and tries again up to 30 times. The message is already in the inbox.
 
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
