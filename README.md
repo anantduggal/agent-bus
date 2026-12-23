@@ -336,12 +336,14 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
   not changed for ten. The second and third reminders come at least 15 and 30 minutes after the one before. Then it stops,
   and at least an hour later it leaves a message for whoever added the task, if that is another agent on the bus.
   `agent-bus join builder --ping off` leaves an agent alone.
-- It tells the agent that leads the group, once, when an idle agent does not answer. It goes by two facts: every request of the
-  agent to its model has failed for ten minutes, for example because a limit is used up, or the agent has not begun a single
-  turn since the first of three reminders. The failures are read in the file that Claude Code or Codex keeps of the
-  session. The lead gets what that agent has: its tasks are the lead's from then on, and its unread messages come into the
-  lead's mail, from those who wrote them, so that they get their answers. What comes for it later goes the same way, until it
-  answers again. The agent keeps its mail, with a last line that says who has the work. An agent that hangs in the middle of a turn is not noticed.
+- It tells the agent that leads the group, once, when an agent does not answer. It goes by three facts: every request of the
+  agent to its model has failed for ten minutes, for example because a limit is used up; the agent has not begun a single turn
+  since the first of three reminders; or it hangs in the middle of a turn, which means that Herdr shows it at work and neither
+  its model nor a tool has added anything to its session for 30 minutes. A command that runs for longer is no hang, unless the
+  program itself is stopped. This is read in the file that Claude Code or Codex
+  keeps of the session. The lead gets what that agent has: its tasks are the lead's from then on, and its unread messages come
+  into the lead's mail, from those who wrote them, so that they get their answers. What comes for it later goes the same way,
+  until it answers again. The agent keeps its mail, with a last line that says who has the work.
 - It looks for agents in `--to` that sit on a question or permission dialog, and sends what the dialog shows to the agent
   that leads their group. To set that up: `agent-bus join builder --group team`, then `agent-bus join lead --leads team`.
   If it is Claude Code in Herdr, and [its messages reach its session](#claude-code-gets-the-message-itself), the lead can
