@@ -17,6 +17,7 @@ class LiveCodex(SessionBus):
         self.refusals = []
         self.requests = 0
         self.original_link = self.bus["codex_link"]
+        self.original_defer = self.bus["defer_bell"]
         self.policy = self.bus["STEER_ORDINARY"]
         self.bus["STEER_ORDINARY"] = True  # Exercise the immediate mode under either shipping default.
         self.bus["codex_link"] = lambda: contextlib.nullcontext(self.request)
@@ -75,12 +76,47 @@ class LiveCodex(SessionBus):
         self.assertIn("into its Codex turn", self.send("--urgent"))
         self.assertEqual(len(self.starts), 2)
 
+    def test_private_urgent_reaches_the_pane_before_the_queue(self):
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"]["pane"] = "w1:p2"
+        self.state = "notLoaded"
+        self.event("task_started", "private")
+        self.bus["ring_pane"] = pane = Mock(return_value=("", "bell rung"))
+        self.send("--urgent")
+        self.assertEqual((pane.call_count, len(self.queue), len(self.starts)), (1, 0, 0))
+        self.assertEqual(pane.call_args.args[:2], ("b", "w1:p2"))
+
     def test_urgent_uses_the_daemon_before_typing_in_a_pane(self):
         with self.bus["config_change"]() as cfg:
             cfg["agents"]["b"]["pane"] = "w1:p2"
         self.bus["ring_pane"] = lambda *args: self.fail("typed in the pane")
         self.assertIn("into its Codex turn", self.send("--urgent"))
         self.assertEqual(len(self.starts), 1)
+
+    def test_guarded_urgent_pane_keeps_draft_and_approval(self):
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"]["pane"] = "w1:p2"
+            cfg["agents"]["b"]["urgent_s"] = 0
+        self.state = "notLoaded"
+        self.bus["defer_bell"] = Mock()
+        for reason in ("text in its input box", "a dialog is open"):
+            with self.subTest(reason=reason):
+                self.bus["box_problem"] = check = Mock(return_value=reason)
+                self.bus["ring_codex"] = queue = Mock(return_value="")
+                self.send("--urgent")
+                self.assertEqual((check.call_count, queue.call_count, len(self.queue)), (1, 1, 0))
+                self.command("read", "--me", "b")
+
+    def test_urgent_pane_honors_the_typing_interval(self):
+        self.state = "notLoaded"
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"]["pane"] = "w1:p2"
+            cfg["agents"]["b"]["urgent_s"] = 60
+        self.bus["write_file"](self.bus["agent_dir"]("b") / "last_bell", str(self.bus["time"].time()))
+        self.bus["defer_bell"] = later = Mock()
+        self.bus["ring_pane"] = pane = Mock(return_value=("", "bell rung"))
+        self.send("--urgent")
+        self.assertEqual((later.call_count, pane.call_count, len(self.queue)), (1, 0, 0))
 
     def test_ordinary_mail_steers_the_running_turn(self):
         self.bus["STEER_ORDINARY"] = self.policy
@@ -184,6 +220,57 @@ class LiveCodex(SessionBus):
         self.ticks = [lambda: self.event("task_started", "work")]
         self.send()
         self.assertEqual((len(self.starts), len(self.seen), self.queue), (2, 1, []))
+
+    def pending_observer(self):
+        self.state = "idle"
+        self.bus["defer_bell"] = self.original_defer
+        with patch("time.monotonic", side_effect=[0, 5]), patch.dict(self.bus, herdr_agents=lambda: {}), \
+                patch("subprocess.Popen") as scheduled:
+            self.send()
+        self.assertEqual(scheduled.call_count, 1)
+        self.bus["defer_bell"] = lambda *a, **kw: self.fail("an observer started another process")
+        return scheduled.call_args.args[0][2:]
+
+    def test_idle_queue_uses_one_background_bell_until_taken(self):
+        command = self.pending_observer()
+        self.ticks = [lambda: None, self.consume]
+        self.command(*command)
+        self.assertEqual((len(self.seen), len(self.queue)), (1, 0))
+
+    def test_idle_observer_exits_leaving_the_exact_line_for_resume(self):
+        command = self.pending_observer()
+        original = self.queue[0]
+        self.ticks = [lambda: None]
+        with patch("time.monotonic", side_effect=[0, self.bus["LOOK_AGAIN_S"], self.bus["LOOK_AGAIN_S"]]):
+            self.command(*command)
+        self.assertIs(self.queue[0], original)
+        self.consume()
+        self.assertEqual((len(self.seen), self.queue), (1, []))
+
+    def test_observer_releases_the_lock_and_stops_after_read(self):
+        command = self.pending_observer()
+        def read():
+            with self.bus["locked"](self.root / "b/bell.lock", how=self.bus["fcntl"].LOCK_EX | self.bus["fcntl"].LOCK_NB):
+                self.command("read", "--me", "b")
+        self.ticks = [lambda: None, read]
+        self.command(*command)
+        self.assertEqual((self.starts, self.queue), ([], []))
+
+    def test_observer_does_not_claim_a_new_senders_bell(self):
+        command = self.pending_observer()
+        self.command("read", "--me", "b")
+        self.state = "notLoaded"
+        self.send()
+        self.state = "active"
+        self.ticks = [lambda: None]
+        self.command(*command)
+        self.assertEqual((self.starts, len(self.queue)), ([], 1))
+
+    def test_observer_moves_the_line_into_a_new_turn(self):
+        command = self.pending_observer()
+        self.ticks = [lambda: None, lambda: setattr(self, "state", "active")]
+        self.command(*command)
+        self.assertEqual((len(self.starts), len(self.seen), self.queue), (1, 1, []))
 
     def test_later_check_keeps_track_of_the_same_item(self):
         deferred = []

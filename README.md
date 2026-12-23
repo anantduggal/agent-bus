@@ -308,10 +308,13 @@ because Codex treats the bell as your words. Your draft and any open permission 
 One bell covers the mail waiting for that read. Mail that arrives after the read can ring immediately.
 
 The bus uses the local socket that Codex already provides. An idle window takes the line from its
-queue. If you start a task first, the bus can move its own waiting line into that turn. During review
-or compaction, Codex can refuse new input, so the line waits for the first turn that accepts it.
+queue. One background process watches for up to ten minutes. If you start a task first, the bus can
+move its own waiting line into that turn. When the observer exits, a pending line stays on the queue.
+Codex accepts mail during automatic compaction. The separate `/review` and `/compact` commands can
+refuse new input, so the line waits until they finish.
 Reading the mail outside the sandbox removes a waiting line the bus put there through the server.
-Without a shared server, the bus uses `codex queue`, which waits until the current turn ends.
+For a private Codex process, urgent mail tries the explicit pane first. A queued line waits until
+the current turn ends.
 
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
 If the chat closes or never joined, a bell can still ring in that pane. Without a pane, Codex keeps
@@ -360,9 +363,9 @@ agent-bus join builder --pane w1:p2
 
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
-at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For a registered Codex chat the bell is the
-[line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
-line still waits there after ten minutes, and when the mail is urgent.
+at most once every ten minutes for typed prompts, or every minute for typed urgent mail (`send --urgent`).
+On the shared Codex server, [the prompt goes straight to the registered chat](#codex-is-woken).
+For a private Codex window with a pane, urgent mail tries the pane before the queue.
 
 <details>
 <summary>Names, timing and reminders</summary>

@@ -1015,17 +1015,22 @@ def last_bell(name: str) -> float:
     return at if at <= time.time() else 0.0
 
 
-def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False) -> None:
+def defer_bell(name: str, due: int, held: int = 0, urgent: bool = False, joined: bool = False, follow: str = "") -> None:
     """Leave one background bell for later, unless one of the same kind is already waiting, and not for much later."""
-    waiting = waiting_file(name, urgent, joined)
-    if not time.time() - 60 <= due_time(waiting) <= time.time() + due + 5:
+    if follow:
+        args = ["--follow", follow]  # the live receipt owns this worker, separately from timed bells
+    else:
+        waiting = waiting_file(name, urgent, joined)
+        if time.time() - 60 <= due_time(waiting) <= time.time() + due + 5:
+            return
         mark = str(time.time() + due)
         write_file(waiting, mark)
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, "--after", str(due), "--held", str(held),
-             "--mark", mark, *(["--urgent"] if urgent else []), *(["--joined"] if joined else [])],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
+        args = ["--mark", mark, "--after", str(due), "--held", str(held)]
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "bell", "--to", name, *args,
+         *(["--urgent"] if urgent else []), *(["--joined"] if joined else [])],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
 
 
 def pinger_running() -> bool:
@@ -1246,6 +1251,18 @@ def submit_turn(call, session: str, inputs: list) -> None:
         call("turn/steer", threadId=session, input=inputs, expectedTurnId=turn)
 
 
+class CheckingBell(str):
+    """Only the observer for this receipt should check the queue again."""
+
+
+def observe_later(name: str, note: dict, urgent: bool) -> str:
+    if "observer" not in note:
+        note["observer"] = str(uuid.uuid4())
+        remember_bell(name, note)
+        defer_bell(name, 1, urgent=urgent, follow=note["observer"])
+    return CheckingBell("bell queued in Codex" if "client" in note else "Codex unavailable, checking again in 1 s")
+
+
 def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
     """Only a successful delete hands delivery back to the sender. All other outcomes stop it."""
     session = note["session"]
@@ -1274,15 +1291,14 @@ def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
                 return SentBell("Codex already took the bell")
             return ""
         if time.monotonic() >= end:  # let other senders through the lock during a long review
-            defer_bell(name, 1, urgent=urgent)
-            return "bell queued in Codex, checking again in 1 s"
+            return observe_later(name, note, urgent)
         time.sleep(0.1)
 
 
-def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: bool) -> str:
+def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: bool, prefer_pane: bool = False) -> str:
     """Called under bell.lock. Empty means the CLI may try because nothing has been submitted."""
     previous = note = live_receipt(name, session)
-    if note.get("cursor") == at and "client" not in note and defer and not urgent:
+    if note.get("cursor") == at and "result" in note and defer and not urgent:
         return note["result"]
     if note and note["cursor"] != at:
         withdraw_read_bell(name)
@@ -1291,7 +1307,9 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
     fresh = {"session": session, "cursor": at}
     steer = urgent or STEER_ORDINARY or note.get("steer", False)
     submitting = False
-    end = time.monotonic() + 1
+    if defer and "observer" in note and "result" not in note:
+        fresh["observer"] = note["observer"]
+    end = 0 if "observer" in fresh else time.monotonic() + 1
     try:
         with codex_link() as call:
             state = codex_state(call, session)
@@ -1301,11 +1319,13 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
                 if pending_item(call, note):
                     return STILL_QUEUED
                 note = {}
+            if prefer_pane and state == "notLoaded":
+                return ""  # A private window can take an urgent typed line before its queue.
             while True:
                 if "client" in note:
                     note["steer"] = steer
                     if result := follow_queue(call, name, note, end, urgent):
-                        return str(result) if note is previous else result
+                        return str(result) if note is previous and isinstance(result, SentBell) else result
                     note, state = {}, "active"
                 if cursor(name) != at or codex_session(name) != session:
                     return "mail read or chat changed before the bell"
@@ -1346,9 +1366,8 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
             return ""
         elif isinstance(error, CodexRefusal) and error.args[0].get("code") == -32601:
             return ""
-        # A draining server can refuse the queue as well. Reconnect from a short-lived deferred bell.
-        defer_bell(name, 1, urgent=urgent)
-        return "Codex unavailable, checking again in 1 s"
+        # The server may explicitly refuse both requests while draining.
+        return observe_later(name, note if "client" in note else dict(fresh, text=text), urgent)
     result = "bell sent into its Codex turn"
     remember_bell(name, dict(fresh, result=result))
     return SentBell(result)
@@ -1441,7 +1460,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         return "nothing unread: no bell"
     senders = bell_senders({str(r["from"]) for r in rows})
     text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
-    live = ring_live(name, codex, text, at, urgent, defer) if codex else ""
+    live = ring_live(name, codex, text, at, urgent, defer, prefer_pane=typed_first) if codex else ""
     if live and live != BARRED:
         write_file(agent_dir(name) / "last_bell", str(time.time()))
         return live
@@ -1507,7 +1526,30 @@ def join_notice(name: str) -> int:
         return due
 
 
+def observe_bell(name: str, observer: str, urgent: bool) -> None:
+    """Follow just this line. Leave the original on Codex's queue after the observation window."""
+    end = time.monotonic() + LOOK_AGAIN_S
+    while True:
+        time.sleep(1)
+        with locked(agent_dir(name) / "bell.lock"):
+            if time.monotonic() >= end:
+                return
+            session = codex_session(name)
+            note = live_receipt(name, session)
+            if not session or note.get("observer") != observer or "result" in note:
+                return
+            if cursor(name) != note["cursor"]:
+                withdraw_read_bell(name)
+                return
+            result = ring_live(name, session, note["text"], note["cursor"], urgent, True)
+            if not isinstance(result, CheckingBell):
+                return
+
+
 def cmd_bell(args) -> None:
+    if args.follow:
+        observe_bell(args.to, args.follow, args.urgent)
+        return
     due, waiting = time.monotonic() + args.after, waiting_file(args.to, args.urgent, args.joined)
     while (left := due - time.monotonic()) > 0:
         time.sleep(min(left, MARK_LOOK_S))
@@ -3578,14 +3620,20 @@ def failing_since(program: str | None, session: str | None) -> str:
     return first
 
 
+def turn_rows(program: str | None, session: str | None):
+    """A late background summary is neither fresh input nor the end of a running command."""
+    for row in rows_back(session_file(program, session)):
+        if row.get("isCompactSummary"):
+            continue
+        yield row
+
+
 def last_sign(program: str | None, session: str | None) -> str:
     """When the model, a tool or a user last added something to this session. A program that asks a silent model again and again adds
     only notes of its own."""
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             kind = row.get("type")
-            if row.get("isCompactSummary"):  # A background summary can be older than the preceding turn events.
-                continue
             if kind in ("user", "response_item") or kind == "assistant" and is_answer(row) or row["payload"].get("type") == "task_started":
                 return row_time(row)
     return ""
@@ -3594,7 +3642,7 @@ def last_sign(program: str | None, session: str | None) -> str:
 def command_runs(program: str | None, session: str | None) -> bool:
     """Is a tool of the turn at work: a call without its result? Then the model is not asked, and a command may take hours."""
     done: set[str] = set()
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             if row.get("type") in ("user", "assistant"):
                 parts = tool_parts(row)
@@ -3736,7 +3784,7 @@ class Pinger:
     def hung(name: str, pane: str | None, seen: dict) -> list | None:
         """A hang in the middle of a turn."""
         joined = pane and seen.get("agent") == "codex"
-        session = codex_session(name) if joined else (seen.get("agent_session") or {}).get("value")
+        session = codex_session(name, for_bell=False) if joined else (seen.get("agent_session") or {}).get("value")
         if seen.get("agent_status") != "working" or not (sign := last_sign(seen.get("agent"), session)):
             return None
         if time.time() - seconds(sign) < HUNG_S:
@@ -3847,7 +3895,7 @@ class Pinger:
         before attributing an unanswered request to the chat still in this pane."""
         if time.time() - mem["idle_since"] < LET_GO_S:
             return ""
-        sid = codex_session(name)
+        sid = codex_session(name, for_bell=False)
         failing = failing_since("codex", sid)
         if failing:
             with contextlib.suppress(*NO_ANSWER):
@@ -4268,6 +4316,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", required=True)
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--mark", help="what its waiting file holds, as long as no other late bell took its place")
+    p.add_argument("--follow", help=argparse.SUPPRESS)
     p.add_argument("--held", type=int, default=0, help="bells in a row already held by a busy input box")
     p.add_argument("--urgent", action="store_true")
     p.add_argument("--joined", action="store_true", help="one bell for the notices of the last seconds")
