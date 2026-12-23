@@ -3141,6 +3141,10 @@ class Pinger:
         fresh = herdr_agents() or {}
         if self.stretch(pane, fresh) != stretch or board_load()["tasks"].get(task["id"]) != task:
             return "skip: it moved during this pass"
+        # Older versions counted reminders without recording the first idle interval.
+        # Honour the last back-off above, but count only reminders we can date to a stretch.
+        if about.get("since") is None:
+            about["count"] = 0
         if about["count"] >= len(PING_BACKOFF_S):
             return self.tell_creator(name, task, mem, cfg)
         if now_s - last_bell(name) < bell_interval(agent):
@@ -3217,7 +3221,7 @@ class Pinger:
 
     def ping(self, name: str, task: dict, mem: dict) -> str:
         about = mem["tasks"][task["id"]]
-        about.update(count=about["count"] + 1, last=time.time(), since=about.get("since") if about["count"] else mem["stretch"])  # the version before kept none
+        about.update(count=about["count"] + 1, last=time.time(), since=about["since"] if about["count"] else mem["stretch"])
         self.remember(name, mem)  # before the bell: a crash must not ping twice
         if self.dry:
             return f"WOULD PING about {task['id']} (ping {about['count']} of {len(PING_BACKOFF_S)})"

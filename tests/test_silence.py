@@ -80,13 +80,16 @@ class Silence(Bus):
         self.assertRegex(text, r"^a does not answer: it was reminded of T1 P0, and every request to its model has failed since ")
         self.assertEqual(self.inbox("boss")[-1]["topic"], "T1")
 
-    def reminded(self, act=None, by="boss", reports=0):
-        """Three reminders of a task; `act` is what the agent does between the first and the second."""
+    def first_reminder(self, by):
         self.session("claude")
         self.ok("task", "add", "--owner", "a", "--pri", "P0", "--from", by, "--no-bell", "login is down")
         self.ok("read", "--me", "a")
         self.look(0, 700)
         self.assertEqual(len(self.bells()), 1)
+
+    def reminded(self, act=None, by="boss", reports=0):
+        """Three reminders of a task; `act` is what the agent does between the first and the second."""
+        self.first_reminder(by)
         if act:
             act()
         self.look(1700, 2100, 3700, 4000, 4200)
@@ -101,16 +104,52 @@ class Silence(Bus):
         self.assertEqual(self.task("T1")["owner"], "boss")
         self.assertFalse([m for m in self.inbox("boss") if "is idle on T1" in m["text"]], "the same news twice")
 
+    def old_reminder(self, **saved):
+        self.first_reminder("b")
+        path = self.root / "a/ping.json"
+        memory = json.loads(path.read_text())
+        record = memory["tasks"]["T1"]
+        del record["since"]
+        record.update(saved)
+        path.write_text(json.dumps(memory))
+
     def test_an_update_in_the_middle_of_the_reminders_stops_none(self):
-        """The version before kept no `since` of a task that it had reminded of."""
-        def update():
-            path = self.root / "a/ping.json"
-            memory = json.loads(path.read_text())
-            del memory["tasks"]["T1"]["since"]
-            memory["tasks"]["T1"]["reported"] = True  # and it had told the lead
-            path.write_text(json.dumps(memory))
-        self.reminded(update)
-        self.assertTrue(self.out[-1].endswith("TOLD boss that T1 is stuck"), f"all three reminders came, and then its creator is told: {self.out}")
+        """A reminder with no record of the idle interval cannot prove continuous silence."""
+        self.old_reminder(reported=True)
+        self.look(1500)
+        self.assertEqual(len(self.bells()), 1, "keep the old reminder's back-off")
+        self.look(1700, 2700, 4500, 5099)
+        self.assertEqual(len(self.bells()), 4, "one old and three new reminders")
+        self.assertEqual(self.task("T1")["owner"], "a")
+        self.look(5101, 9000)
+        self.assertEqual(self.task("T1")["owner"], "boss")
+        self.assertEqual(len(self.handed()), 1)
+
+    def test_three_old_reminders_with_no_interval_start_again(self):
+        self.old_reminder(count=3, since=None)
+        self.look(4400, 5400, 7300)
+        self.assertEqual(len(self.bells()), 4)
+        self.look(8000)
+        self.assertEqual(len(self.handed()), 1)
+        self.assertEqual(self.task("T1")["owner"], "boss")
+
+    def test_a_turn_after_the_first_new_reminder_prevents_handover(self):
+        self.old_reminder()
+        self.look(1700)
+        self.shows("working")
+        self.shows("idle")
+        self.look(1800, 2700, 4500, 5200, 8400)
+        self.assertEqual(len(self.bells()), 4)
+        self.assertEqual(self.handed(), [])
+        self.assertEqual(self.task("T1")["owner"], "a")
+        self.assertEqual(len([m for m in self.inbox("b") if "is idle on T1" in m["text"]]), 1)
+
+    def test_an_upgrade_does_not_reopen_a_finished_set_of_reminders(self):
+        self.old_reminder(count=3, told=True)
+        self.look(4400, 9000)
+        self.assertEqual(len(self.bells()), 1)
+        self.assertEqual(self.handed(), [])
+        self.assertEqual(self.inbox("b"), [])
 
     def task(self, tid):
         return json.loads((self.root / "board.json").read_text())["tasks"][tid]
