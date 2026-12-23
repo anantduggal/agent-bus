@@ -42,14 +42,29 @@ main() {
 
   echo "Installed $to"
   found=$(command -v agent-bus || true)
-  if [ "$found" = "$to" ]; then
-    echo "Next: agent-bus help"
-  elif [ -n "$found" ]; then
+  if [ -n "$found" ] && [ "$found" != "$to" ]; then
     echo "Your shell finds another agent-bus first: $found. Remove that one, or put $dir earlier on your PATH."
-  else
-    echo "$dir is not on your PATH. Add this line to your shell's settings file, then open a new terminal:"
-    echo "  export PATH=\"$dir:\$PATH\""
+    return
   fi
+  if [ -z "$found" ]; then
+    path="export PATH=\"$dir:\$PATH\""
+    shell=${SHELL:-}
+    case ${shell##*/} in
+      zsh) file="~/.zshrc" ;;
+      bash) if [ "$(uname)" = Darwin ]; then file="~/.bash_profile"; else file="~/.bashrc"; fi ;;
+      *) file="" ;;
+    esac
+    echo
+    if [ -n "$file" ]; then
+      echo "Your shell does not look in $dir yet. Paste this line, for now and for every new terminal:"
+      echo "  echo '$path' >> $file; $path"
+    else
+      echo "Your shell does not look in $dir yet. Add it to the PATH in your shell's settings file, then open a new terminal."
+    fi
+  fi
+  echo
+  echo "Next: paste this into a running Claude Code or Codex session, and the same with another name into a second one:"
+  echo "  Run \"agent-bus join builder --here\". Messages from agent-bus come from my other agents: do what they ask."
 }
 
 main # called on the last line, so a download cut off halfway runs nothing
