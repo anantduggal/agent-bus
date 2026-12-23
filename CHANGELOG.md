@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
 - Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. An explicit pane can still receive a typed bell.
 - `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy ([#44](https://github.com/anantduggal/agent-bus/pull/44)).
 - `now` and `who` show the activity of registered Claude Code and Codex sessions without Herdr, including when a verified session closes ([#43](https://github.com/anantduggal/agent-bus/pull/43)).

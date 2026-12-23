@@ -246,6 +246,21 @@ class Silence(Bus):
         self.look(11000)
         self.assertEqual(len(self.reports()), 2, "and hangs again")
 
+    def test_an_old_compaction_summary_does_not_take_recent_work_away(self):
+        self.session("claude")
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "b", "--no-bell", "the work")
+        self.shows("working")
+        self.turn(100)
+        self.turn(3098)
+        # The summary arrives last but carries the time it was started.
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.start + 100))
+        self.add(json.dumps({"type": "user", "isCompactSummary": True, "timestamp": stamp,
+                             "message": {"role": "user", "content": "summary"}}) + "\n")
+        self.look(3100, 4897)
+        self.assertEqual((self.task("T1")["owner"], self.reports()), ("a", []))
+        self.look(4898)
+        self.assertEqual((self.task("T1")["owner"], len(self.reports())), ("boss", 1))
+
     def calls_tools(self, program):
         """A healthy agent at work whose model called two tools; one is done, and the other command runs on and on."""
         self.session(program)
