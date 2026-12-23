@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import Bus
+from harness import WAIT_S, Bus
 
 ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
 
@@ -70,7 +70,7 @@ class Direct(Bus):
 
     def wait_says(self):
         try:
-            return self.ok("wait", "--me", "a", timeout=6)
+            return self.ok("wait", "--me", "a")
         except subprocess.TimeoutExpired:
             return "still waiting"
 
@@ -144,11 +144,12 @@ class Direct(Bus):
         self.ok("send", "--to", "a", "--from", "b", "x")
         p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
         with self.assertRaises(subprocess.TimeoutExpired):
             p.wait(2.5)
         self.ok("send", "--to", "a", "--from", "b", "--no-bell", "not posted")
-        self.assertEqual(p.wait(10), 0)
+        self.assertEqual(p.wait(WAIT_S), 0)
         self.assertIn("1 unread for a from b", p.stdout.read())
 
     def test_wait_ends_when_the_session_ended_before_it_read(self):
@@ -163,7 +164,7 @@ class Direct(Bus):
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); row = {'from': 'b'}; "
                 "looks = [[row], [], [row], [row]]; m.news = lambda me, *but: looks.pop(0); slept = []; m.time.sleep = slept.append; "
                 "m.cmd_wait(argparse.Namespace(me='a')); print(len(looks), slept == [m.QUEUE_LOOK_S, 1, m.QUEUE_LOOK_S])")
-        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertEqual(r.stdout.splitlines()[-1:], ["0 True"], r.stderr)
 
     def test_a_damaged_record_of_posts_is_forgotten(self):
@@ -333,7 +334,7 @@ class Direct(Bus):
         """Such as the pinger, which repeats what it finds in files: its messages ring."""
         code = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); print(m.deliver('a', 'b', 'x'))")
-        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertIn("bell rung", r.stdout, r.stderr)
         self.assertEqual(self.claude.got, [])
 
@@ -382,7 +383,7 @@ class Direct(Bus):
                 "m.cursor = cursor; p = {'n': 2, 'seen': False}; m.mark_seen('a', [p], p)")
         for moved in (2, 3):
             (self.root / "a/cursor").write_text("1")
-            r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool), str(moved)], env=self.env, capture_output=True, text=True, timeout=20)
+            r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool), str(moved)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
             self.assertEqual((r.stderr, self.cursor()), ("", moved))
 
     def test_a_session_renamed_in_herdr_gets_no_mail_for_its_old_name(self):
@@ -412,25 +413,18 @@ class Direct(Bus):
         refused = ("import socket, sys, runpy\ndef no(*a): raise PermissionError(1, 'Operation not permitted')\n"
                    "socket.socket = type('S', (socket.socket,), {'connect': no})\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
         send = [sys.executable, "-B", "-c", refused, str(self.tool), "send", "--to", "boss", "--from", "b"]
-        r = subprocess.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertIn("no pinger is running", r.stdout, r.stderr)
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "boss", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
-            for done in (lambda: (self.root / "pinger.json").exists(), lambda: (self.root / "boss/last_bell").exists()):
-                end = time.time() + 10
-                while not done() and time.time() < end:
-                    time.sleep(0.1)
+        with self.watch("boss"):
+            self.assertTrue(self.wait_for((self.root / "pinger.json").exists))
+            self.assertTrue(self.wait_for((self.root / "boss/last_bell").exists))
+            self.assertTrue(self.wait_for(lambda: self.claude.got))
             self.assertRegex(self.claude.got[0], r"^bus: 1 unread for boss from b\. Run: ")
             (self.root / "boss/last_bell").unlink()
-            r = subprocess.run([*send, "hi"], env=self.env, capture_output=True, text=True, timeout=20)
+            r = subprocess.run([*send, "hi"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
             self.assertIn("cannot reach its session: the pinger rings the bell", r.stdout, r.stderr)
-            end = time.time() + 5
-            while len(self.claude.got) < 2 and time.time() < end:
-                time.sleep(0.1)
+            self.assertTrue(self.wait_for(lambda: len(self.claude.got) >= 2))
             self.assertRegex(self.claude.got[1], r"^bus: 2 unread for boss from b\.")
-        finally:
-            p.terminate()
-            p.wait(5)
 
     def test_the_late_bell_comes_again_for_a_later_message(self):
         self.state["agents"][0]["name"] = None

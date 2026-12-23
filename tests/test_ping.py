@@ -1,7 +1,6 @@
 """The world starts with every condition holding, so exactly one ping goes out. Each skip test breaks one condition only."""
 import json
 import os
-import subprocess
 import sys
 import time
 import unittest
@@ -355,29 +354,23 @@ class Ping(Bus):
         self.assertNotEqual(self.run_bus("ping", "--to", "nope", "--watch", "1").returncode, 0)
 
     def test_watch_lock_heartbeat_and_bad_pass(self):
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "0.2"], env=self.env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        try:
-            end = time.time() + 10
-            while not (self.root / "pinger.json").exists() and time.time() < end:
-                time.sleep(0.1)
+        heartbeat = self.root / "pinger.json"
+        with self.watch(every=0.2) as p:
+            self.assertTrue(self.wait_for(heartbeat.exists))
             self.assertIn("pinger: last pass", self.ok("now"))
             self.assertIn("pinger: last pass", self.ok("now"), "looking must not disturb the lock")
             r = self.run_bus("ping", "--to", "g")
             self.assertEqual(r.returncode, 1)
             self.assertIn("another pinger", r.stderr)
             (self.root / "config.json").write_text("{half")
-            time.sleep(1)
+            self.assertTrue(self.wait_for(lambda: json.loads(heartbeat.read_text())["failed"]))
             self.save()
-            time.sleep(1)
+            self.assertTrue(self.wait_for(lambda: not json.loads(heartbeat.read_text())["failed"]))
             self.assertIsNone(p.poll(), "a bad pass must not end the loop")
-        finally:
-            p.terminate()
-            out = p.communicate(timeout=5)[0]
-        self.assertIn("FAILED: ", out)
+        self.assertIn("FAILED: ", self.ping_log.read_text())
         self.assertEqual(len(self.bells()), 1)
-        beat = json.loads((self.root / "pinger.json").read_text())
-        (self.root / "pinger.json").write_text(json.dumps({**beat, "at": time.time() - 600}))
+        beat = json.loads(heartbeat.read_text())
+        heartbeat.write_text(json.dumps({**beat, "at": time.time() - 600}))
         self.assertIn("NOT RUNNING (last pass 10 min ago", self.ok("now"))
 
 

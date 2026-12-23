@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import REPO, RULE, Bus, box
+from harness import REPO, RULE, WAIT_S, Bus, box
 
 
 class Doorbell(Bus):
@@ -104,10 +104,8 @@ class Doorbell(Bus):
         self.assertIn("gave up", self.ok("bell", "--to", "a", "--held", "30"))
         self.assertFalse((self.root / "a/bell_wanted").exists())
         (self.root / "a/bell_wanted").write_text("normal 30\n")
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "30"], env=self.env, stdout=subprocess.PIPE, text=True)
-        time.sleep(2.5)
-        p.terminate()
-        self.assertIn("gave up after 30", p.communicate(timeout=5)[0])
+        with self.watch():
+            self.assertTrue(self.wait_for(lambda: "gave up after 30" in self.ping_log.read_text()))
 
     def test_one_shot_ping_does_not_pass_for_a_dead_pinger(self):
         (self.root / "pinger.json").write_text(f'{{"at": {time.time()}, "every": 60, "to": "g", "pid": 1}}')
@@ -115,11 +113,13 @@ class Doorbell(Bus):
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertIn("NOT RUNNING", self.ok("now"))
 
-    def waiting(self):
-        out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-        return sum(f"{self.tool.parent.name}/agent-bus bell" in row for row in out.splitlines())
+    def retry(self, path):
+        """Let the bell try once while the box is still busy and wait for its replacement."""
+        self.advance_to_bell(self.bell_due(path))
+        self.assertTrue(self.wait_for(lambda: self.bell_due(path) > self.now), f"no retry of {path.name}")
 
     def test_waiting_bells_do_not_pile_up(self):
+        self.hold_clock()
         self.cfg["agents"]["a"].update(bell_s=20, urgent_s=1)
         self.state["screen"] = box("draft")
         self.save()
@@ -128,10 +128,9 @@ class Doorbell(Bus):
             self.send()
             due.add((self.root / "a/pending_bell").read_text())
             self.ok("send", "--to", "a", "--from", "t", "--urgent", "now")
-            time.sleep(0.8)
-        time.sleep(2.5)
-        self.assertLessEqual(self.waiting(), 2, "one normal and one urgent")
+            self.retry(self.root / "a/pending_urgent")
         self.assertEqual(len(due), 1, "with steady mail a bell that is put off each time would never ring")
+        self.assertTrue(self.wait_for(lambda: len(self.sleepers()) == 2), "one normal and one urgent")
 
     def test_open_dialog_holds(self):
         self.state["agents"][0]["agent_status"] = "blocked"
@@ -164,20 +163,20 @@ class Doorbell(Bus):
     def test_two_senders_at_once_ring_once(self):
         ps = [subprocess.Popen([sys.executable, str(self.tool), "send", "--to", "a", "--from", f"t{i}", "hi"], env=self.env,
                                stdout=subprocess.DEVNULL) for i in range(6)]
-        self.assertEqual([p.wait(20) for p in ps], [0] * 6)
+        self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 6)
         self.assertEqual((len(self.bells()), len(self.inbox("a"))), (1, 6))
 
     def test_urgent_retry_stays_urgent(self):
+        self.hold_clock()
         self.cfg["agents"]["a"]["urgent_s"] = 1
         self.state["screen"] = box("draft")
         self.save()
         self.ok("send", "--to", "a", "--from", "t", "--urgent", "now")
+        (self.root / "a/last_bell").write_text(str(self.now))  # A normal retry could not ring yet.
         self.state["screen"] = box()
         self.save()
-        end = time.time() + 6
-        while not self.bells() and time.time() < end:
-            time.sleep(0.2)
-        self.assertEqual(len(self.bells()), 1)
+        self.advance_to_bell(self.bell_due(self.root / "a/pending_urgent"))
+        self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_dead_pinger_is_not_trusted_and_a_new_one_rings(self):
         env = {"PATH": "/usr/bin:/bin"}
@@ -187,62 +186,56 @@ class Doorbell(Bus):
         self.ok("send", "--to", "a", "--from", "b", "later", env=env)
         self.assertEqual((self.root / "a/bell_wanted").read_text(), "urgent 0\nnormal 0\n", "a normal send must not undo an urgent one")
         self.assertIn("NOT RUNNING", self.ok("now"))
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
-            end = time.time() + 8
-            while not self.bells() and time.time() < end:
-                time.sleep(0.1)
-            self.assertEqual(len(self.bells()), 1)
-        finally:
-            p.terminate()
-            p.wait(5)
+        with self.watch():
+            self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_pinger_started_late_takes_over_a_retried_bell(self):
         """A sandboxed sender keeps retrying without Herdr; the pinger starts while the box is busy; then the box clears."""
+        self.hold_clock()
         self.cfg["agents"]["a"]["bell_s"] = 1
         self.state["screen"] = box("draft")
         self.save()
         self.ok("send", "--to", "a", "--from", "b", "hi", env={"PATH": "/usr/bin:/bin"})
-        time.sleep(2.5)
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
-            time.sleep(3)
+        pending = self.root / "a/pending_bell"
+        self.retry(pending)
+        self.assertIn("normal 1", (self.root / "a/bell_wanted").read_text())
+        with self.watch():
+            self.assertTrue(self.wait_for(lambda: "RELAY:" in self.ping_log.read_text()))
+            self.advance_to_bell(self.bell_due(pending))
+            self.assertTrue(self.wait_for(lambda: self.ping_log.read_text().count("RELAY:") == 2))
             self.assertEqual(self.bells(), [])
             self.state["screen"] = box()
             self.save()
-            end = time.time() + 15
-            while not self.bells() and time.time() < end:
-                time.sleep(0.2)
-            self.assertEqual(len(self.bells()), 1)
-        finally:
-            p.terminate()
-            p.wait(5)
+            self.advance_to_bell(self.bell_due(pending))
+            self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_urgent_does_not_wait_for_a_normal_bell(self):
+        self.hold_clock()
         self.cfg["agents"]["a"]["urgent_s"] = 2
         self.save()
         (self.root / "a").mkdir()
-        (self.root / "a/last_bell").write_text(str(time.time()))
+        (self.root / "a/last_bell").write_text(str(self.now))
         self.send()
         self.ok("send", "--to", "a", "--from", "t", "--urgent", "now")
         waiting = {p.name for p in (self.root / "a").glob("pending_*")}
         self.assertEqual(waiting, {"pending_bell", "pending_urgent"}, "the pinger must see which one is urgent, should it have to ring it")
-        end = time.time() + 8
-        while not self.bells() and time.time() < end:
-            time.sleep(0.2)
-        self.assertEqual(len(self.bells()), 1)
+        urgent = self.bell_due(self.root / "a/pending_urgent")
+        self.assertLess(urgent, self.bell_due(self.root / "a/pending_bell"))
+        self.advance_to_bell(urgent)
+        self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_urgent_that_cannot_ring_does_not_cancel_a_normal_bell(self):
+        self.hold_clock()
         self.cfg["agents"]["a"].update(bell_s=5, urgent_s=2)
         self.save()
         (self.root / "a").mkdir()
-        (self.root / "a/last_bell").write_text(str(time.time()))
+        (self.root / "a/last_bell").write_text(str(self.now))
         self.send()
         self.ok("send", "--to", "a", "--from", "b", "--urgent", "now", env={"PATH": "/usr/bin:/bin"})
-        end = time.time() + 15
-        while not self.bells() and time.time() < end:
-            time.sleep(0.2)
-        self.assertEqual(len(self.bells()), 1)
+        self.retry(self.root / "a/pending_urgent")
+        self.assertEqual(self.bells(), [])
+        self.advance_to_bell(self.bell_due(self.root / "a/pending_bell"))
+        self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_a_damaged_or_future_stamp_does_not_stop_the_bells(self):
         (self.root / "a").mkdir()
@@ -258,22 +251,15 @@ class Doorbell(Bus):
             shutil.rmtree(self.root / "a", ignore_errors=True)
             (self.root / "a").mkdir()
             plant(self.root / "a/last_bell")
-            self.assertIn("ordinary file", self.run_bus("send", "--to", "a", "--from", "b", "hi", timeout=10).stderr)
+            self.assertIn("ordinary file", self.run_bus("send", "--to", "a", "--from", "b", "hi").stderr)
         self.assertEqual(self.bells(), [])
 
     def test_pinger_rings_for_a_bell_whose_process_is_gone(self):
         self.ok("send", "--to", "a", "--from", "t", "--no-bell", "hi")
         (self.root / "a/pending_urgent").write_text(str(time.time() - 31))
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
-            end = time.time() + 8
-            while not self.bells() and time.time() < end:
-                time.sleep(0.1)
-            self.assertEqual(len(self.bells()), 1)
+        with self.watch():
+            self.assertEqual(len(self.wait_for(self.bells)), 1)
             self.assertFalse((self.root / "a/pending_urgent").exists())
-        finally:
-            p.terminate()
-            p.wait(5)
 
     def test_sender_without_herdr_leaves_the_bell_to_the_pinger(self):
         """Codex's sandbox: files work, Herdr's socket does not."""
@@ -282,34 +268,26 @@ class Doorbell(Bus):
         (blocked / "herdr").write_text("#!/bin/sh\nexit 1\n")
         (blocked / "herdr").chmod(0o755)
         env = {"PATH": f"{blocked}:/usr/bin:/bin"}
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "30"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
-            end = time.time() + 10
-            while not (self.root / "pinger.json").exists() and time.time() < end:
-                time.sleep(0.1)
+        with self.watch():
+            self.assertTrue(self.wait_for((self.root / "pinger.json").exists))
             self.assertIn("the pinger rings the bell", self.ok("send", "--to", "a", "--from", "b", "hi", env=env))
-            end = time.time() + 5
-            while not self.bells() and time.time() < end:
-                time.sleep(0.1)
-            self.assertEqual(len(self.bells()), 1)
+            self.assertEqual(len(self.wait_for(self.bells)), 1)
             self.assertFalse((self.root / "a/bell_wanted").exists())
-        finally:
-            p.terminate()
-            p.wait(5)
 
     def test_deferred_bell_rings_once_box_clears(self):
+        self.hold_clock()
         self.cfg["agents"]["a"]["bell_s"] = 1
         self.state["screen"] = box("draft")
         self.save()
         self.send()
-        time.sleep(2.5)
+        pending = self.root / "a/pending_bell"
+        self.retry(pending)
+        self.retry(pending)
         self.assertEqual(self.bells(), [])
         self.state["screen"] = box()
         self.save()
-        end = time.time() + 8
-        while not self.bells() and time.time() < end:
-            time.sleep(0.2)
-        self.assertEqual(len(self.bells()), 1)
+        self.advance_to_bell(self.bell_due(pending))
+        self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_retries_are_bounded(self):
         self.state["screen"] = box("draft")

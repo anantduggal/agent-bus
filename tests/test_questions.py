@@ -4,10 +4,9 @@ import json
 import shlex
 import subprocess
 import sys
-import time
 import unittest
 
-from harness import HERE_SCREENS, Bus, agent
+from harness import HERE_SCREENS, WAIT_S, Bus, agent
 
 PERMISSION = (HERE_SCREENS / "claude-permission.ansi").read_text()
 QUESTION = (HERE_SCREENS / "claude-question.ansi").read_text()
@@ -45,7 +44,7 @@ class Asking(Bus):
     def python(self, code):
         load = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); ")
-        r = subprocess.run([sys.executable, "-B", "-c", load + code, str(self.tool)], capture_output=True, text=True, env=self.env, timeout=30)
+        r = subprocess.run([sys.executable, "-B", "-c", load + code, str(self.tool)], capture_output=True, text=True, env=self.env, timeout=WAIT_S)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -360,12 +359,14 @@ class Questions(Asking):
     def test_wait_ends_with_new_mail(self):
         p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
+        self.assertTrue(self.wait_for(lambda: "True" in self.python("print(m.someone_waits('boss'))")))
         with self.assertRaises(subprocess.TimeoutExpired):
             p.wait(1.5)
         self.assertIn("boss True", self.python("print('boss', m.someone_waits('boss'))"))
         self.ok("send", "--to", "boss", "--from", "a", "hi")
-        self.assertEqual(p.wait(10), 0)
+        self.assertEqual(p.wait(WAIT_S), 0)
         self.assertRegex(p.stdout.read(), "1 unread for boss from a.*start this wait again")
         self.assertIn("1 unread for boss", self.ok("wait", "--me", "boss"))
 
@@ -378,22 +379,15 @@ class Questions(Asking):
         self.assertIn("wait --me boss", self.ok("read", "--me", "boss").splitlines()[-1])
         self.assertNotIn("nobody waits", self.ok("read", "--me", "a"), "a has a pane, where bells ring")
         p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.DEVNULL)
-        self.addCleanup(p.wait)
+        self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
-        end = time.time() + 10
-        while time.time() < end and "True" not in self.python("print(m.someone_waits('boss'))"):
-            time.sleep(0.2)
+        self.assertTrue(self.wait_for(lambda: "True" in self.python("print(m.someone_waits('boss'))")))
         self.assertNotIn("nobody waits", self.ok("read", "--me", "boss"))
 
     def test_the_watching_pinger_raises(self):
         self.block()
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "g", "--watch", "60"], env=self.env, stdout=subprocess.DEVNULL)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.terminate)
-        end = time.time() + 12
-        while time.time() < end and not self.inbox("boss"):
-            time.sleep(0.2)
-        self.assertIn("is stuck on a dialog", str(self.inbox("boss")))
+        with self.watch(every=60):
+            self.assertIn("is stuck on a dialog", str(self.wait_for(lambda: self.inbox("boss"))))
 
 
 if __name__ == "__main__":

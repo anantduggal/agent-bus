@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 
-from harness import Bus
+from harness import WAIT_S, Bus
 
 
 class Events(Bus):
@@ -275,6 +275,7 @@ class Follow(Events):
         self.assertEqual(self.news(), {"a": ["task T1 done. Open now: your T2"]})
 
     def test_ten_changes_ring_once_now_and_once_later(self):
+        self.hold_clock()
         self.add("lead")
         self.follow("a", "T1")
         for i in range(5):
@@ -294,30 +295,35 @@ class Follow(Events):
         self.tool.write_text(source.replace("JOIN_S = 20 ", f"JOIN_S = {join_s} "))
 
     def test_notices_close_together_are_one_bell(self):
+        self.hold_clock()
         self.quick(3)
         self.follow("a", "topic:x")
         for i in range(4):
             out = self.ok("publish", "topic:x", "--from", "b", f"n{i}")
         self.assertIn("joined with the last notice", out)
         self.assertEqual((len(self.inbox("a")), len(self.bells())), (4, 1))
+        pending = self.root / "a/pending_notice"
+        self.advance_to_bell(self.bell_due(pending))
         self.assertTrue(self.wait_for(lambda: len(self.bells()) == 2))
         self.assertIn("4 unread for a", self.bells()[1][-1])
         self.ok("publish", "topic:x", "--from", "b", "right after the joined bell")
         self.assertEqual(len(self.bells()), 2, "a joined bell starts a new wait")
         self.ok("read", "--me", "a")
-        self.assertTrue(self.wait_for(lambda: not (self.root / "a/pending_notice").exists()))
-        time.sleep(1)
+        self.advance_to_bell(self.bell_due(pending))
+        self.assertTrue(self.wait_for(lambda: not self.sleepers()))
+        self.assertFalse(pending.exists())
         self.assertEqual(len(self.bells()), 2, "read in the meantime: no bell")
 
     def test_a_joined_bell_keeps_to_the_bell_interval(self):
+        self.hold_clock()
         self.quick(1)
         self.cfg["agents"]["a"]["bell_s"] = 600
         self.save()
         self.follow("a", "topic:x")
         for _ in range(3):
             self.ok("publish", "topic:x", "--from", "b", "x")
-        self.assertTrue(self.wait_for((self.root / "a/pending_bell").exists))
-        self.assertGreater(float((self.root / "a/pending_bell").read_text()), time.time() + 500)
+        self.advance_to_bell(self.bell_due(self.root / "a/pending_notice"))
+        self.assertGreater(self.wait_for(lambda: self.bell_due(self.root / "a/pending_bell")), self.now + 500)
         self.assertEqual(len(self.bells()), 1)
 
     def test_messages_and_urgent_notices_are_never_joined(self):
@@ -344,7 +350,7 @@ class Follow(Events):
         self.quick(60)
         self.follow("a", "topic:x")
         ps = [subprocess.Popen([sys.executable, str(self.tool), "publish", "topic:x", "--from", "b", str(i)], env=self.env, stdout=subprocess.DEVNULL) for i in range(4)]
-        self.assertEqual([p.wait(20) for p in ps], [0] * 4)
+        self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 4)
         self.assertEqual((len(self.bells()), len(self.inbox("a"))), (1, 4))
 
     def test_two_notices_at_the_same_moment_do_not_both_ring(self):
@@ -362,7 +368,7 @@ class Follow(Events):
             print(bus.join_notice("a"))
         """
         ps = [subprocess.Popen([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
-        waits = sorted(int(p.communicate(timeout=20)[0]) for p in ps)
+        waits = sorted(int(p.communicate(timeout=WAIT_S)[0]) for p in ps)
         self.assertEqual(waits[0], 0)
         self.assertGreater(waits[1], 0)
 
@@ -378,12 +384,8 @@ class Follow(Events):
         self.quick(60)
         self.ok("send", "--to", "a", "--from", "b", "--no-bell", "hi")
         (self.root / "a/pending_notice").write_text(str(time.time() - 40))
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "b", "--watch", "60"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
+        with self.watch("b", 60):
             self.assertTrue(self.wait_for(self.bells))
-        finally:
-            p.terminate()
-            p.wait(5)
         self.assertFalse((self.root / "a/pending_notice").exists())
 
     def test_topics(self):
@@ -412,7 +414,7 @@ class Follow(Events):
 
     def publish_commit(self, folder, *args):
         return subprocess.run([sys.executable, str(self.tool), "publish", "--from", "lead", "commit", *args], cwd=folder, capture_output=True, text=True,
-                              env={**self.env, "PATH": self.env["PATH"] + ":" + os.environ["PATH"]}, timeout=20)
+                              env={**self.env, "PATH": self.env["PATH"] + ":" + os.environ["PATH"]}, timeout=WAIT_S)
 
     def test_a_commit_tells_whoever_follows_what_it_changed(self):
         repo = self.dir / "shop"

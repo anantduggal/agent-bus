@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import Bus
+from harness import WAIT_S, Bus
 
 EXPECTED = Path(__file__).resolve().parent / "expected"
 CASES = {"long_interval": (600, 0), "no_interval": (0, 0), "prompt_fails": (0, 4)}  # bell_s, exit code of `herdr agent prompt`
@@ -195,13 +195,13 @@ class Commands(Bus):
                 p.wait(1.5)
             self.cfg["agents"]["d"] = {"pane": None}
             self.save()
-        self.assertEqual(p.wait(20), 0)
+        self.assertEqual(p.wait(WAIT_S), 0)
         self.assertEqual(sorted(json.loads((self.root / "config.json").read_text())["agents"]), ["a", "b", "boss", "c", "d"])
 
     def test_many_join_at_once(self):
         env = {**self.env, "AGENT_BUS_ROOT": str(self.dir / "new")}
         ps = [subprocess.Popen([sys.executable, str(self.tool), "join", f"a{i}", "--group", "team"], env=env, stdout=subprocess.DEVNULL) for i in range(6)]
-        self.assertEqual([p.wait(20) for p in ps], [0] * 6)
+        self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 6)
         cfg = json.loads((self.dir / "new/config.json").read_text())
         self.assertEqual((len(cfg["agents"]), len(cfg["groups"]["team"])), (6, 6))
 
@@ -261,17 +261,11 @@ class Commands(Bus):
         target = self.dir / "target"
         target.write_text("precious")
         (self.root / "a").mkdir()
-        p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "a", "--watch", "1"], env=self.env, stdout=subprocess.DEVNULL)
-        try:
+        with self.watch("a", 1) as p:
             (self.root / f"a/ping.json.{p.pid}.tmp").symlink_to(target)
             (self.root / f"pinger.json.{p.pid}.tmp").symlink_to(target)
-            end = time.time() + 10
-            while not (self.root / "pinger.json").exists() and time.time() < end:
-                time.sleep(0.1)
+            self.assertTrue(self.wait_for((self.root / "pinger.json").exists))
             self.assertTrue((self.root / "a/ping.json").exists())
-        finally:
-            p.terminate()
-            p.wait(5)
         self.assertEqual(target.read_text(), "precious")
 
     def test_file_created_by_two_at_once_is_opened_again(self):
@@ -344,7 +338,7 @@ class Commands(Bus):
                         (self.root / "a/last_bell").write_text(str(time.time()))
                     outside.write_text("precious")
                     plant(self.root / name)
-                    r = self.run_bus(*command, timeout=10)
+                    r = self.run_bus(*command)
                     if name != "a/ping.json":  # that one is replaced, never written through
                         self.assertIn("ordinary file", r.stdout + r.stderr)
                     self.assertEqual(outside.read_text(), "precious")

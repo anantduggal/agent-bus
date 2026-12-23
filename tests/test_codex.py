@@ -1,7 +1,4 @@
 """Codex is woken by its own command, `codex queue`; a typed line in its Herdr pane is the second way."""
-import signal
-import subprocess
-import sys
 import time
 
 from harness import Bus, box
@@ -104,16 +101,8 @@ class Codex(Bus):
         self.save()
         self.assertIn("bell rung on w1:p2", self.send(to="b"))
 
-    def sleepers(self):
-        out = subprocess.run(["ps", "-ww", "-axo", "command="], capture_output=True, text=True).stdout
-        return [x for x in out.splitlines() if f"{self.tool.parent.name}/agent-bus bell" in x]
-
     def due(self):
-        p = self.root / "cx/pending_bell"
-        try:
-            return float(p.read_text() or 0)
-        except FileNotFoundError:
-            return 0
+        return self.bell_due(self.root / "cx/pending_bell")
 
     def one_late_bell(self):
         # The queue records a call before the short-lived bell has started its replacement.
@@ -137,10 +126,9 @@ class Codex(Bus):
                     before = len(self.queued())
                     due = self.due()
                     self.assertTrue(self.now < due < self.now + 60, due)
-                    self.assertTrue(self.wait_for((self.dir / f"started-{due}").exists))
-                    self.set_clock(due)
-                    self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > self.now + 60, 12))
-                self.assertTrue(self.wait_for(self.one_late_bell, 6), self.sleepers())
+                    self.advance_to_bell(due)
+                    self.assertTrue(self.wait_for(lambda: len(self.queued()) > before or self.due() > self.now + 60))
+                self.assertTrue(self.wait_for(self.one_late_bell), self.sleepers())
 
     def test_a_queue_that_fails_once_is_tried_again(self):
         """Its database is locked, or Codex is being updated: also when it is a late bell, which has taken the place of the one before."""
@@ -246,14 +234,9 @@ class Codex(Bus):
         self.state.update(codex_exit=0)
         self.save()
         before = len(self.queued())
-        ping = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", "cx", "--watch", "60"], env=self.env, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(ping.stdout.close)
-        self.addCleanup(ping.wait)
-        self.addCleanup(ping.send_signal, signal.SIGTERM)
-        end = time.time() + 12
-        while len(self.queued()) == before and time.time() < end:
-            time.sleep(0.1)
-        self.assertEqual(len(self.queued()), before + 1)
+        with self.watch("cx", 60):
+            self.assertTrue(self.wait_for(lambda: len(self.queued()) > before))
+            self.assertEqual(len(self.queued()), before + 1)
 
     def test_no_codex_command(self):
         self.join()
@@ -293,9 +276,10 @@ class Codex(Bus):
         self.assertEqual(self.queued(), [])
 
     def last(self, name, ago):
-        (self.root / name / "last_bell").write_text(str(time.time() - ago))
+        (self.root / name / "last_bell").write_text(str(self.now - ago))
 
     def test_the_next_message_does_not_wait_ten_minutes(self):
+        self.hold_clock()
         self.join()
         self.send()
         self.assertIn("bell held (last", self.send(), "messages of one moment share a line")
@@ -304,6 +288,7 @@ class Codex(Bus):
         self.assertEqual(len(self.queued()), 2)
 
     def test_a_pause_that_was_set_counts(self):
+        self.hold_clock()
         self.join()
         self.cfg["agents"]["cx"]["bell_s"] = 100
         self.save()
@@ -312,6 +297,7 @@ class Codex(Bus):
         self.assertIn("bell held (last 9", self.send())
 
     def test_nothing_is_typed_before_its_time_when_a_line_still_waits(self):
+        self.hold_clock()
         self.in_pane()
         del self.cfg["agents"]["b"]["bell_s"]
         self.state["codex_busy"] = True
@@ -322,6 +308,7 @@ class Codex(Bus):
         self.assertEqual((len(self.queued()), self.bells()), (1, []))
 
     def test_a_sandboxed_sender_hands_over_at_once_also_after_a_bell(self):
+        self.hold_clock()
         self.in_pane()
         del self.cfg["agents"]["b"]["bell_s"]
         self.state.update(codex_exit=1, codex_says=BARRED)

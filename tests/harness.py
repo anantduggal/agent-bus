@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 
@@ -16,6 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 TOOL = Path(os.environ.get("AGENT_BUS_TOOL", REPO / "agent-bus")).resolve()
 RULE = "─" * 40
 HERE_SCREENS = Path(__file__).resolve().parent / "screens"
+WAIT_S = 60  # A ceiling on waiting for a process, independent of the tool's clock.
 
 FAKE = r'''#!%s
 import json, os, sys
@@ -101,7 +103,7 @@ class Bus(unittest.TestCase):
         self.root.mkdir()
         self.tool = self.dir / "agent-bus"
         shutil.copy(TOOL, self.tool)
-        self.addCleanup(self.stop_deferred, self.tool)
+        self.addCleanup(self.stop_deferred)
         bins = self.dir / "bin"
         bins.mkdir()
         (self.dir / "home").mkdir()
@@ -134,17 +136,48 @@ class Bus(unittest.TestCase):
         temp.replace(self.dir / "now")
 
     @staticmethod
-    def stop_deferred(tool):
-        """Deferred bells sleep in their own process; stop only this test's, found by its unique folder."""
-        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if str(tool.parent.name) + "/agent-bus bell" in line:
-                try:
-                    os.kill(int(line.split()[0]), signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+    def bell_due(path):
+        try:
+            return float(path.read_text() or 0)
+        except FileNotFoundError:
+            return 0
 
-    def run_bus(self, *args, stdin=None, env=None, timeout=20, cwd=None):
+    def advance_to_bell(self, due):
+        self.assertGreater(due, self.now)
+        self.assertTrue(self.wait_for((self.dir / f"started-{due}").exists), f"bell due at {due} did not start")
+        self.set_clock(due)
+
+    def sleepers(self):
+        out = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, timeout=WAIT_S, check=True).stdout
+        return [x for x in out.splitlines() if f"{self.tool.parent.name}/agent-bus bell" in x]
+
+    def stop_deferred(self):
+        """Deferred bells sleep in their own process; stop only this test's, found by its unique folder."""
+        for line in self.sleepers():
+            try:
+                os.kill(int(line.split()[0]), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    @contextmanager
+    def watch(self, to="g", every=30):
+        """Keep the pinger's flushed log readable while the test waits for a pass."""
+        self.ping_log = self.dir / "ping.log"
+        with self.ping_log.open("w") as log:
+            p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", to, "--watch", str(every)],
+                                 env=self.env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield p
+        finally:
+            p.terminate()
+            try:
+                p.wait(WAIT_S)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(WAIT_S)
+                raise
+
+    def run_bus(self, *args, stdin=None, env=None, timeout=WAIT_S, cwd=None):
         return subprocess.run([sys.executable, str(self.tool), *args], capture_output=True, text=True, input=stdin,
                               env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
 
@@ -168,11 +201,11 @@ class Bus(unittest.TestCase):
         p = self.root / name / "inbox.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines() if x[:1] not in ("", "#")] if p.exists() else []
 
-    def wait_for(self, what, seconds=15):
-        end = time.time() + seconds
+    def wait_for(self, what, seconds=WAIT_S):
+        end = time.monotonic() + seconds
         while True:
             seen = what()
-            if seen or time.time() >= end:
+            if seen or time.monotonic() >= end:
                 return seen
             time.sleep(0.1)
 

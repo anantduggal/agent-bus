@@ -5,7 +5,7 @@ import sys
 import time
 import unittest
 
-from harness import agent, cases
+from harness import WAIT_S, agent, cases
 from test_direct import ONE, Session
 from test_questions import PERMISSION, QUESTION, Asking
 
@@ -130,7 +130,7 @@ class Dialogs(Asking):
         both = [subprocess.Popen([sys.executable, "-B", str(self.tool), "answer", "Q1", "--from", "boss", c], env=self.env, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True) for c in ("blue", "red")]
         for p in both:
-            p.communicate(timeout=20)
+            p.communicate(timeout=WAIT_S)
         self.assertEqual(sorted(p.returncode for p in both), [0, 1])
         self.assertEqual((len(self.keys()), len(self.claude.got)), (1, 1))
 
