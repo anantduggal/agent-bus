@@ -208,6 +208,7 @@ PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
 BARRED = "this shell may not connect to its session"
 STILL_QUEUED = "an earlier line still waits in its Codex session: it is at work, or closed"
+QUEUED_FOR_TURN = "bell queued in its Codex session: it reads its mail when its turn ends"
 QUEUE_S = 5  # between two lines queued in a Codex session; while one waits there, no other goes in anyway
 STEER_ORDINARY = True  # Urgent mail always goes into the running turn.
 LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
@@ -1242,7 +1243,12 @@ def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
             return "mail already read"
         state = codex_state(call, session)
         if state == "notLoaded":
-            return "bell queued for the Codex chat when it resumes"
+            # A private Codex window can hold a chat that the shared daemon does not serve.
+            try:
+                writer = chat_writer(session_file("codex", session))
+            except NO_ANSWER:
+                return "bell queued in its Codex session"
+            return QUEUED_FOR_TURN if writer is not None else "bell queued for the Codex chat when it resumes"
         if not note["steer"]:
             return "bell queued in its Codex session for the next turn"
         if state == "idle" and "refused" in note:
@@ -1436,7 +1442,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
                 write_file(agent_dir(name) / "last_bell", str(time.time()))
                 if defer and held < QUEUE_TRIES - 1:  # queued is not read, and a closed session takes lines too: look again
                     defer_bell(name, int(max(wait_s, LOOK_AGAIN_S)) + 1, held + 1, urgent)
-                return "bell queued in its Codex session: it reads its mail when its turn ends"
+                return QUEUED_FOR_TURN
             problem = problem if typed_first else queued
     if not pane:
         if not codex and not problem and not (problem := ring_session(name, text)):

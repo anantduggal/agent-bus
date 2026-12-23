@@ -15,6 +15,9 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ('live: private window', 'QUEUED_FOR_TURN if writer is not None else', 'QUEUED_FOR_TURN if False else', ['test_another_codex_process_holds_the_running_chat']),
+    ('live: chat released', 'QUEUED_FOR_TURN if writer is not None else', 'QUEUED_FOR_TURN if True else', ['test_closed_window_keeps_the_bell_until_read']),
+    ('live: hidden writer', '                return "bell queued in its Codex session"\n', '                return QUEUED_FOR_TURN\n', ['test_hidden_writer_does_not_prove_a_window_closed']),
     ('live: active mail enters this turn', 'if steer and state == "active":\n                    submitting = True', 'if False:\n                    submitting = True', ['test_ordinary_mail_steers_the_running_turn']),
     ('live: read resets the interval', 'if passed < wait_s and not codex:', 'if passed < wait_s:', ['test_read_ends_the_burst_without_a_timer']),
     ('live: one bell until read', 'if note.get("cursor") == at and "client" not in note and defer and not urgent:', 'if False:', ['test_read_ends_the_burst_without_a_timer']),

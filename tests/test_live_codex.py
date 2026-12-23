@@ -115,11 +115,29 @@ class LiveCodex(SessionBus):
 
     def test_closed_window_keeps_the_bell_until_read(self):
         self.state = "idle"
+        self.bus["writers"] = lambda path: []
         self.ticks = [lambda: setattr(self, "state", "notLoaded")]
-        self.send()
+        self.assertIn("when it resumes", self.send())
         self.assertEqual((len(self.queue), self.seen), (1, []))
         self.command("read", "--me", "b")
         self.assertFalse(self.queue)
+
+    def test_another_codex_process_holds_the_running_chat(self):
+        self.state = "notLoaded"
+        self.event("task_started", "private")
+        self.assertEqual(self.states()["b"], "working")
+        result = self.send()
+        self.assertEqual((len(self.queue), self.starts), (1, []))
+        self.assertIn("when its turn ends", result)
+        self.assertNotIn("resumes", result)
+
+    def test_hidden_writer_does_not_prove_a_window_closed(self):
+        self.state = "notLoaded"
+        self.bus["writers"] = Mock(side_effect=PermissionError)
+        result = self.send()
+        self.assertEqual((len(self.queue), self.starts), (1, []))
+        self.assertIn("queued", result)
+        self.assertNotRegex(result, "resumes|when its turn ends|closed")
 
     def test_no_resubmit_when_the_server_drops_the_reply(self):
         def lost(method, **params):
