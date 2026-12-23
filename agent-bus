@@ -122,8 +122,8 @@ the one in the pane that Herdr calls by the agent's name, else the one of join -
 does not document: should an update change it, send says so and the bell rings instead. Text from files in the bus folder, such as
 a task's title, never goes this way. For an agent with no pane that ran join --here, a bell is one line put into that session.
 A bell for Codex is one line put into its session with `codex queue`, never the message, since Codex takes it for its user's
-words. It runs when the turn ends. The session is the one Herdr shows for the agent's name, else the one of join. Typing in a
-Herdr pane is the second way there, and the first for urgent mail.
+words. It runs when the turn ends. Only the chat registered by join can receive it. An explicit Herdr pane can receive a typed
+bell when the chat closes or cannot take a line, and gets the first try for urgent mail.
 Other bells need Herdr (herdr.dev). Such a bell is one short line typed into the recipient's pane, never the message itself, and
 only when the bell interval has passed. It is held while the input box holds text or a dialog is open, and tried again up to
 30 times. Claude Code and Codex boxes are read; any other agent's bell is held only while its pane is focused or shows a
@@ -141,7 +141,7 @@ $AGENT_BUS_SWARM is optional: a command that reports context, cost and subagents
 never reminded. It is not a config.json setting on purpose: a sandboxed agent may write there, and must not choose a command
 that others run.
 
-NAME can be left out in a session that ran join NAME --here, in an agent's Herdr pane, and where $AGENT_BUS_NAME is set. Typed in
+NAME can be left out after join NAME --here, in a non-Codex agent's Herdr pane, and where $AGENT_BUS_NAME is set. Typed in
 a terminal of your own you are "you". Times ending in Z are UTC; the ping log uses local time.
 """
 
@@ -230,6 +230,7 @@ ASK_AGAIN_S = (300, 900)  # repeat a question, or an answer that was not read: f
 STUCK_LOOK_S = 5  # how often the pinger looks for dialogs; it raises one that it sees twice
 PING_TASK_AGE_S = 600  # leave a task alone this long after it was added or updated
 PING_IDLE_S = 300  # the agent must have been idle without a break this long
+LET_GO_S = 120  # allow for Codex to release the previous chat's log after /new
 HUNG_S = 1800  # no sign of life in a session at work for this long: it hangs. Longest wait for a model seen in turns that went on: 8 minutes
 SILENT_S = 600  # requests to a model that fail for this long, or a last reminder without effect for this long, are told to the orchestrator
 SESSION_BLOCK = 1 << 18  # how much of the end of a session's file is read first
@@ -498,7 +499,7 @@ def cmd_join(args) -> None:
     if args.codex and not SESSION_ID.fullmatch(args.codex):
         sys.exit(f"{args.codex!r} is not the id of a Codex session (in it: echo $CODEX_THREAD_ID)")
     here, kind = (args.codex or claude or codex, "codex" if args.codex or not claude else "here") if args.here or args.codex else ("", "")
-    named = [a.get("name") for a in (herdr_agents() or {}).values() if (a.get("agent_session") or {}).get("value") == here] if here else []
+    named = [a.get("name") for a in (herdr_agents() or {}).values() if (a.get("agent_session") or {}).get("value") == here] if kind == "here" else []
     if in_herdr := next((other for other in named if other not in (None, name)), None):  # it would get the mail of both
         sys.exit(f"Herdr calls this session {in_herdr}: agent-bus join {in_herdr} --here, or rename it in Herdr first")
     for pane in filter(None, (args.pane, args.quiet_pane)):
@@ -550,9 +551,10 @@ def cmd_join(args) -> None:
         print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
     if here:
         identity = None
-        with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
-            _, mark = claude_activity(name, here, process_tree()) if kind == "here" else codex_activity(here, process_tree())
-            identity = [here, *mark[:2]]
+        if kind == "here":
+            with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+                _, mark = claude_activity(name, here, process_tree())
+                identity = [here, *mark[:2]]
         try:
             with local_change("local.json") as local:
                 for key in ("here", "codex"):  # an agent has one session, and a session one agent
@@ -573,7 +575,7 @@ def cmd_join(args) -> None:
         if args.quiet_pane not in (None, "none") or not args.quiet_pane and name in read_local("local.json").get("quiet", {}):
             pass  # the last lines say what that means
         elif kind == "codex":
-            print(f"mail wakes this Codex session, also without Herdr. In a new session: {this_command()} join {name} --here"
+            print(f"Mail follows this chat because several chats can share one Codex process. After /new, run {this_command()} join {name} --here"
                   if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex shows no session with this id, so mail may not wake it")
         else:
             print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
@@ -581,8 +583,10 @@ def cmd_join(args) -> None:
             print(f"NOW start this in the background, for mail from Codex, whose sandbox keeps it out of here: {this_command()} wait --me {name}\n"
                   "when it ends: read your mail, do what it asks, start it again")
     if args.quiet_pane:
-        session = ((herdr_agents() or {}).get(args.quiet_pane, {}).get("agent_session") or {}).get("value")
+        row = (herdr_agents() or {}).get(args.quiet_pane, {})
+        session = (row.get("agent_session") or {}).get("value") if row.get("agent") != "codex" else None
         with local_change("local.json") as local:
+            session = local.get("codex", {}).get(name) or session
             quiet = local.setdefault("quiet", {})
             quiet.pop(name, None)
             if args.quiet_pane != "none":
@@ -593,7 +597,7 @@ def cmd_join(args) -> None:
             print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session else
                   ". CHECK the pane id: Herdr shows no agent session there"))
     quiet = name in read_local("local.json").get("quiet", {})
-    bells = ("bells are queued in its Codex session" if codex_session(name)[0] else
+    bells = ("bells are queued in its Codex session" if codex_session(name) else
              f"bells ring in pane {agent['pane']}" if agent.get("pane") else
              "nothing is put into its session, because a person chats there" if quiet and registered(name) else
              "bells are put into its session" if registered(name) else "no pane, so no bells")
@@ -609,10 +613,11 @@ def sessions_here() -> tuple[str, str]:
 
 def name_here() -> str:
     """Who runs this command without saying a name. Every session around it must be registered, all under one name: an agent may start
-    another one, and that must not speak for it. A Herdr pane speaks where no session is around, or for the very session that Herdr
+    another one, and that must not speak for it. A Herdr pane speaks where no session is around, or for the Claude Code session that Herdr
     shows in it, if its agent registered none. Else whoever types at a terminal is a person, and an agent must say its name."""
     around = [(key, session) for key, session in zip(("here", "codex"), sessions_here()) if session]
-    local, pane = read_local("local.json"), os.environ.get("HERDR_PANE_ID")
+    local = read_local("local.json")
+    pane = None if any(key == "codex" for key, _ in around) else os.environ.get("HERDR_PANE_ID")
     names = [next((name for name, its in local.get(key, {}).items() if its == session), None) for key, session in around]
     owner = next((name for name, agent in config()["agents"].items() if pane and agent.get("pane") == pane), None)
     if not around:
@@ -902,7 +907,13 @@ def ask_herdr(*args: str, timeout: int = 10) -> subprocess.CompletedProcess:
 def herdr_agents() -> dict[str, dict] | None:
     """Herdr's agents by pane id, or None when Herdr cannot be asked."""
     try:
-        return {a["pane_id"]: a for a in json.loads(ask_herdr("agent", "list").stdout)["result"]["agents"]}
+        rows = json.loads(ask_herdr("agent", "list").stdout)["result"]["agents"]
+        # A shared Codex server can report another chat in this pane. Never attach its state to a different log.
+        for row in rows:
+            session = row.get("agent_session") or {}
+            if row.get("agent") == "codex" or session.get("agent") == "codex":
+                row["agent_session"] = None
+        return {a["pane_id"]: a for a in rows}
     except NO_ANSWER:
         return None
 
@@ -1102,7 +1113,13 @@ def ring_session(name: str, text: str) -> str:
 
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
     pane, passed = agent.get("pane"), time.time() - last_bell(name)
-    codex, problem = codex_session(name)
+    codex, problem = codex_session(name), ""
+    if codex and pane:  # Without a pane Codex keeps the queued line until this chat resumes.
+        try:
+            if not chat_writer(session_file("codex", codex)):
+                codex, problem = "", "the joined chat is closed, its mail waits"
+        except NO_ANSWER:
+            codex, problem = "", BARRED if any(sessions_here()) else "cannot verify the joined chat"
     barred = False  # by a sandbox around this shell, whatever the next way then says
     # A queued line waits until the turn ends and leaves the input box alone; a typed one comes at the next step.
     typed_first = bool(pane) and (urgent or not codex)
@@ -1209,18 +1226,16 @@ def claude_sessions() -> dict[str, dict]:
     return found
 
 
-def own_session(name: str, key: str, usable) -> tuple[str, str]:
-    """The recipient's own session: the one in the pane that Herdr itself calls by its name, or the one it registered with join (kept
-    under `key`). config.json alone is not enough: whoever can write to the bus folder could point it at another agent. Second, why
-    there is none, when it had registered one. `usable` says whether a session, with Herdr's row of it, may be the one."""
+def claude_recipient(name: str, running: dict) -> tuple[str, str]:
+    """Claude Code names the session in its pane, or the agent can register one locally."""
     local = read_local("local.json")
     herdr, pane = herdr_agents() or {}, config()["agents"].get(name, {}).get("pane")
-    seen, own = herdr.get(pane) or {}, local.get(key, {}).get(name)
+    seen, own = herdr.get(pane) or {}, local.get("here", {}).get(name)
     in_pane = (seen.get("agent_session") or {}).get("value") if seen.get("name") == name else None
     if name in local.get("quiet", {}):
         return "", ""
     for session in (in_pane, own):
-        if session and usable(session, seen if session == in_pane else {}):
+        if session and session in running:
             at = next((p for p, a in herdr.items() if (a.get("agent_session") or {}).get("value") == session), "")
             if at and herdr[at].get("name") not in (None, name):  # renamed there since it registered
                 return "", f"Herdr calls the session it registered {herdr[at]['name']}"
@@ -1231,17 +1246,22 @@ def own_session(name: str, key: str, usable) -> tuple[str, str]:
 def session_of(name: str) -> tuple[dict | None, str]:
     """The recipient's running Claude Code session, or None and why."""
     running = claude_sessions()
-    session, why = own_session(name, "here", lambda session, _row: session in running)
+    session, why = claude_recipient(name, running)
     return running.get(session), why
 
 
-def codex_session(name: str) -> tuple[str, str]:
-    """The recipient's Codex session, or "" and why. Whether it is open cannot be seen."""
+def codex_session(name: str, *, for_bell: bool = True) -> str:
+    """Only a local join binds a Codex chat. Several windows can report the same pane to Herdr."""
+    local = read_local("local.json")
+    sid = local.get("codex", {}).get(name)
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return ""
+    if not for_bell:
+        return sid
     pane = config()["agents"].get(name, {}).get("pane")
-    seen = (herdr_agents() or {}).get(pane) or {}
-    if seen.get("name") == name and seen.get("agent") not in (None, "codex"):  # another program runs there now
-        return "", ""
-    return own_session(name, "codex", lambda session, row: bool(SESSION_ID.fullmatch(session)) and row.get("agent") in (None, "codex"))
+    if name in local.get("quiet", {}) or person_chats_in(quiet_panes(), pane or "", sid):
+        return ""
+    return sid
 
 
 def chat_file(session: str) -> Path | None:
@@ -1566,7 +1586,7 @@ def cmd_who(args) -> None:
     for name, agent in sorted(cfg["agents"].items()):
         pane, waiting = agent.get("pane") or "none", len(unread(name))
         live = sum(t["owner"] == name and t["status"] in LIVE for t in tasks)
-        queued = bool(codex_session(name)[0])
+        queued = bool(codex_session(name))
         seen = view_activity(name, agent.get("pane"), herdr, tree) if registered(name) else {}
         state = f" state={seen['agent_status']}" if seen.get("agent_status") else ""
         print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent, queued=queued)} urgent_s={bell_interval(agent, urgent=True, queued=queued and pane == 'none')} "
@@ -2873,13 +2893,12 @@ def codex_history(path: Path, sid: str) -> tuple[dict, int]:
     raise ValueError  # still only the parent's history
 
 
-def codex_activity(sid: str, tree: dict) -> tuple[str, list]:
+def codex_activity(sid: str, tree: dict, *, turn_only: bool = False) -> tuple[str, list]:
     """A writer can serve many windows. Only this chat's turn and command events say whether it is working."""
     path = session_file("codex", sid)
-    if path is None:
-        raise ValueError
-    writer, = writers(str(path))
-    pid = int(writer)
+    pid = chat_writer(path)
+    if pid is None:
+        return "gone", []
     start = tree[pid][2]
     began = utc(process_time(start))[:19]
     end = turn = None
@@ -2904,6 +2923,8 @@ def codex_activity(sid: str, tree: dict) -> tuple[str, list]:
                     raise ValueError
                 if current and end is None:
                     return "working", [pid, start, turn]
+                if turn_only:  # A background command can outlive its turn.
+                    return "idle", [pid, start, turn]
         if not current:
             snapshot = True  # A resumed session cannot inherit work from the previous process.
         if not snapshot and kind == "world_state":
@@ -2964,9 +2985,10 @@ def session_activity(name: str, herdr: dict, tree) -> dict:
     if (claude and codex or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid) or name in local.get("quiet", {})
             or person_chats_in(quiet_panes(), "", sid)):
         return unknown
-    for seen in herdr.values():
-        if (seen.get("agent_session") or {}).get("value") == sid and other_agent(name, seen):
-            return unknown
+    if claude:
+        for seen in herdr.values():
+            if (seen.get("agent_session") or {}).get("value") == sid and other_agent(name, seen):
+                return unknown
     saved = local.get("process", {}).get(name)
     try:
         processes = tree()
@@ -2976,7 +2998,7 @@ def session_activity(name: str, herdr: dict, tree) -> dict:
         status, mark = claude_activity(name, sid, processes) if claude else codex_activity(sid, processes)
     except NO_ANSWER + (AttributeError, IndexError):
         # A missing session file or an unreadable writer does not prove the process exited.
-        if not saved or saved[0] != sid:
+        if not claude or not saved or saved[0] != sid:
             return unknown
         _, pid, start = saved
         alive = processes[pid][2] == start if pid in processes else not is_gone(pid)
@@ -2999,6 +3021,7 @@ def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
     agents = config()["agents"]
     herdr, swarm = herdr_agents(), swarm_rows()
     tree = functools.cache(process_tree)
+    chats = read_local("local.json").get("codex", {})
     by_pane = {r["pane"]: r for r in swarm or [] if r.get("pane")}
     by_name = {r["name"]: r for r in swarm or [] if r.get("name")}
     tasks = list(board_load()["tasks"].values())
@@ -3008,7 +3031,8 @@ def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
         member = (by_pane.get(pane) if pane else by_name.get(name)) or {}
         if other_agent(name, member):
             member = {}
-        seen = view_activity(name, pane or member.get("pane"), herdr or {}, tree)
+        location = pane if name in chats else pane or member.get("pane")
+        seen = view_activity(name, location, herdr or {}, tree)
         state = seen.get("agent_status") or ("?" if herdr is None else "no pane")
         mine = [t for t in tasks if t["owner"] == name and t["status"] in LIVE]
         rows.append({"name": name, "pane": pane, "state": state, "context_pct": member.get("pct"), "usd": member.get("ours"),
@@ -3070,8 +3094,12 @@ def cmd_look(args) -> None:
         return
     session = seen.get("agent_session") or {}
     kind, sid = session.get("agent"), session.get("value")
-    if kind not in ("claude", "codex") or session.get("kind") != "id" or not sid:
-        sys.exit(f"Herdr has no Claude or Codex session id for {args.name}; accept Herdr's hook in that agent (Codex: /hooks) and restart it")
+    if seen.get("agent") == "codex":
+        kind, sid = "codex", codex_session(args.name, for_bell=False)
+        if not sid:
+            sys.exit(f"Run {this_command()} join {args.name} --here in that Codex chat to see its session.")
+    elif kind != "claude" or session.get("kind") != "id" or not sid:
+        sys.exit(f"Herdr has no Claude or Codex session id for {args.name}; accept Herdr's hook in that agent and restart it")
     try:
         if not args.open:
             sys.exit(subprocess.run(["zoe", "inspect", "--provider", kind, sid]).returncode)
@@ -3240,25 +3268,52 @@ def command_runs(program: str | None, session: str | None) -> bool:
     return False
 
 
-def writers(path: str) -> list[str]:
-    """The processes that hold this file open to write into it; others may only read it, as an editor or `tail -f` does."""
-    found = set()
+def file_users(path: str):
+    """Yield the pid and access mode of each open handle to this file."""
     if os.path.isdir("/proc"):
         for fd in glob.glob("/proc/[0-9]*/fd/*"):
             with contextlib.suppress(OSError, ValueError, StopIteration):
                 if os.path.realpath(fd) == path:
                     _, _, pid, _, number = fd.split("/")
-                    flags = next(line.split()[1] for line in open(f"/proc/{pid}/fdinfo/{number}") if line.startswith("flags:"))
-                    if int(flags, 8) & (os.O_WRONLY | os.O_RDWR):
-                        found.add(pid)
-        return sorted(found)
+                    with open(f"/proc/{pid}/fdinfo/{number}") as info:
+                        flags = next(line.split()[1] for line in info if line.startswith("flags:"))
+                    yield pid, bool(int(flags, 8) & (os.O_WRONLY | os.O_RDWR))
+        return
     pid = ""
-    for line in subprocess.run(["/usr/sbin/lsof", "-F", "pa", "--", path], capture_output=True, text=True, timeout=30).stdout.splitlines():
-        if line[0] == "p":
+    reply = subprocess.run(["/usr/sbin/lsof", "-F", "pa", "--", path], capture_output=True, text=True, timeout=30, check=True)
+    for line in reply.stdout.splitlines():
+        if line.startswith("p"):
             pid = line[1:]
-        elif line[0] == "a" and line[1:] in ("w", "u"):
-            found.add(pid)
-    return sorted(found)
+        elif line.startswith("a") and pid:
+            if line[1:] not in ("r", "w", "u"):
+                raise ValueError
+            yield pid, line[1:] != "r"
+
+
+def writers(path: str) -> list[str]:
+    """An empty list proves closure only if the observer could see its own read handle."""
+    with open(path, "rb"):
+        users = set(file_users(os.path.realpath(path)))
+    if (str(os.getpid()), False) not in users:
+        raise ValueError
+    return sorted(pid for pid, writing in users if writing)
+
+
+def chat_writer(path: Path | None) -> int | None:
+    """Return the writer of this chat or None for a verified closure. Ambiguous observations raise."""
+    if path is None:
+        raise ValueError
+    owners = writers(str(path))
+    if not owners:
+        # A private process table can show our reader but hide every Codex writer, including our own.
+        _, caller = sessions_here()
+        if caller:
+            own = session_file("codex", caller)
+            if own is None or own == path or not writers(str(own)):
+                raise ValueError
+        return None
+    writer, = owners
+    return int(writer)
 
 
 def stands_still(program: str | None, session: str | None) -> bool:
@@ -3324,13 +3379,20 @@ class Pinger:
         return [pane, (seen.get("agent_session") or {}).get("value"), seen.get("state_change_seq")]
 
     @staticmethod
-    def hung(pane: str | None, seen: dict) -> list | None:
+    def hung(name: str, pane: str | None, seen: dict) -> list | None:
         """The same for an agent that hangs in the middle of a turn: Herdr shows it at work, and nothing is added to its session any more."""
-        session = (seen.get("agent_session") or {}).get("value")
+        joined = pane and seen.get("agent") == "codex"
+        session = codex_session(name) if joined else (seen.get("agent_session") or {}).get("value")
         if seen.get("agent_status") != "working" or not (sign := last_sign(seen.get("agent"), session)):
             return None
         if time.time() - seconds(sign) < HUNG_S or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
             return None
+        if joined:
+            try:
+                if codex_activity(session, process_tree(), turn_only=True)[0] != "working":
+                    return None
+            except NO_ANSWER + (AttributeError, IndexError):
+                return None
         return [pane, session, "hung", sign]
 
     def observe(self, name: str, mine: list[dict], task: dict | None, stretch: list | None) -> dict:
@@ -3372,7 +3434,7 @@ class Pinger:
 
         if agent.get("ping") is False:
             return "skip: set never to be pinged"
-        if silent := self.report_silence(name, task, mem, seen, stretch or self.hung(pane, seen)):
+        if silent := self.report_silence(name, task, mem, seen, stretch or self.hung(name, pane, seen)):
             return silent
         if not task:
             return "skip: no open or doing task"
@@ -3413,6 +3475,20 @@ class Pinger:
             return f"skip: {problem}"
         return self.ping(name, task, mem)
 
+    @staticmethod
+    def pane_failure(name: str, mem: dict) -> str:
+        """After /new Codex briefly keeps the old log open. Give it time to release the log
+        before attributing an unanswered request to the chat still in this pane."""
+        if time.time() - mem["idle_since"] < LET_GO_S:
+            return ""
+        sid = codex_session(name)
+        failing = failing_since("codex", sid)
+        if failing:
+            with contextlib.suppress(*NO_ANSWER):
+                if chat_writer(session_file("codex", sid)) is not None:
+                    return failing
+        return ""
+
     def report_silence(self, name: str, task: dict | None, mem: dict, seen: dict, stretch: list | None) -> str:
         """Tell the orchestrator, once, of an agent that cannot say itself what is wrong, by one of three facts: every request to
         its model fails, it was reminded as often as reminders go and has not begun a single turn since the first, or it hangs in one."""
@@ -3420,7 +3496,10 @@ class Pinger:
         if not lead or not stretch or other_agent(name, seen):
             return ""
         about = mem["tasks"][task["id"]] if task else {"count": 0}
-        failing = failing_since(seen.get("agent"), stretch[1])
+        if stretch[0] and seen.get("agent") == "codex":
+            failing = "" if stretch[2] == "hung" else self.pane_failure(name, mem)
+        else:
+            failing = failing_since(seen.get("agent"), stretch[1])
         if failing and failing != mem.get("failing") and now_s - seconds(failing) >= SILENT_S:
             mem["failing"] = failing
             why = f"every request to its model has failed since {failing[:10]} {failing[11:16]} UTC"

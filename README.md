@@ -292,12 +292,25 @@ Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" t
 ```
 
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in
-another terminal: `agent-bus join codex --codex` and the session's id. Do this again for a new session.
+another terminal: `agent-bus join codex --codex` and the session's id.
+After `/new`, run `agent-bus join codex --here` again. Several chats can share one Codex process, so
+its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a queued
+bell or speak for this agent. A pane you set stays in place until you change it or run `agent-bus join codex --pane none`.
 
 New mail then puts one line into that session with Codex' own command, `codex queue`: how many messages wait, and to run
 `agent-bus read`. The message itself is not in it, because Codex would take it for your words. The line leaves alone what
-you have typed. When Codex is busy, it comes at the end of the turn. In Herdr you can leave the pasted line out for an agent that
-has a [pane](#the-doorbell) and the same name there; there, urgent mail is typed into the pane, which Codex sees at its next step.
+you have typed. When Codex is busy, it comes at the end of the turn.
+
+An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
+If the chat closes or never joined, a bell can still ring in that pane. Without a pane, Codex keeps
+the queued line for the registered chat until it reopens. The bus checks its own view of open files
+before reporting a closure. If a Codex command cannot see its own chat’s writer, missing writers
+tell it nothing about other chats.
+
+After a switch, Herdr may still name the old chat. A busy pane can only be reported as hung if the
+registered chat itself has an unfinished turn. To report repeated failures the watcher waits for two
+uninterrupted idle minutes and checks that Codex still has the registered chat’s log open for writing.
+This gives Codex time to close the previous chat’s log after `/new`.
 
 Good to know: `send` says `queued`, which is not `read`: Codex also takes a line for a session that is closed, and runs it
 when you open that again. agent-bus looks into Codex' own list of waiting lines, so it never adds a second one while the
@@ -330,7 +343,7 @@ agent-bus join builder --pane w1:p2
 
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
-at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For Codex the bell is the
+at most once every ten minutes, or every minute for urgent mail (`send --urgent`). For a registered Codex chat the bell is the
 [line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
 line still waits there after ten minutes, and when the mail is urgent.
 
@@ -401,7 +414,7 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and, with Herdr, remind idle agents of their main task |
 | `help`, `help COMMAND` | the guide, or one command with examples |
 
-`--from` and `--me` can be left out in a session that ran `join NAME --here`, in an agent's Herdr pane, and where
+`--from` and `--me` can be left out in a session that ran `join NAME --here`, in a non-Codex agent’s Herdr pane, and where
 `AGENT_BUS_NAME` is set. When you type a command in a terminal of your own, you are `you`: `agent-bus send --to lead "ship it"`
 comes from you, and `agent-bus read` shows what the agents send back. A program of another kind that gives its commands a terminal
 counts as you, too: set `AGENT_BUS_NAME` there. `AGENT_BUS_ROOT` moves the bus to another folder.

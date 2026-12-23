@@ -16,6 +16,12 @@ class Codex(Bus):
         super().setUp()
         self.cfg["agents"]["cx"] = {"pane": None}
         self.save()
+        logs = self.dir / "home/.codex/sessions/2026/01/01"
+        logs.mkdir(parents=True)
+        self.logs = {}
+        for sid in (ONE, TWO):
+            self.logs[sid] = (logs / f"rollout-{sid}.jsonl").open("w")
+            self.addCleanup(self.logs[sid].close)
 
     def join(self, *more, session=ONE, env=None):
         return self.run_bus("join", "cx", *(more or ("--here",)), env={"CODEX_THREAD_ID": session, **(env or {})} if session else env)
@@ -23,11 +29,13 @@ class Codex(Bus):
     def send(self, *more, to="cx"):
         return self.ok("send", "--to", to, "--from", "a", "hello", *more)
 
-    def in_pane(self, **kw):
+    def in_pane(self, joined=False, **kw):
         self.cfg["agents"]["b"] = {"pane": "w1:p2", "bell_s": 600, "urgent_s": 60}
         self.state["agents"][1].update({"agent": "codex", "agent_session": {"agent": "codex", "kind": "id", "value": TWO}, **kw})
         self.state["screens"]["w1:p2"] = "text\n\n› \x1b[2mAsk Codex\x1b[0m\n\n  model\n"
         self.save()
+        if joined:
+            self.ok("join", "b", "--codex", ONE, "--pane", "w1:p2")
 
     def ring_again(self, name="cx"):
         (self.root / name / "last_bell").write_text("0")
@@ -80,27 +88,36 @@ class Codex(Bus):
         self.send()
         self.assertEqual(self.queued(), [])
 
-    def test_the_pane_tells_its_session_and_nothing_is_typed(self):
-        self.in_pane()
+    def test_only_the_joined_chat_gets_the_queue_even_when_the_pane_shows_another(self):
+        self.in_pane(joined=True)
         self.state["screens"]["w1:p2"] = box("a half typed thought")
         self.save()
         self.assertIn("bell queued in its Codex session", self.send(to="b"))
-        self.assertEqual((self.queued()[0][3], self.bells()), (TWO, []))
+        self.assertEqual((self.queued()[0][3], self.bells()), (ONE, []))
+        self.ok("look", "b")
+        self.assertEqual(self.calls("zoe"), [["zoe", "inspect", "--provider", "codex", ONE]])
+
+    def test_look_can_show_a_quiet_registered_chat(self):
+        self.in_pane(joined=True)
+        self.ok("join", "b", "--quiet-pane", "w1:p2")
+        self.ok("look", "b")
+        self.assertEqual(self.calls("zoe"), [["zoe", "inspect", "--provider", "codex", ONE]])
+        self.assertEqual(self.queued(), [])
 
     def test_urgent_is_typed_where_there_is_a_pane(self):
         """A queued line waits until the turn ends; a typed one comes at the next step."""
-        self.in_pane(agent_status="working")
+        self.in_pane(joined=True, agent_status="working")
         self.assertIn("bell rung on w1:p2", self.send("--urgent", to="b"))
         self.assertEqual(self.queued(), [])
 
     def test_urgent_is_queued_when_it_cannot_be_typed(self):
-        self.in_pane()
+        self.in_pane(joined=True)
         self.state["screens"]["w1:p2"] = "text\n\n› a half typed thought\n\n  model\n"
         self.save()
         self.assertIn("bell queued in its Codex session", self.send("--urgent", to="b"))
 
     def test_the_pane_is_the_second_way(self):
-        self.in_pane()
+        self.in_pane(joined=True)
         self.state.update(codex_exit=1, codex_says="Error: no rollout found")
         self.save()
         self.assertIn("bell rung on w1:p2", self.send(to="b"))
@@ -171,12 +188,16 @@ class Codex(Bus):
         self.addCleanup((self.dir / "home/.config").chmod, 0o700)
         self.assertIn(f"join cx --codex {ONE} --quiet-pane w1:p2", self.join("--here", "--quiet-pane", "w1:p2").stderr)
 
-    def test_a_pane_that_shows_codex_is_named_so(self):
+    def test_only_a_registered_codex_chat_gets_the_queue_interval(self):
         self.in_pane()
         self.cfg["agents"]["b"] = {"pane": "w1:p2"}
         self.save()
+        self.assertRegex(self.ok("who"), r"(?m)^b .* bell_s=600 urgent_s=60 ")
+        self.assertIn("bells ring in pane w1:p2", self.ok("join", "b", "--pane", "w1:p2"))
+        self.assertIn("bell rung on w1:p2", self.send(to="b"))
+        self.assertEqual(self.queued(), [])
+        self.ok("join", "b", "--codex", ONE, "--pane", "w1:p2")
         self.assertRegex(self.ok("who"), r"(?m)^b .* bell_s=5 urgent_s=60 ")
-        self.assertIn("bells are queued in its Codex session", self.ok("join", "b", "--pane", "w1:p2"))
 
     def test_a_line_that_still_waits_is_not_doubled(self):
         """A closed session takes lines too: they would pile up and all run when it is opened again."""
@@ -189,7 +210,7 @@ class Codex(Bus):
         self.assertEqual(len(self.queued()), 1)
 
     def test_a_line_that_still_waits_makes_way_for_the_pane(self):
-        self.in_pane()
+        self.in_pane(joined=True)
         self.state["codex_busy"] = True
         self.save()
         self.send(to="b")
@@ -222,7 +243,6 @@ class Codex(Bus):
 
     def test_a_queue_that_cannot_be_read_counts_as_empty(self):
         self.join()
-        (self.dir / "home/.codex").mkdir()
         (self.dir / "home/.codex/queue_1.sqlite").write_text("no database")
         self.state.update(codex_exit=0)
         self.save()
@@ -355,18 +375,19 @@ class Codex(Bus):
 
     def test_a_pane_that_now_runs_claude_gets_no_line_in_an_old_codex_session(self):
         self.in_pane()
-        self.run_bus("join", "b", "--codex", ONE)
+        self.ok("join", "b", "--codex", ONE, "--pane", "w1:p2")
+        self.logs[ONE].close()
         self.state["agents"][1]["agent"] = "claude"
         self.state["screens"]["w1:p2"] = box()
         self.save()
         self.assertIn("bell rung on w1:p2", self.send(to="b"))
         self.assertEqual(self.queued(), [])
 
-    def test_a_session_renamed_in_herdr_gets_no_line_for_its_old_name(self):
+    def test_a_wrong_herdr_name_cannot_steal_a_registered_chat(self):
         self.run_bus("join", "cx", "--codex", TWO)
         self.in_pane(name="other")
-        self.assertIn("Herdr calls the session it registered other", self.send())
-        self.assertEqual(self.queued(), [])
+        self.assertIn("bell queued", self.send())
+        self.assertEqual(self.queued()[0][3], TWO)
 
     def test_the_config_cannot_point_at_a_session(self):
         """Whoever can only write to the bus folder must not choose whose session gets a line."""
@@ -399,7 +420,7 @@ class Codex(Bus):
 
     def test_nothing_is_typed_before_its_time_when_a_line_still_waits(self):
         self.hold_clock()
-        self.in_pane()
+        self.in_pane(joined=True)
         del self.cfg["agents"]["b"]["bell_s"]
         self.state["codex_busy"] = True
         self.save()
@@ -410,7 +431,7 @@ class Codex(Bus):
 
     def test_a_sandboxed_sender_hands_over_at_once_also_after_a_bell(self):
         self.hold_clock()
-        self.in_pane()
+        self.in_pane(joined=True)
         del self.cfg["agents"]["b"]["bell_s"]
         self.state.update(codex_exit=1, codex_says=BARRED)
         self.save()
@@ -421,7 +442,7 @@ class Codex(Bus):
         self.assertEqual(self.bells(), [])
 
     def test_a_draft_is_not_looked_at_every_few_seconds(self):
-        self.in_pane()
+        self.in_pane(joined=True)
         self.state.update(codex_exit=1)
         self.state["screens"]["w1:p2"] = "text\n\n› a half typed thought\n\n  model\n"
         self.save()
