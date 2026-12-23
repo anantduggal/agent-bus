@@ -1856,7 +1856,7 @@ def print_questions(questions: list[dict]) -> None:
         where = f" (dialog in pane {q['pane']})" if q["pane"] else ""
         print(f"  {q['id']} {q['from']} -> {q['to']}  {q['state']}{where}  {clip(q['text'], 100)}")
     for name in sorted({q["to"] for q in questions if q["state"] == "raised"}):
-        if config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name):
+        if config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name) and not codex_session(name)[0]:
             print(f"  nobody waits for {name}'s mail: it should keep agent-bus wait --me {name} running in the background")
 
 
@@ -2117,10 +2117,13 @@ def someone_waits(name: str) -> bool:
 
 def cmd_wait(args) -> None:
     me, parent = reader(args.me), os.getppid()
-    with open_file(agent_dir(me) / "wait.lock", "a") as lock:
+    # The lock says that mail wakes this agent. An idle Codex begins no turn when a background command of its own ends, so it holds none.
+    wakes = not sessions_here()[1] or me in read_local("local.json").get("here", {})
+    with open_file(agent_dir(me) / "wait.lock", "a") if wakes else contextlib.nullcontext() as lock:
         while True:
             with contextlib.suppress(BlockingIOError):  # held, so that the board can say whether anybody waits; mail matters more
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if wakes:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             if news(me, "read", "coming"):
                 time.sleep(QUEUE_LOOK_S)  # a message is in the inbox a moment before it is posted
                 if new := news(me, "read", "coming"):
@@ -2128,8 +2131,8 @@ def cmd_wait(args) -> None:
             if os.getppid() != parent:  # whoever started it is gone
                 return
             time.sleep(1)
-    print(f"{len(new)} unread for {me} from {bell_senders({str(r['from']) for r in new})}. Run: {this_command()} read --me {me} , "
-          "then start this wait again in the background")
+    print(f"{len(new)} unread for {me} from {bell_senders({str(r['from']) for r in new})}. Run: {this_command()} read --me {me}"
+          + (" , then start this wait again in the background" if wakes else ""))
 
 
 def dialog_text(screen: str) -> tuple[str, str, str]:

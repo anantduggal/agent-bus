@@ -452,6 +452,9 @@ MUTANTS = [
     ('a sandboxed agent is told the way', '        if (barred or problem == BARRED) and any(sessions_here()):', '        if False:', ['test_from_a_sandbox_an_agent_is_told_how_to_wake_another']),
     ('no sandbox where Herdr is closed', 'if (barred or problem == BARRED) and any(sessions_here()):', 'if any(sessions_here()):', ['test_with_herdr_closed_it_is_no_sandbox_and_is_tried_again']),
     ('barred, and then no Herdr either', '            barred = barred or queued == BARRED\n', '', ['test_from_a_sandbox_the_pane_of_another_does_not_hide_the_way']),
+    ('a wait in Codex wakes nobody', 'wakes = not sessions_here()[1] or', 'wakes = True or', ['test_a_wait_does_not_make_an_idle_codex_look_awake']),
+    ('a Claude session inside Codex', 'wakes = not sessions_here()[1] or me in read_local("local.json").get("here", {})', 'wakes = not sessions_here()[1]', ['test_a_claude_session_that_a_codex_started_is_woken_by_its_wait']),
+    ('the board and a waiting Codex', 'not someone_waits(name) and not codex_session(name)[0]:', 'not someone_waits(name):', ['test_the_board_asks_no_codex_for_a_wait']),
     ('who waits needs no bell', '        if someone_waits(name):\n            return "it waits', '        if False:\n            return "it waits', ['test_who_waits_for_mail_needs_no_bell_from_a_sandbox']),
 ]
 
