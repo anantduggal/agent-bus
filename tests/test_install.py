@@ -51,7 +51,7 @@ class Install(unittest.TestCase):
 
     def test_the_line_for_an_agent_works_in_a_session_that_is_open_already(self):
         for shell in ("/bin/zsh", "/usr/local/bin/fish"):
-            (command,) = re.findall(r'^  Run "(.*) join builder --here"', self.install(shell=shell), re.M)
+            (command,) = re.findall(r'^  Run "(.*) join claude --here"', self.install(shell=shell), re.M)
             self.assertIn("agent-bus", self.sh(f"{command} help").stdout)  # with the PATH from before
 
     def test_another_shell_gets_no_line_that_it_does_not_know(self):
@@ -65,13 +65,14 @@ class Install(unittest.TestCase):
     def test_found_at_once_it_says_only_what_comes_next(self):
         said = self.install(path=f"{self.home}/.local/bin:{self.path}")
         self.assertNotIn("PATH", said)
-        self.assertRegex(said, r'Next: .*Claude Code or Codex.*\n  Run "agent-bus join builder --here"\. Claude Code: also keep the "agent-bus wait" that it names running')
+        self.assertRegex(said, r'Next: .*Claude Code session.*the name codex into a Codex session.*\n  Run "agent-bus join claude --here"\. Claude Code: also keep the "agent-bus wait" that it names running')
 
     def test_the_readme_has_the_same_line_for_an_agent(self):
         (line,) = re.findall(r"^  (Run .*)$", self.install(path=f"{self.home}/.local/bin:{self.path}"), re.M)
         lines = re.findall(r"^ *(Run \"agent-bus join .*)$", (REPO / "README.md").read_text(), re.M)
         self.assertGreater(len(lines), 1)
-        self.assertEqual({row.replace("join tester", "join builder") for row in lines}, {line})
+        self.assertEqual({re.sub(r"join \w+ ", "join claude ", row) for row in lines}, {line})
+        self.assertEqual([re.search(r"join (\w+)", row)[1] for row in lines[:2]], ["claude", "codex"], "\"ask codex\" must find it")
 
     def test_another_agent_bus_that_comes_first_is_named(self):
         other = self.home / "bin/agent-bus"

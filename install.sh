@@ -69,8 +69,8 @@ main() {
     fi
   fi
   echo
-  echo "Next: paste this into a Claude Code or Codex session, new or already open, and the same with another name into a second one:"
-  echo "  Run \"$run join builder --here\". Claude Code: also keep the \"agent-bus wait\" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask."
+  echo "Next: paste this into a Claude Code session, new or already open, and the same with the name codex into a Codex session:"
+  echo "  Run \"$run join claude --here\". Claude Code: also keep the \"agent-bus wait\" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask."
 }
 
 main # called on the last line, so a download cut off halfway runs nothing

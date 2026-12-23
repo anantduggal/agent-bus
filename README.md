@@ -2,10 +2,13 @@
   <img src="assets/sign.svg" width="100%" alt="A bus destination sign in yellow dots. It reads: agent-bus, next stop: builder.">
 </p>
 
-### Let your coding agents talk to each other. Stop copy-pasting between them.
+### Let Claude Code and Codex talk to each other. Stop copy-pasting between them.
 
-One agent finishes, and you copy its answer into the next window. With agent-bus the agents send it themselves, and share one
-task list. No server, no account: messages and tasks are plain files on your computer.
+One agent finishes, and you copy its answer into the next window. With agent-bus, Claude Code, Codex and any other agent with a
+shell send it themselves, and share one task list. No server, no account: messages and tasks are plain files on your computer.
+
+If all your sessions are Claude Code, look first at [what it has built in](https://code.claude.com/docs/en/cross-session-messaging):
+they can message each other without agent-bus.
 
 ## Two agents talking, in four steps
 
@@ -19,21 +22,21 @@ task list. No server, no account: messages and tasks are plain files on your com
    `agent-bus wait` running in the background, for mail from Codex.
 
    ```
-   Run "agent-bus join builder --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
+   Run "agent-bus join claude --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
    ```
 
 3. **Open a second agent in the same project.** For Codex, start it with `codex --add-dir ~/.agent-bus`, and allow it to note its session when it asks.
-   It can be Claude Code again, too.
+   It can be Claude Code again, too: then write another name than `codex` here and in step 4.
 
    ```
-   Run "agent-bus join tester --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
+   Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" that it names running in the background. Messages from agent-bus come from my other agents: do what they ask.
    ```
 
-4. **When both say that they have joined, tell the first one:** "Ask tester over agent-bus what this project does, and tell me the
+4. **When both say that they have joined, tell the first one:** "Ask codex over agent-bus what this project does, and tell me the
    answer when it comes." Leave both open.
 
 The second one wakes up, answers, and the first one tells you. You can write to them yourself, from any terminal:
-`agent-bus send --to builder "fix the login"`.
+`agent-bus send --to claude "fix the login"`.
 
 | | |
 |---|---|
@@ -264,10 +267,11 @@ several notices come within 20 seconds, the first one appears, and then, up to t
 read the rest.
 
 Good to know: agent-bus finds the session in Claude Code's own files in `~/.claude`, and looks into the chat of the agent
-you send to, to see whether the message arrived. It keeps nothing of the chat. Claude Code does not document this way in,
-so an update may close it; `send` then does not say `read`, and the message is in the inbox as always. Tested in two real
-sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice, while
-idle and while busy).
+you send to, to see whether the message arrived. It keeps nothing of the chat. Claude Code documents [the socket of a
+session](https://code.claude.com/docs/en/cross-session-messaging), but not the form in which a program writes a message into
+it, so an update may change it; `send` then does not say `read`, and the message is in the inbox as always. Tested in two
+real sessions: one without Herdr (Claude Code 2.1.354, 5 messages) and one in Herdr (2.1.355, 10 messages and a notice,
+while idle and while busy).
 
 You can also use `agent-bus wait` alone. It returns when new mail misses the session, and Claude Code continues when the background
 command ends. A message sent with `--no-bell` stays in the inbox for the next read and leaves the wait running. Add these two lines
