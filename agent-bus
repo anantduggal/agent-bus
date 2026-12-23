@@ -27,7 +27,7 @@ Messages
         Your own mail is left out. It marks nobody's mail and rings no bell. --since and --keep leave your place where it
         was; --full does not cut long texts and shows more than 50 commits
   agent-bus peek [--me NAME]                      unread count per sender, marks nothing
-  agent-bus who [path:REPO/FILE]                  agents, panes, bell intervals, unread and open tasks; when tasks hold files,
+  agent-bus who [path:REPO/FILE]                  agents, sessions, panes, bells, unread and open tasks; when tasks hold files,
                                                   also who works on what and where. With a path: who holds it
 
 Task board (one shared list of priorities and tasks)
@@ -549,11 +549,21 @@ def cmd_join(args) -> None:
                 leads[args.leads] = name
         print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
     if here:
+        identity = None
+        with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+            _, mark = claude_activity(name, here, process_tree()) if kind == "here" else codex_activity(here, process_tree())
+            identity = [here, *mark[:2]]
         try:
             with local_change("local.json") as local:
                 for key in ("here", "codex"):  # an agent has one session, and a session one agent
                     local[key] = {agent: session for agent, session in local.get(key, {}).items() if session != here and agent != name}
                 local[kind][name] = here
+                known = local.setdefault("process", {})
+                for who in list(known):
+                    if who == name or known[who][0] == here:
+                        del known[who]
+                if identity:
+                    known[name] = identity
         except PermissionError:  # Codex' sandbox
             if kind == "here":
                 raise
@@ -1551,12 +1561,16 @@ def cmd_who(args) -> None:
         for t in within(path, claims):
             print(f"inside it, {t['owner']}: {map_line(t)}")
         return
+    herdr = herdr_agents() or {}
+    tree = functools.cache(process_tree)
     for name, agent in sorted(cfg["agents"].items()):
         pane, waiting = agent.get("pane") or "none", len(unread(name))
         live = sum(t["owner"] == name and t["status"] in LIVE for t in tasks)
         queued = bool(codex_session(name)[0])
+        seen = (herdr.get(agent.get("pane")) or session_activity(name, herdr, tree)) if registered(name) else {}
+        state = f" state={seen['agent_status']}" if seen.get("agent_status") else ""
         print(f"{name:16} pane={pane:8} bell_s={bell_interval(agent, queued=queued)} urgent_s={bell_interval(agent, urgent=True, queued=queued and pane == 'none')} "
-              f"unread={waiting} tasks={live}")
+              f"unread={waiting} tasks={live}{state}")
         mine = [t for t in tasks if t["owner"] == name]
         for t in ([t for t in mine if files_of(t)] or [main_task(mine)]) if claims else ():
             if t:
@@ -2773,9 +2787,175 @@ def pinger_line() -> str:
         return "pinger: NOT RUNNING"
 
 
+def process_tree() -> dict[int, tuple[int, str, str]]:
+    """One snapshot of parent, executable and start time. No command arguments or environment."""
+    result = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="], env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+                            capture_output=True, text=True, errors="replace", timeout=10, check=True)
+    tree = {}
+    for line in result.stdout.splitlines():
+        pid, parent, *rest = line.split(None, 7)
+        if len(rest) < 6:
+            continue
+        tree[int(pid)] = (int(parent), rest[5], " ".join(rest[:5]))
+    return tree
+
+
+def same_process(pid: int, start: str, recorded: str) -> bool:
+    """Claude records ps lstart in UTC on macOS. Linux also identifies processes by start ticks (proc_pid_stat field 22)."""
+    if not isinstance(recorded, str):
+        return False
+    if recorded.isdecimal() and sys.platform.startswith("linux"):
+        # https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html — field 22, after pid and (comm).
+        return recorded == Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    return " ".join(recorded.split()) == start
+
+
+def beside_wait(tree: dict, pid: int, wait: int) -> bool:
+    """Claude reports shell while background commands run. Identify its shell from our own wait.
+    Count another shell and any other child of our shell, leaving session services alone."""
+    path = set()
+    if wait == pid:
+        return True
+    while wait != pid:
+        if wait not in tree or wait in path:
+            return True
+        path.add(wait)
+        shell, wait = tree[wait][1], tree[wait][0]
+    return any(child not in path and (parent in path or parent == pid and executable == shell)
+               for child, (parent, executable, _) in tree.items())
+
+
+def process_time(start: str) -> int:
+    return calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y"))
+
+
+def tool_call(payload: dict) -> bool:
+    return str(payload.get("type")).endswith("_call")
+
+
+def codex_work(tree: dict, pid: int, latest: dict, earlier) -> bool:
+    """A command may survive its turn. Did this process call a tool by the time a child started?"""
+    def program(child: int) -> Path:
+        executable = tree[child][1]
+        if sys.platform.startswith("linux") and not os.path.isabs(executable):
+            executable = os.readlink(f"/proc/{child}/exe")
+        return Path(executable)
+
+    newest = None
+    for child, (parent, _, started) in tree.items():
+        if parent != pid:
+            continue
+        app, exe = program(pid), program(child)
+        if app.is_absolute() and exe.parent == app.parent and exe.name.startswith(app.name + "-"):
+            continue  # A bundled helper bearing the program's name can start during the first turn.
+        newest = max(newest or 0, process_time(started))
+    if newest is None:
+        return False
+    began = process_time(tree[pid][2])
+    # A server can start in the same second as the first turn, before any tools were called.
+    for row in itertools.chain([latest], earlier):
+        if row.get("type") == "response_item" and tool_call(row["payload"]):
+            when = seconds(row_time(row))
+            if when < began:
+                break  # older process of a resumed session
+            if when <= newest:
+                return True
+    return False  # only services started before any tool call
+
+
+def claude_activity(name: str, sid: str, tree: dict) -> tuple[str, list]:
+    record = claude_sessions()[sid]
+    pid, changed = record["pid"], record["statusUpdatedAt"]
+    if type(changed) is not int or changed <= 0 or type(pid) is not int or pid <= 0:
+        raise ValueError
+    if not same_process(pid, tree[pid][2], record["procStart"]):
+        raise ValueError  # same pid, different process
+    status = record["status"]
+    mark = [pid, tree[pid][2], changed]
+    if record.get("waitingFor") or status == "waiting":
+        return "blocked", mark
+    if status == "busy":
+        return "working", mark
+    if status == "shell":
+        if not someone_waits(name):
+            return "working", mark
+        holder, = writers(str((agent_path(name) / "wait.lock").resolve()))  # cmd_wait opens it for append
+        return ("working" if beside_wait(tree, pid, int(holder)) else "idle"), mark
+    if status != "idle":
+        raise ValueError
+    return "idle", mark
+
+
+def codex_activity(sid: str, tree: dict) -> tuple[str, list]:
+    path = session_file("codex", sid)
+    if path is None:
+        raise ValueError
+    writer, = writers(str(path))
+    pid = int(writer)
+    start = tree[pid][2]
+    end = None
+    first_call = {}
+    rows = rows_back(path)
+    for row in rows:
+        if row.get("type") == "response_item" and tool_call(row["payload"]):
+            first_call = row  # walking backwards to task_started, keep the earliest call of this turn
+        if row.get("type") != "event_msg":
+            continue
+        event = row["payload"]
+        if event.get("type") in ("task_complete", "turn_aborted"):
+            if end is not None:
+                raise ValueError
+            end = event["turn_id"]
+            if not end:
+                raise ValueError
+        elif event.get("type") == "task_started":
+            turn = event["turn_id"]
+            if not isinstance(turn, str) or not turn or end is not None and end != turn:
+                raise ValueError
+            busy = end is None or codex_work(tree, pid, first_call, rows)
+            return ("working" if busy else "idle"), [pid, start, turn]
+    raise ValueError
+
+
+def session_activity(name: str, herdr: dict, tree) -> dict:
+    """Use only a registration made locally with join. An uncertain match can never establish idle."""
+    local = read_local("local.json")
+    claude = local.get("here", {}).get(name)
+    codex = local.get("codex", {}).get(name)
+    sid = claude or codex
+    if not sid:
+        return {}
+    unknown = {"agent_status": "?"}
+    if (claude and codex or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid) or name in local.get("quiet", {})
+            or person_chats_in(quiet_panes(), "", sid)):
+        return unknown
+    for seen in herdr.values():
+        if (seen.get("agent_session") or {}).get("value") == sid and other_agent(name, seen):
+            return unknown
+    saved = local.get("process", {}).get(name)
+    try:
+        processes = tree()
+    except NO_ANSWER:
+        return unknown
+    try:
+        status, mark = claude_activity(name, sid, processes) if claude else codex_activity(sid, processes)
+    except NO_ANSWER + (AttributeError, IndexError):
+        # A missing session file or an unreadable writer does not prove the process exited.
+        if not saved or saved[0] != sid:
+            return unknown
+        _, pid, start = saved
+        alive = processes[pid][2] == start if pid in processes else not is_gone(pid)
+        if alive:
+            return unknown
+        status, mark = "gone", [pid, start]
+    return {"agent": "claude" if claude else "codex", "agent_session": {"value": sid},
+            "name": name, "agent_status": status, "state_change_seq": mark}
+
+
 def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
     agents = config()["agents"]
     herdr, swarm = herdr_agents(), swarm_rows()
+    tree = functools.cache(process_tree)
     by_pane = {r["pane"]: r for r in swarm or [] if r.get("pane")}
     by_name = {r["name"]: r for r in swarm or [] if r.get("name")}
     tasks = list(board_load()["tasks"].values())
@@ -2783,12 +2963,14 @@ def now_rows(group: str | None) -> tuple[list[dict], list[str]]:
     for name in agents_in(group):
         pane = agents.get(name, {}).get("pane")
         member = (by_pane.get(pane) if pane else by_name.get(name)) or {}
-        state = "?" if herdr is None else (herdr.get(pane or member.get("pane")) or {}).get("agent_status") or "no pane"
+        seen = (herdr or {}).get(pane or member.get("pane")) or session_activity(name, herdr or {}, tree)
+        state = seen.get("agent_status") or ("?" if herdr is None else "no pane")
         mine = [t for t in tasks if t["owner"] == name and t["status"] in LIVE]
         rows.append({"name": name, "pane": pane, "state": state, "context_pct": member.get("pct"), "usd": member.get("ours"),
                      "unread": len(unread(name)), "main": main_task(mine), "open_tasks": len(mine),
                      "doing": (member.get("tool") or "") if state == "working" else ""})
-    missing = [text for gone, text in ((herdr is None, "herdr did not answer: states are unknown"),
+    missing = [text for gone, text in ((herdr is None and any(r["pane"] and r["state"] == "?" for r in rows),
+                                       "herdr did not answer: some pane states are unknown"),
                                        (swarm is None, "the swarm command did not answer: no context, cost or current tool")) if gone]
     return rows, missing
 
@@ -3057,7 +3239,7 @@ def is_answer(row: dict) -> bool:
     if row.get("type") == "assistant":
         return row["message"].get("model") != "<synthetic>"
     said = row["payload"] if row.get("type") == "response_item" else {}
-    return said.get("role") == "assistant" or said.get("type") == "reasoning" or str(said.get("type")).endswith("_call")
+    return said.get("role") == "assistant" or said.get("type") == "reasoning" or tool_call(said)
 
 
 class Pinger:

@@ -15,6 +15,21 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ("activity: latest tool", "first_call = row  # walking", "first_call = {}  # walking", ["test_server_in_the_second_of_the_first_turn_and_work_in_that_turn"]),
+    ("activity: output is not a call", 'return str(payload.get("type")).endswith("_call")', "return True", ["test_a_turn_without_a_call_does_not_start_work"]),
+    ("activity: pid reuse", 'if not same_process(pid, tree[pid][2], record["procStart"]):', 'if False:', ["test_process_start_uses_utc_and_normalizes_spaces"]),
+    ("activity: wait lock", 'if not someone_waits(name):', 'if False:', ["test_only_the_wait_branch_is_idle"]),
+    ("activity: wait ancestry", 'if wait not in tree or wait in path:\n            return True', 'if wait not in tree or wait in path:\n            return False', ["test_only_the_wait_branch_is_idle"]),
+    ("activity: build beside wait", "parent in path or parent == pid and executable == shell", "parent == pid and executable == shell", ["test_only_the_wait_branch_is_idle"]),
+    ("activity: separate shell", "parent == pid and executable == shell", "False", ["test_only_the_wait_branch_is_idle"]),
+    ("activity: bundled helper", 'if app.is_absolute() and exe.parent == app.parent and exe.name.startswith(app.name + "-"):', 'if False:', ["test_codex_helper_during_turn_is_not_a_command"]),
+    ("activity: previous command", "itertools.chain([latest], earlier)", "[latest]", ["test_codex_resume_and_a_command_from_the_previous_turn"]),
+    ("activity: resumed process", "if when < began:", "if False:", ["test_codex_resume_and_a_command_from_the_previous_turn"]),
+    ("activity: confirmed exit", "else not is_gone(pid)", "else False", ["test_verified_exit_and_rejoin"]),
+    ("activity: reused number", "processes[pid][2] == start if pid in processes", "True if pid in processes", ["test_pid_reassigned_after_exit"]),
+    ("activity: pending question", 'if record.get("waitingFor") or status == "waiting":', 'if status == "waiting":', ["test_session_identity_and_turn_evidence"]),
+    ("activity: turn identity", 'or end is not None and end != turn:', ':', ["test_session_identity_and_turn_evidence"]),
+    ("activity: renamed", '== sid and other_agent(name, seen):', '== sid and False:', ["test_quiet_and_conflicting_names_do_not_expose_activity"]),
     ("look shows the screen", 'if not shutil.which("zoe"):', "if False:", ["test_look_without_zoetrope_shows_the_screen", "test_look_failures_are_plain"]),
     ("look at the agent itself", "if other := other_agent(args.name, seen):", "if False:", ["test_look_does_not_show_another_agent_in_the_pane"]),
     ("no tab without the graph", "        if args.open:\n            sys.exit(\"the live", "        if False:\n            sys.exit(\"the live", ["test_look_failures_are_plain"]),

@@ -42,7 +42,7 @@ The second one wakes up, answers, and the first one tells you. You can write to 
 |---|---|
 | **Tried with** | Claude Code, Codex, and an agent written for the test: 37 lines around a text model, with the shell as its only tool |
 | **Any other agent** | needs a shell and permission to write to `~/.agent-bus`: see [Give it to your agents](#give-it-to-your-agents) |
-| **Needs [Herdr](https://herdr.dev) today** | waking agents other than these two, reminders to idle agents, word to the lead when one does not answer, open dialogs, and who is working right now |
+| **Needs [Herdr](https://herdr.dev) today** | waking agents other than these two, reminders to idle agents, word to the lead when one does not answer, open dialogs and reading screens |
 
 Who is doing what? Ask once, instead of walking through your tabs:
 
@@ -304,10 +304,15 @@ when you open that again. agent-bus looks into Codex' own list of waiting lines,
 first still waits.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
-idle agents (and word to the lead when one stays silent), and what has to do with the screen (raising and answering a dialog,
-showing who is working). A *sandboxed Codex* cannot ring for its own mail. Claude Code hears of it by `agent-bus wait`. To wake
+idle agents (and word to the lead when one stays silent), and reading the screen to show or answer a dialog.
+A *sandboxed Codex* cannot ring for its own mail. Claude Code hears of it by `agent-bus wait`. To wake
 another Codex, `send` tells it to run `agent-bus bell --to NAME` outside its sandbox, and Codex asks you to allow that. While
 `agent-bus ping --to NAME --watch 60` runs in a spare terminal, that rings, and nothing is asked.
+
+After `join NAME --here`, `who` and `now` show whether Claude Code or Codex is working even without Herdr.
+A background `agent-bus wait` alone counts as idle. A build beside it counts as work. The bus checks the local
+session files and running processes. If it cannot verify the session, for example inside a sandbox that blocks
+process listing, it shows `?`. When a verified process exits, the state changes to `gone`. Run the join command again in its new session.
 
 ### The doorbell
 
@@ -386,7 +391,7 @@ there or puts messages in its chat, so no bell rings there either. Each agent ca
 | `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
 | `wait --me NAME` | return when new mail misses the session. Quiet sends, broadcasts and task assignments leave the wait running |
 | `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
-| `now` | one row per agent: unread mail and main task; also working or idle, with Herdr |
+| `now` | one row per agent: unread mail and main task; also the state of a registered session or Herdr pane |
 | `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
 | `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and, with Herdr, remind idle agents of their main task |
 | `help`, `help COMMAND` | the guide, or one command with examples |
