@@ -310,6 +310,11 @@ another Codex, `send` tells it to run `agent-bus bell --to NAME` outside its san
 `agent-bus ping --to NAME --watch 60` runs in a spare terminal, that rings, and nothing is asked.
 
 After `join NAME --here`, `who` and `now` show whether Claude Code or Codex is working even without Herdr.
+Codex can run several chats in one process. The bus checks each chat’s own turn and any commands still
+running after that turn. When Codex restarts, work from the previous process no longer counts.
+For background commands, use Codex 0.174 or later with command session reporting enabled.
+If you disable it, Codex can leave a command out of the log and the chat can look idle.
+
 A background `agent-bus wait` alone counts as idle. A build beside it counts as work. The bus checks the local
 session files and running processes. If it cannot verify the session, for example inside a sandbox that blocks
 process listing, it shows `?`. When a verified process exits, the state changes to `gone`. Run the join command again in its new session.

@@ -56,13 +56,22 @@ class SessionBus(unittest.TestCase):
                       status="idle", statusUpdatedAt=1000)
         self.record.write_text(json.dumps({**record, **kwargs}))
 
-    def event(self, kind, turn="first", stamp="2026-12-09T12:00:05Z"):
+    def append(self, kind, payload, stamp="2026-12-09T12:00:08Z"):
         with self.log.open("a") as file:
-            print(json.dumps({"type": "event_msg", "timestamp": stamp, "payload": {"type": kind, "turn_id": turn}}), file=file)
+            print(json.dumps({"type": kind, "timestamp": stamp, "payload": payload}), file=file)
+
+    def event(self, kind, turn="first", stamp="2026-12-09T12:00:05Z"):
+        self.append("event_msg", {"type": kind, "turn_id": turn}, stamp)
 
     def call(self, stamp, kind="function_call"):
-        with self.log.open("a") as file:
-            print(json.dumps({"type": "response_item", "timestamp": stamp, "payload": {"type": kind}}), file=file)
+        self.append("response_item", {"type": kind}, stamp)
+
+    def commands(self, sessions, **fields):
+        commands = {"sessions": sessions, **fields} if sessions is not None else None
+        self.append("world_state", {"state": {"command_sessions": commands}, "full": False})
+
+    def ended(self, number):
+        self.append("event_msg", {"type": "item_completed", "item": {"type": "CommandExecution", "process_id": number}})
 
     def states(self):
         view = json.loads(self.command("now", "--json"))
@@ -104,13 +113,118 @@ class Activity(SessionBus):
         handle.close()
         self.assertNotEqual(self.states()["a"], "idle")
 
-    def test_a_finished_turn_may_leave_work(self):
-        self.processes[23] = (22, "/bin/sleep", "Wed Dec 9 12:00:06 2026")
+    def test_one_codex_writer_can_serve_an_idle_and_a_working_chat(self):
+        other = CODEX.replace("2", "3")
+        first = self.log
+        self.log = first.with_name(f"rollout-{other}.jsonl")
+        self.event("task_started", "second")
+        self.call("2026-12-09T12:00:11Z")
+        self.processes[23] = (22, "/bin/sleep", "Wed Dec 9 12:00:11 2026")
+        self.command("join", "c", "--codex", other)
+        self.assertEqual(self.states(), {"a": "idle", "b": "idle", "c": "working"})
+        rows = self.command("who").splitlines()
+        for name, state in (("b", "idle"), ("c", "working")):
+            self.assertIn("state=" + state, next(line for line in rows if line.startswith(name + " ")))
+        self.event("turn_aborted", "second")
+        self.assertEqual(self.states()["c"], "idle")
+        self.log = first
+        self.event("task_started", "third")
+        self.assertEqual(self.states(), {"a": "idle", "b": "working", "c": "idle"})
+
+    def test_codex_requires_evidence_of_a_turn_in_its_own_log(self):
+        self.log.write_text("")
+        self.processes[23] = (22, "/bin/sleep", "Wed Dec 9 12:00:11 2026")
+        self.call("2026-12-09T12:00:11Z")
+        self.assertEqual(self.states()["b"], "?")
+        self.event("task_complete")
+        self.assertEqual(self.states()["b"], "?")
+        self.event("task_started", "new")
+        self.event("task_complete", "new")
+        self.event("task_complete", "new")
+        self.assertEqual(self.states()["b"], "?")
+
+    def test_yielded_command_ends_after_the_turn(self):
+        self.event("task_started", "sleep")
+        self.commands({"7": {"status": "Running"}})
+        self.event("task_complete", "sleep")
+        self.commands({"7": {"in_use": False}})
         self.assertEqual(self.states()["b"], "working")
-        del self.processes[23]
+        self.ended("8")
+        self.assertEqual(self.states()["b"], "working")
+        self.ended("7")
         self.assertEqual(self.states()["b"], "idle")
-        self.event("task_started", "interrupted")
-        self.event("turn_aborted", "interrupted")
+        self.commands({"7": {"status": "Running"}})
+        self.assertEqual(self.states()["b"], "working")
+        self.commands({"7": {"status": "Exited"}})
+        self.assertEqual(self.states()["b"], "idle")
+
+    def test_command_snapshots_and_removals_end_the_previous_state(self):
+        for reset in ({"7": None}, None):
+            self.commands({"7": {"status": "Running"}})
+            self.commands(reset)
+            self.assertEqual(self.states()["b"], "idle")
+        self.commands({"7": {"status": "Running"}})
+        self.append("world_state", {"state": {}, "full": True})
+        self.assertEqual(self.states()["b"], "idle")
+        self.commands({}, omitted=1)
+        self.assertEqual(self.states()["b"], "?")
+        self.commands({"8": {"status": "Running"}})
+        self.assertEqual(self.states()["b"], "working")
+
+    def test_command_cannot_cross_a_process_boundary(self):
+        self.commands({"7": {"status": "Running"}})
+        self.processes[22] = (1, "/app/codex", "Wed Dec 9 12:05:00 2026")
+        self.assertEqual(self.states()["b"], "idle")
+
+    def test_interrupted_turn_cannot_cross_a_process_boundary(self):
+        self.event("task_started", "cut", "2026-12-09T12:04:58Z")
+        self.call("2026-12-09T12:04:59Z")
+        self.assertEqual(self.states()["b"], "working")
+        self.processes[22] = (1, "/app/codex", "Wed Dec 9 12:05:00 2026")
+        self.assertEqual(self.states()["b"], "idle")
+        self.append("event_msg", {"type": "thread_settings_applied", "thread_id": CODEX}, "2026-12-09T12:05:00Z")
+        self.assertEqual(self.states()["b"], "idle")
+        self.event("task_started", "new", "2026-12-09T12:05:00Z")
+        self.assertEqual(self.states()["b"], "working")
+        self.event("task_complete", "new", "2026-12-09T12:05:02Z")
+        self.assertEqual(self.states()["b"], "idle")
+
+    def test_fork_discards_parent_turns_and_commands(self):
+        self.log.write_text("")
+        self.append("session_meta", {"id": CODEX, "forked_from_id": CLAUDE})
+        self.append("session_meta", {"id": CLAUDE})
+        self.append("event_msg", {"type": "thread_settings_applied", "thread_id": CLAUDE})
+        self.event("task_started", "parent")
+        self.commands({"7": {"status": "Running"}})
+        self.event("task_complete", "parent")
+        self.assertEqual(self.states()["b"], "?")
+        self.append("event_msg", {"type": "thread_settings_applied", "thread_id": CODEX})
+        self.assertEqual(self.states()["b"], "?")
+        self.event("task_started", "own")
+        self.event("task_complete", "own")
+        self.assertEqual(self.states()["b"], "idle")
+        self.commands({"8": {"status": "Running"}})
+        self.append("event_msg", {"type": "thread_settings_applied", "thread_id": CODEX})
+        self.assertEqual(self.states()["b"], "working")
+        self.ended("8")
+        self.assertEqual(self.states()["b"], "idle")
+
+    def test_ambiguous_command_is_not_idle(self):
+        self.event("task_started", "cancel")
+        self.call("2026-12-09T12:00:06Z", "function_call_output")
+        self.event("turn_aborted", "cancel")
+        self.assertEqual(self.states()["b"], "?")
+        self.ended("7")
+        self.assertEqual(self.states()["b"], "idle")
+
+    def test_older_log_cannot_establish_a_command_finished(self):
+        self.log.write_text("")
+        self.append("session_meta", {"cli_version": "0.173.0"})
+        self.event("task_started")
+        self.call("2026-12-09T12:00:06Z")
+        self.event("task_complete")
+        self.assertEqual(self.states()["b"], "?")
+        self.commands({"7": {"status": "Exited"}})
         self.assertEqual(self.states()["b"], "idle")
 
     def test_session_identity_and_turn_evidence(self):
@@ -163,38 +277,19 @@ class Activity(SessionBus):
         self.processes[19] = (11, "sh", "start")
         self.assertEqual(self.states()["a"], "working")
 
-    def test_codex_helper_during_turn_is_not_a_command(self):
-        self.processes[23] = (22, "/app/codex-helper", "Wed Dec 9 12:00:07 2026")
-        self.assertEqual(self.states()["b"], "idle")
-        for other in ("/bin/codex-helper", "/app/codex", "/app/sleep"):
-            self.processes[24] = (22, other, "Wed Dec 9 12:00:08 2026")
-            self.assertEqual(self.states()["b"], "working")
+    def test_completed_codex_turn_ignores_helpers_and_overlapping_commands(self):
+        for program in ("/app/codex-helper", "/tools/server", "/bin/sleep"):
+            self.processes[23] = (22, program, "Wed Dec 9 12:00:06 2026")
+            self.assertEqual(self.states()["b"], "idle")
 
-    def test_server_in_the_second_of_the_first_turn_and_work_in_that_turn(self):
-        self.processes[23] = (22, "/tools/server", "Wed Dec 9 12:00:05 2026")
-        self.assertEqual(self.states()["b"], "idle")
-        self.processes[24] = (22, "/bin/sleep", "Wed Dec 9 12:00:06 2026")
-        self.assertEqual(self.states()["b"], "working")
-
-    def test_a_turn_without_a_call_does_not_start_work(self):
-        self.log.write_text("")
-        self.event("task_started")
-        self.call("2026-12-09T12:00:05Z", "function_call_output")
-        self.event("task_complete")
-        self.processes[23] = (22, "/tools/server", "Wed Dec 9 12:00:05 2026")
-        self.assertEqual(self.states()["b"], "idle")
-
-    def test_codex_resume_and_a_command_from_the_previous_turn(self):
+    def test_latest_codex_turn_decides_after_resume(self):
         self.processes[22] = (1, "/app/codex", "Wed Dec 9 12:05:00 2026")
-        self.processes[23] = (22, "/tools/server", "Wed Dec 9 12:05:01 2026")
-        for turn, stamp in (("after resume", "2026-12-09T12:05:03Z"), ("next", "2026-12-09T12:06:00Z")):
-            self.event("task_started", turn, stamp)
-            if turn == "after resume":
-                self.call("2026-12-09T12:05:04Z", "custom_tool_call")
-            self.event("task_complete", turn, "2026-12-09T12:05:07Z" if turn == "after resume" else stamp)
-        self.assertEqual(self.states()["b"], "idle")
-        self.processes[24] = (22, "/bin/sleep", "Wed Dec 9 12:05:04 2026")
+        self.event("task_started", "resumed", "2026-12-09T12:05:03Z")
+        self.call("2026-12-09T12:05:04Z", "custom_tool_call")
         self.assertEqual(self.states()["b"], "working")
+        self.event("task_complete", "resumed", "2026-12-09T12:05:07Z")
+        self.processes[24] = (22, "/bin/sleep", "Wed Dec 9 12:05:04 2026")
+        self.assertEqual(self.states()["b"], "idle")
 
     def test_linux_start_ticks_after_a_name_with_parentheses(self):
         self.assertIn("same_process", self.bus)
