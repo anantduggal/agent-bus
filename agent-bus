@@ -1292,9 +1292,9 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
     fresh = {"session": session, "cursor": at}
     steer = urgent or STEER_ORDINARY or note.get("steer", False)
     submitting = False
-    if "observer" in note:
+    if defer and "observer" in note and "result" not in note:
         fresh["observer"] = note["observer"]
-    end = 0 if "observer" in note else time.monotonic() + 1
+    end = 0 if "observer" in fresh else time.monotonic() + 1
     try:
         with codex_link() as call:
             state = codex_state(call, session)

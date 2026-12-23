@@ -35,6 +35,7 @@ MUTANTS = [
     ('live: read while checking', 'if cursor(name) != note["cursor"]:\n            withdraw(call', 'if False:\n            withdraw(call', ['test_read_while_queued_prevents_a_later_start']),
     ('live: resume checking', 'defer_bell(name, 1, urgent=urgent, follow=note["observer"])', 'pass', ['test_later_check_keeps_track_of_the_same_item', 'test_daemon_refuses_both_requests_while_restarting']),
     ('bell: one observer', 'if "observer" not in note:', 'if True:', ['test_idle_queue_uses_one_background_bell_until_taken']),
+    ('bell: observer finished', 'if defer and "observer" in note and "result" not in note:', 'if "observer" in note:', ['test_following_urgent_line_gets_its_own_observer']),
     ('bell: observation ends', 'if time.monotonic() >= end:\n                return\n            session = codex_session', 'if False:\n                return\n            session = codex_session', ['test_idle_observer_exits_leaving_the_exact_line_for_resume']),
     ('bell: replaced receipt', ' or note.get("observer") != observer', '', ['test_observer_does_not_claim_a_new_senders_bell']),
     ('live: no queue support', 'if state != "idle" or e.args[0].get("code") != -32601:', 'if True:', ['test_a_server_without_queue_operations']),

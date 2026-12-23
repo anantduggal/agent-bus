@@ -272,6 +272,19 @@ class LiveCodex(SessionBus):
         self.command(*command)
         self.assertEqual((len(self.starts), len(self.seen), self.queue), (1, 1, []))
 
+    def test_following_urgent_line_gets_its_own_observer(self):
+        command = self.pending_observer()
+        self.state = "active"
+        self.ticks = [lambda: None]
+        self.command(*command)
+        self.assertEqual(len(self.seen), 1)
+        self.state = "idle"
+        self.bus["defer_bell"] = later = Mock()
+        with patch("time.monotonic", side_effect=[0, 5]):
+            self.send("--urgent")
+        self.assertEqual(later.call_count, 1)
+        self.assertNotIn(later.call_args.kwargs["follow"], command)
+
     def test_later_check_keeps_track_of_the_same_item(self):
         deferred = []
         self.bus["defer_bell"] = lambda *args, **kwargs: deferred.append(args)
