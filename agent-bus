@@ -1532,15 +1532,25 @@ def claude_sessions() -> dict[str, dict]:
     return found
 
 
-def joined_claude(local: dict, running: dict) -> dict:
+def joined_claude(local: dict, running: dict, tree=None) -> dict:
     """Claude changes the chat id on /clear. Only the process that joined can supply the new id."""
     sessions = local.get("here", {}).copy()
     windows = {(row["pid"], " ".join(row["procStart"].split())): sid for sid, row in running.items()
                if type(row.get("pid")) is int and isinstance(row.get("procStart"), str)}
+    if tree is None:
+        tree = functools.cache(process_tree)
     for name, sid in sessions.items():
         saved = local.get("process", {}).get(name)
         if saved and saved[0] == sid:
             sessions[name] = windows.get((saved[1], saved[2]), "")
+            if not sessions[name] and sys.platform.startswith("linux") and not saved[2].isdecimal():
+                # Older joins saved ps lstart. Both that date and Claude's ticks must identify this process.
+                for (pid, ticks), current in windows.items():
+                    if pid == saved[1] and ticks.isdecimal():
+                        with contextlib.suppress(*NO_ANSWER, IndexError):
+                            start = tree()[pid][2]
+                            if start == saved[2] and same_process(pid, start, ticks):
+                                sessions[name] = current
     return sessions
 
 
@@ -3305,7 +3315,7 @@ def session_activity(name: str, herdr: dict, tree, *, remember: bool = False) ->
     if claude and codex or not isinstance(joined, str) or not SESSION_ID.fullmatch(joined) or name in local.get("quiet", {}):
         return unknown
     running = claude_sessions() if claude else {}
-    sid = joined_claude(local, running)[name] if claude else codex
+    sid = joined_claude(local, running, tree)[name] if claude else codex
     if person_chats_in(quiet_panes(), "", sid):
         return unknown
     if claude:

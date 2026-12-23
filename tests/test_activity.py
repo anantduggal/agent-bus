@@ -427,6 +427,30 @@ class Activity(SessionBus):
         self.event("task_complete", None)
         self.assertEqual(self.states()["b"], "?")
 
+    def test_legacy_linux_join_still_follows_the_same_process(self):
+        stamp = "Wed Dec 9 12:00:00 2026"
+        self.processes[11] = (1, "claude", stamp)
+        with self.bus["local_change"]("local.json") as local:
+            local["process"]["a"] = [CLAUDE, 11, stamp]
+        self.claude(procStart="12345")
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if str(path) == "/proc/11/stat":
+                return "11 (claude) S " + "0 " * 18 + "12345"
+            return original(path, *args, **kwargs)
+        with patch.object(sys, "platform", "linux"), patch.object(Path, "read_text", read):
+            self.assertEqual(self.states()["a"], "idle")
+            self.claude(procStart="12345", sessionId=CLAUDE.replace("1", "3"), status="busy")
+            self.assertEqual(self.states()["a"], "working")
+            self.assertEqual(self.bus["session_of"]("a")[0]["sessionId"], CLAUDE.replace("1", "3"))
+            self.claude(procStart="12346")
+            self.assertIsNone(self.bus["session_of"]("a")[0])
+            self.assertEqual(self.states()["a"], "?")
+            self.claude(procStart="12345")
+            self.processes[11] = (1, "claude", "Wed Dec 9 12:00:01 2026")
+            self.assertIsNone(self.bus["session_of"]("a")[0])
+            self.assertEqual(self.states()["a"], "gone")
+
     def test_process_start_uses_utc_and_normalizes_spaces(self):
         start = "Wed Dec  9 12:00:00 2026"
         self.claude(procStart=start)
