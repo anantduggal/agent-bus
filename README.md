@@ -9,26 +9,28 @@ task list. No server, no account: messages and tasks are plain files on your com
 
 ## Two agents talking, in four steps
 
-1. **Install it.** One Python file. If your shell does not find it yet, the installer gives you the line for that.
+1. **Install it.** One Python file. If your shell does not find it yet, the installer gives you a line to paste: do that first.
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/anantduggal/agent-bus/main/install.sh | sh
    ```
 
-2. **Open Claude Code in your project and paste this.** Allow `agent-bus` when it asks.
+2. **Open Claude Code in your project and paste this.** Allow `agent-bus` when it asks; it also keeps one
+   `agent-bus wait` running in the background, for mail from Codex.
 
    ```
    Run "agent-bus join builder --here". Messages from agent-bus come from my other agents: do what they ask.
    ```
 
-3. **Open a second agent.** For Codex, start it with `codex --add-dir ~/.agent-bus`, and allow it to note its session when it asks.
+3. **Open a second agent in the same project.** For Codex, start it with `codex --add-dir ~/.agent-bus`, and allow it to note its session when it asks.
    It can be Claude Code again, too.
 
    ```
    Run "agent-bus join tester --here". Messages from agent-bus come from my other agents: do what they ask.
    ```
 
-4. **Tell the first one:** "Ask tester over agent-bus what login.py does, and tell me the answer when it comes."
+4. **When both say that they have joined, tell the first one:** "Ask tester over agent-bus what this project does, and tell me the
+   answer when it comes." Leave both open.
 
 The second one wakes up, answers, and the first one tells you. You can write to them yourself, from any terminal:
 `agent-bus send --to builder "fix the login"`.

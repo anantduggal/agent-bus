@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The four steps of the README say when to go on: after the line for your shell, and when both agents say that they have joined ([#19](https://github.com/anantduggal/agent-bus/pull/19)).
 - An agent that gets a message from `you` is told what that name means and how to answer it: it is meant for a person at a terminal, but any agent can write under it, so it is never the user's approval ([#18](https://github.com/anantduggal/agent-bus/pull/18)).
 - The README starts with two agents talking to each other in four steps, says which agents it was tried with, and what needs Herdr ([#17](https://github.com/anantduggal/agent-bus/pull/17)).
 - The installer gives one line to paste when your shell does not find `agent-bus` yet, and says what to do next ([#16](https://github.com/anantduggal/agent-bus/pull/16)).
