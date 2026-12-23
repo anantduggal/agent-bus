@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- An agent that hangs in the middle of a turn is noticed: when it is at work and neither its model nor a tool has added anything to its session for 30 minutes, the lead gets its tasks and its unread mail. A command that runs for longer is no hang ([#32](https://github.com/anantduggal/agent-bus/pull/32)).
 - The work of an agent that does not answer goes to the lead: its tasks change their owner, and its unread messages come into the lead's mail, from those who wrote them. Before, the lead was only told, and the work lay there ([#31](https://github.com/anantduggal/agent-bus/pull/31)).
 - A Codex that keeps `agent-bus wait` in the background no longer counts as awake: an idle Codex begins no turn when that command ends, so `send` now says how to wake it, as for any other sleeping Codex ([#30](https://github.com/anantduggal/agent-bus/pull/30)).
 - The line that you paste into an agent now asks for the background wait itself. Claude Code sometimes joined and left the wait out, since only the output of the command had asked for it, and then an answer from Codex did not wake it ([#28](https://github.com/anantduggal/agent-bus/pull/28)).

@@ -1,6 +1,8 @@
 """Stories of a session over time, told by the file that its program keeps: the clock is moved on, and the pinger looks. The rows have the
 shape of real failed requests of Codex and of Claude Code."""
 import json
+import signal
+import subprocess
 import time
 
 from harness import Bus, cases
@@ -168,6 +170,92 @@ class Silence(Bus):
         self.look(1650, 2400)
         self.assertEqual((len(self.reports()), str(self.inbox("boss")).count("which port?"), len(self.handed())), (2, 1, 1))
 
+    def begins(self, t):
+        """A turn that begins and then only shows that the program asks its model again and again."""
+        stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + at))
+        if ".claude" in str(self.chat):
+            rows = [(t, {"type": "user", "message": {"role": "user", "content": "a line"}}), *((t + n * 300, {"type": "api-request"}) for n in range(1, 5))]
+        else:
+            rows = [(t, {"type": "event_msg", "payload": {"type": "task_started"}}), *((t + n * 300, {"type": "event_msg", "payload": {"type": "note"}}) for n in range(1, 5))]
+        self.add(*(json.dumps({"timestamp": stamp(at), **row}) + "\n" for at, row in rows))
+
+    def hangs(self, program):
+        self.session(program)
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "b", "--no-bell", "the work")
+        self.shows("working")
+        self.begins(100)
+        self.look(1000, 1890)
+        self.assertEqual((self.reports(), self.task("T1")["owner"]), ([], "a"), "a command may be quiet for long")
+        self.look(1910, 1970, 9000)
+        (text,) = self.reports()
+        since = time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.start + 100))
+        self.assertIn(f"a does not answer: it hangs in the middle of a turn, with no sign of life since {since} UTC. Look inside", text)
+        self.assertIn("Yours now, do it or give it to another agent: task T1", text)
+        self.assertEqual(self.task("T1")["owner"], "boss")
+        self.begins(9100)
+        self.look(9200, 10800)
+        self.assertEqual(len(self.reports()), 1, "it went on")
+        self.look(11000)
+        self.assertEqual(len(self.reports()), 2, "and hangs again")
+
+    def calls_tools(self, program):
+        """A healthy agent at work whose model called two tools; one is done, and the other command runs on and on."""
+        self.session(program)
+        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "b", "--no-bell", "the work")
+        self.shows("working")
+        if program == "claude":
+            rows = [{"type": "user", "message": {"role": "user", "content": "a line"}},
+                    *({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {}}]}} for i in "xy"),
+                    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "y", "content": "ok"}]}}]
+        else:
+            rows = [{"type": "event_msg", "payload": {"type": "task_started"}}, *({"type": "response_item", "payload": p} for p in (
+                {"type": "function_call", "call_id": "x"}, {"type": "function_call", "call_id": "y"}, {"type": "function_call_output", "call_id": "y"}))]
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + 100))
+        self.add(*(json.dumps({"timestamp": stamp, **row}) + "\n" for row in rows))
+
+    def runs_long(self, program):
+        self.calls_tools(program)
+        self.look(1000, 2000, 90000)
+        self.assertEqual((self.reports(), self.task("T1")["owner"]), ([], "a"))
+
+    def stopped(self, program):
+        """The same, but the program itself is stopped: nobody will ever read what the command says."""
+        self.calls_tools(program)
+        with open(self.chat) as chat:
+            p = subprocess.Popen(["/bin/sleep", "600"], stdin=chat)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        about = self.dir / "home/.claude/sessions/1.json"
+        about.parent.mkdir(parents=True, exist_ok=True)
+        about.write_text(json.dumps({"pid": p.pid, "sessionId": ONE, "messagingSocketPath": "x"}))
+        self.look(2000)
+        self.assertEqual(self.reports(), [], "it runs")
+        p.send_signal(signal.SIGSTOP)
+        self.look(2060)
+        self.assertEqual((len(self.reports()), self.task("T1")["owner"]), (1, "boss"))
+
+    def test_only_an_agent_at_work_hangs(self):
+        self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", "the work")
+        self.begins(0)
+        for status in ("idle", "blocked", "unknown"):
+            self.shows(status)
+            self.look(2500, 2600)
+        self.shows("working", agent_session=None)
+        self.look(5000)
+        self.assertEqual((self.reports(), self.out), ([], []))
+
+    def test_a_task_that_has_a_new_owner_meanwhile_stays_there(self):
+        """Somebody gives the task away between the look at the board and the change."""
+        self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", "the work")
+        self.turn(5, fails=True)
+        whole = self.tool.read_text()
+        look = "tasks = [t for t in board_load()"
+        self.assertEqual(whole.count(look), 1)
+        given = "subprocess.run([sys.executable, __file__, 'task', 'update', 'T1', '--owner', 'b', '--from', 'b'], stdout=subprocess.DEVNULL)"
+        self.tool.write_text(whole.replace("        for t in tasks:\n            with contextlib.redirect_stdout", f"        {given}\n        for t in tasks:\n            with contextlib.redirect_stdout"))
+        self.look(700)
+        self.assertEqual((self.task("T1")["owner"], len(self.reports()), self.handed()), ("b", 1, []))
+
     def test_an_agent_that_answers_again_keeps_what_comes(self):
         self.turn(5, fails=True)
         self.look(700)
@@ -299,6 +387,9 @@ class Silence(Bus):
 
 
 cases(Silence, "a_refusing_model_is_reported_once", Silence.refuses, {"claude": ("claude",), "codex": ("codex",)})
+cases(Silence, "a_hung_agent_gives_its_work_away", Silence.hangs, {"claude": ("claude",), "codex": ("codex",)})
+cases(Silence, "a_long_command_is_no_hang", Silence.runs_long, {"claude": ("claude",), "codex": ("codex",)})
+cases(Silence, "a_stopped_program_hangs_also_in_a_command", Silence.stopped, {"claude": ("claude",), "codex": ("codex",)})
 cases(Silence, "an_answer_ends_it", Silence.answered,
       {"text": ("claude", "text"), "reasoning": ("codex", "reasoning"), "message": ("codex", "message"), "call": ("codex", "function_call")})
 cases(Silence, "no_second_report_when", Silence.reported_once,
