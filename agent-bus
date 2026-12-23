@@ -721,6 +721,17 @@ def left_before(first: bytes) -> int:
     return int(found[1]) if found else 0
 
 
+def at_row(f, place: object, about: os.stat_result, first: int = 0) -> bool:
+    """Seek to a saved byte position only if it still starts a row in this inbox."""
+    if not isinstance(place, dict) or type(place.get("at")) is not int or "file" not in place:
+        return False
+    if place["file"] == about.st_ino and first <= place["at"] <= about.st_size:
+        f.seek(max(place["at"] - 1, 0))
+        if not place["at"] or f.read(1) == b"\n":
+            return True
+    return False
+
+
 def go_to(name: str, f, start: int, mark: bool = False) -> int:
     """Put an open inbox at the first message after number `start`, and return the number of the one before it: less than `start`
     when there are not so many. The numbers never change, also not when older messages have left. With `mark` the place is kept,
@@ -731,10 +742,8 @@ def go_to(name: str, f, start: int, mark: bool = False) -> int:
     first, passed, about = n, 0, os.fstat(f.fileno())
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
         place = read_json(agent_path(name) / "place.json", {})
-        if place["file"] == about.st_ino and first <= place["n"] <= start and at <= place["at"] <= about.st_size:
-            f.seek(max(place["at"] - 1, 0))
-            if not place["at"] or f.read(1) == b"\n":
-                n, at = place["n"], place["at"]
+        if first <= place["n"] <= start and at_row(f, place, about, at):
+            n, at = place["n"], place["at"]
     f.seek(at)
     while line := f.readline():
         if line.strip():
@@ -755,10 +764,18 @@ def rows_after(name: str, f, start: int, mark: bool = False) -> list[tuple[int, 
     return list(enumerate((line for line in f if line.strip()), n + 1))
 
 
-def append_message(name: str, row: dict, once: str = "") -> int:
+def has_mark(f, mark: str, position: object) -> bool:
+    # A handover or an older notice has no position. Tidying can also move a notice earlier.
+    if not at_row(f, position, os.fstat(f.fileno())):
+        f.seek(0)
+    token = mark.encode()
+    return any(token in line for line in f)
+
+
+def append_message(name: str, row: dict, once: str = "", position: object = None) -> int:
     """Add one message to an agent's inbox; return its number, or 0 when a message with the mark `once` is there already."""
     with locked_inbox(name, fcntl.LOCK_EX) as f:
-        if once and once.encode() in (f.seek(0), f.read())[1]:
+        if once and has_mark(f, once, position):
             return 0
         before = cursor(name)
         n = go_to(name, f, before, mark=True) + sum(1 for line in f if line.strip()) + 1
@@ -1351,7 +1368,7 @@ def post(name: str, n: int, sender: str, text: str, topic: str) -> str:
 
 def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool = True,
             addressed_to: str | None = None, notice: bool = False, direct: bool = False, run: str = "", says: str = "",
-            once: str = "") -> str:
+            once: str = "", position: object = None) -> str:
     """Put a message in one inbox and tell the agent. `addressed_to` is what the sender typed, such as a group. A notice is what a
     command says by itself, such as a changed task: many can come at once, so those that are not urgent share a bell. `direct`
     says that the text comes from this very command, so that it may go into the agent's session. `run` names the command, and
@@ -1359,7 +1376,7 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
     that was saved with the board, see keep_notices()."""
     row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text,
            **({"run": run} if run else {}), **({"says": says} if says else {}), **({"once": once} if once else {})}
-    n = append_message(to, row, once)
+    n = append_message(to, row, once, position)
     sent = f"sent #{n} to {to}" if n else f"{to} has it already"  # its bell may still be missing
     try:
         if not bell:
@@ -1398,10 +1415,19 @@ def deliver_each(messages: list[dict], run: str = "") -> None:
         sys.exit(1)
 
 
+def inbox_end(name: str) -> dict | None:
+    # Before the mark is shared, no delivery can precede this point. No inbox lock under the board lock.
+    with contextlib.suppress(OSError, ValueError), open_file(agent_path(name) / "inbox.jsonl") as f:
+        info = os.fstat(f.fileno())
+        return {"file": info.st_ino, "at": info.st_size}
+    return None
+
+
 def keep_notices(board: dict, messages: list[dict], run: str) -> list[dict]:
     """Save what a change of the board means for others in the same step as the change: a command can be stopped at any moment, and
     then nobody would hear of it. What was delivered is struck out; the rest is delivered by tell_rest()."""
-    kept = [{"bell": True, "urgent": False, "says": "", "notice": True, **m, "run": run, "once": secrets.token_hex(6)} for m in messages]
+    kept = [{"bell": True, "urgent": False, "says": "", "notice": True, **m, "run": run,
+             "position": inbox_end(m["to"]), "once": secrets.token_hex(6)} for m in messages]
     if kept:
         board["to_tell"] = [*untold(board), *({**m, "at": time.time(), "pid": os.getpid()} for m in kept)]
     return kept
@@ -1438,7 +1464,7 @@ def tell_rest() -> list[tuple[str, str]]:
                 continue
             with contextlib.suppress(Exception):  # tried again next time
                 said = deliver(m["to"], m["sender"], m["text"], topic=m["topic"], urgent=m.get("urgent") is True, bell=m.get("bell") is not False,
-                               notice=True, run=m["run"], says=m["says"], once=m["once"])
+                               notice=True, run=m["run"], says=m["says"], once=m["once"], position=m.get("position"))
                 done.append((m["to"], f"TOLD LATE: {said}"))
                 told.add(m["once"])
         strike_out(told)

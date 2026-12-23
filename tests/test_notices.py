@@ -1,11 +1,16 @@
 """The board and the notices of a change are saved in one step, so a command that is stopped after it loses none of them."""
 import json
 import os
+import runpy
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
-from harness import Bus
+from harness import TOOL, Bus
 
 LOAD = ("import importlib.machinery, importlib.util, os, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
         "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); sys.argv = sys.argv[1:]; ")
@@ -14,6 +19,94 @@ STOPPED = {
     "between two": "real, n = m.deliver, []; m.deliver = lambda *a, **k: os._exit(9) if n else (n.append(1), real(*a, **k))[1]; ",
     "after the last": "m.strike_out = lambda told: told and os._exit(9); ",
 }
+
+
+class NoticeRange(unittest.TestCase):
+    """Exercise the same pending notice through the sender and through crash recovery."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        with patch.dict(os.environ, HOME=d.name, AGENT_BUS_ROOT=d.name):
+            self.bus = runpy.run_path(str(TOOL))
+        self.inbox = self.bus["agent_dir"]("a") / "inbox.jsonl"
+        self.mark = "a" * 12
+        old = {"text": "old mail", "ts": "2000-01-01T00:00:00Z"}
+        self.inbox.write_text((json.dumps(old) + "\n") * 99 + json.dumps({**old, "once": self.mark}) + "\n")
+        self.bus["set_cursor"]("a", 100)
+        self.bus["unread"]("a")  # record the read position
+
+    def save(self):
+        msg = dict(to="a", sender="b", text="news", topic="T1", bell=False)
+        with self.bus["board_change"]() as board:
+            notice, = self.bus["keep_notices"](board, [msg], "run")
+            board["to_tell"][0]["at"] -= self.bus["TELL_REST_S"] + 1
+        return notice
+
+    def test_no_search_before_the_notice_was_saved(self):
+        # Reuse an old mark. Searching before the save would hide the new delivery.
+        with patch("secrets.token_hex", return_value=self.mark):
+            notice = self.save()
+        self.assertIn("sent #101", self.bus["deliver"](**notice))
+        self.bus["tell_rest"]()
+        self.assertEqual(len(self.inbox.read_text().splitlines()), 101)
+        self.assertNotIn("to_tell", self.bus["board_load"]())
+
+    def test_recovery_before_the_sender_also_starts_at_the_saved_position(self):
+        with patch("secrets.token_hex", return_value=self.mark):
+            notice = self.save()
+        self.bus["tell_rest"]()
+        self.assertIn("has it already", self.bus["deliver"](**notice))
+        self.assertEqual(len(self.inbox.read_text().splitlines()), 101)
+
+    def test_replacing_the_inbox_can_move_a_delivered_notice_earlier(self):
+        notice = self.save()
+        self.bus["deliver"](**notice)
+        old = self.inbox.with_suffix(".old")
+        self.inbox.rename(old)
+        rows = old.read_bytes().splitlines(keepends=True)
+        # Keep the old offset on a line boundary, so only the file identity gives away the move.
+        self.inbox.write_bytes(rows[-1] + b"\n" * (len(b"".join(rows[:-1])) - len(rows[-1])))
+        self.bus["tell_rest"]()
+        self.assertEqual(self.inbox.read_bytes().count(notice["once"].encode()), 1)
+        self.assertNotIn("to_tell", self.bus["board_load"]())
+
+    def test_tidying_during_recovery_keeps_the_number_and_one_copy(self):
+        notice = self.save()
+        self.bus["deliver"](**notice)
+        self.bus["tidy"]("a")
+        self.assertTrue(self.inbox.read_bytes().startswith(b"# the first 100 "))
+        self.bus["tell_rest"]()
+        self.assertEqual([(n, row["text"]) for n, row in self.bus["inbox_after"]("a", 100)], [(101, "news")])
+
+    def test_recovery_of_an_older_notice_without_a_position(self):
+        notice = self.save()
+        self.bus["deliver"](**notice)
+        with self.bus["board_change"]() as board:
+            board["to_tell"][0].pop("position", None)
+        self.bus["tell_rest"]()
+        self.assertEqual(len(self.bus["unread"]("a")), 1)
+        self.assertNotIn("to_tell", self.bus["board_load"]())
+
+    def test_the_sender_and_recovery_can_deliver_together(self):
+        notice = self.save()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            recovery = pool.submit(self.bus["tell_rest"])
+            self.bus["deliver"](**notice)
+            recovery.result()
+        self.assertEqual(len(self.bus["unread"]("a")), 1)
+        self.assertNotIn("to_tell", self.bus["board_load"]())
+
+    def test_a_read_that_passes_the_notice_does_not_hide_its_mark(self):
+        notice = self.save()
+        self.bus["deliver"](**notice)
+        self.bus["set_cursor"]("a", 101)
+        self.bus["tell_rest"]()
+        self.assertEqual(self.bus["unread"]("a"), [])
+        self.assertNotIn("to_tell", self.bus["board_load"]())
+
+    def test_a_handover_can_match_a_message_before_the_read_position(self):
+        self.assertEqual(self.bus["append_message"]("a", {"text": "again"}, self.mark), 0)
 
 
 class Notices(Bus):

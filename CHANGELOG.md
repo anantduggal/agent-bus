@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- Task and publish notices check for earlier delivery only in mail that arrived since the notice was saved. A long history of read mail no longer slows down that check ([#37](https://github.com/anantduggal/agent-bus/pull/37)).
 - After an upgrade, an idle agent's work reaches the lead after three unanswered reminders even if the old version never recorded when the agent went idle ([#36](https://github.com/anantduggal/agent-bus/pull/36)).
 - A command of a Codex turn that is over no longer counts as running. When the turn ended before the command had its result, an agent that then hangs loses its work to the lead, too ([#35](https://github.com/anantduggal/agent-bus/pull/35)).
 - `agent-bus wait` also brings the news of a command that was interrupted. Before, an agent that only waits heard of it when somebody else used the bus ([#34](https://github.com/anantduggal/agent-bus/pull/34)).
