@@ -32,13 +32,27 @@ class Install(unittest.TestCase):
         return r.stdout
 
     def test_the_line_to_paste_works_now_and_in_every_new_terminal(self):
-        bash = ".bash_profile" if os.uname().sysname == "Darwin" else ".bashrc"
-        for shell, file in (("/bin/zsh", ".zshrc"), ("/usr/local/bin/bash", bash)):
-            with self.subTest(shell):
+        for shell, there, files in (("/bin/zsh", "", {".zshrc"}), ("/bin/bash", "", {".bashrc", ".bash_profile"}),
+                                    ("/bin/bash", ".profile", {".bashrc", ".profile"}), ("/bin/bash", ".bash_login", {".bashrc", ".bash_login"})):
+            with self.subTest(shell, there=there):
+                for old in self.home.glob(".[bpz]*"):
+                    old.unlink()
+                if there:
+                    (self.home / there).touch()
                 (line,) = re.findall(r"^  (echo .*)$", self.install(shell=shell), re.M)
-                self.assertFalse((self.home / file).exists(), "the installer itself changes no settings")
+                self.assertEqual([p.name for p in self.home.glob(".[bpz]*") if p.stat().st_size], [], "the installer itself changes no settings")
                 self.assertIn("agent-bus", self.sh(f"{line}; agent-bus help").stdout)
-                self.assertIn("agent-bus", self.sh(f'. "$HOME/{file}"; agent-bus help').stdout)
+                self.assertEqual({p.name for p in self.home.glob(".[bpz]*")}, files, "a new file could hide one that is there")
+                for file in files:
+                    self.assertIn("agent-bus", self.sh(f'. "$HOME/{file}"; agent-bus help').stdout)
+                if shell == "/bin/bash":  # the real one, as each kind of new terminal starts it
+                    for kind in ("-ic", "-lic"):
+                        self.assertIn("a home/.local/bin/agent-bus", self.sh(f"bash {kind} 'command -v agent-bus'").stdout, kind)
+
+    def test_the_line_for_an_agent_works_in_a_session_that_is_open_already(self):
+        for shell in ("/bin/zsh", "/usr/local/bin/fish"):
+            (command,) = re.findall(r'^  Run "(.*) join builder --here"', self.install(shell=shell), re.M)
+            self.assertIn("agent-bus", self.sh(f"{command} help").stdout)  # with the PATH from before
 
     def test_another_shell_gets_no_line_that_it_does_not_know(self):
         said = self.install(shell="/usr/local/bin/fish")

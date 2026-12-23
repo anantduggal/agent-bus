@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- What the installer tells you to paste works everywhere: the line for your agent also in a session that is already open, and the line for Bash in login shells and in others, without hiding a `~/.profile` that you have ([#25](https://github.com/anantduggal/agent-bus/pull/25)).
 - `look NAME`, the command that the word to the lead names, works without zoetrope: it shows the agent's screen as Herdr reads it, with the error that keeps it silent. Before, it ended with an error of its own ([#24](https://github.com/anantduggal/agent-bus/pull/24)).
 - The word to the lead about failed requests was tried with a real Claude Code session whose requests failed; the README no longer says that this is open ([#22](https://github.com/anantduggal/agent-bus/pull/22)).
 - Codex can wake another Codex: when its sandbox keeps the bell in, `send` says so and gives the one command to run outside it, `agent-bus bell --to NAME`; before, it named a pinger that could not ring from in there either ([#21](https://github.com/anantduggal/agent-bus/pull/21)).

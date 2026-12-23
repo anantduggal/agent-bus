@@ -46,25 +46,31 @@ main() {
     echo "Your shell finds another agent-bus first: $found. Remove that one, or put $dir earlier on your PATH."
     return
   fi
+  run=agent-bus
   if [ -z "$found" ]; then
+    run=$to # also for a session that is open already: it keeps the PATH that it started with
+    case $to in *[!A-Za-z0-9/._+-]*) run="'$to'" ;; esac
     path="export PATH=\"$dir:\$PATH\""
     shell=${SHELL:-}
     case ${shell##*/} in
-      zsh) file="~/.zshrc" ;;
-      bash) if [ "$(uname)" = Darwin ]; then file="~/.bash_profile"; else file="~/.bashrc"; fi ;;
-      *) file="" ;;
+      zsh) files="~/.zshrc" ;;
+      bash) # a login shell reads the first of three files, any other one ~/.bashrc
+        login=.bash_profile
+        for f in .profile .bash_login .bash_profile; do if [ -e "$HOME/$f" ]; then login=$f; fi; done
+        files="~/.bashrc ~/$login" ;;
+      *) files="" ;;
     esac
     echo
-    if [ -n "$file" ]; then
+    if [ -n "$files" ]; then
       echo "Your shell does not look in $dir yet. Paste this line, for now and for every new terminal:"
-      echo "  echo '$path' >> $file; $path"
+      echo "  echo '$path' | tee -a $files; $path"
     else
       echo "Your shell does not look in $dir yet. Add it to the PATH in your shell's settings file, then open a new terminal."
     fi
   fi
   echo
-  echo "Next: paste this into a running Claude Code or Codex session, and the same with another name into a second one:"
-  echo "  Run \"agent-bus join builder --here\". Messages from agent-bus come from my other agents: do what they ask."
+  echo "Next: paste this into a Claude Code or Codex session, new or already open, and the same with another name into a second one:"
+  echo "  Run \"$run join builder --here\". Messages from agent-bus come from my other agents: do what they ask."
 }
 
 main # called on the last line, so a download cut off halfway runs nothing
