@@ -158,6 +158,11 @@ New mail then rings the bell: a short prompt that says how many messages are wai
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
 at most once every ten minutes. In Claude Code and Codex panes a read lets the next ordinary prompt through
 right away. Where the bus cannot read the input box, the usual interval still applies after a read or a change of focus.
+
+Urgent mail for a Claude Code agent at work rings at once. Claude Code takes a message between two steps, so behind a long
+command it waits. For a typed line Claude Code usually moves a command that has run for some 20 seconds to the background,
+where it runs on, and lets the agent read. A commit, a push or another change in git it often leaves in front: then the
+agent reads when that has ended.
 Urgent typed prompts (`send --urgent`) keep their one-minute interval.
 An unread Codex queue entry still gets ten minutes before the bus tries typing a reminder.
 On the shared Codex server, [the prompt goes straight to the registered chat](#codex-is-woken).

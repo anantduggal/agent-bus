@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness import WAIT_S, Bus
+from harness import WAIT_S, Bus, box, plant_mail
 
 ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
 
@@ -80,7 +80,7 @@ class Direct(Bus):
     def test_no_bell_for_what_is_on_its_way(self):
         """A long command keeps it waiting; the bell would come at the same moment as the message."""
         self.claude.state = "busy"
-        self.ok("send", "--to", "a", "--from", "b", "x")
+        self.assertIn("gets it at its next step\n", self.ok("send", "--to", "a", "--from", "b", "x"))
         late = self.root / "a/pending_bell"
         self.assertGreater(float(late.read_text()), self.now + 590)
         self.assertIn("nothing unread", self.ok("bell", "--to", "a"))
@@ -89,6 +89,75 @@ class Direct(Bus):
         posts = json.loads(path.read_text())
         path.write_text(json.dumps([{**posts[0], "at": posts[0]["at"] - 601}]))
         self.assertIn("bell rung", self.ok("bell", "--to", "a"), "it did not come")
+
+    def test_urgent_mail_for_an_agent_at_work_is_typed_too(self):
+        """Claude Code takes a message between two steps, so a long command keeps it waiting. For a typed line it moves most
+        commands to the background."""
+        self.claude.state = "busy"
+        self.assertIn("bell rung on w1:p1", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        self.assertIn("gets it at its next step\n", self.ok("send", "--to", "a", "--from", "b", "later"))
+        self.assertRegex(self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop that too"), r"bell held \(last \d s ago\)")
+        self.cfg["agents"]["a"]["bell_s"] = 0
+        self.save()
+        self.assertIn("nothing unread", self.ok("bell", "--to", "a"), "an ordinary bell is not for what is on its way")
+        self.assertEqual((len(self.bells()), len(self.claude.got)), (1, 3))
+        self.ok("read", "--me", "a")
+        self.world.sleep(700)
+        self.assertEqual(len(self.bells()), 1, "all is read")
+
+    def test_urgent_mail_for_an_agent_at_work_never_goes_into_a_draft(self):
+        self.claude.state, self.state["screen"] = "busy", box("half a thought")
+        self.save()
+        self.assertIn("bell held (text in its input box)", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        self.world.sleep(30)
+        self.assertEqual(self.bells(), [])
+        self.state["screen"] = box()
+        self.save()
+        self.world.sleep(12)
+        self.assertEqual((len(self.bells()), len(self.claude.got)), (1, 1), "typed at the next look at the box")
+
+    def test_urgent_mail_is_typed_only_where_its_session_is(self):
+        """The agent has moved, and somebody without a name sits in its old pane."""
+        self.ok("join", "a", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
+        self.state["agents"][0].update(name=None, agent_session={"value": TWO})
+        self.save()
+        self.claude.state = "busy"
+        self.assertIn("gets it at its next step\n", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        self.assertEqual((len(self.claude.got), self.bells()), (1, []))
+
+    def test_urgent_mail_is_not_typed_where_the_agent_has_moved_to(self):
+        """The old session is still open and holds the message; the pane now shows a new one under the same name."""
+        self.claude.state, self.state["screen"] = "busy", box("half a thought")
+        self.save()
+        self.assertIn("bell held", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        Session(self, TWO)
+        self.state["agents"][0]["agent_session"], self.state["screen"] = {"value": TWO}, box()
+        self.save()
+        self.world.sleep(120)
+        self.assertEqual(self.bells(), [])
+
+    def test_older_unread_mail_changes_nothing_while_the_agent_is_at_work(self):
+        self.claude.state = "busy"
+        plant_mail(self.root, "a", ["t"])
+        self.assertIn("gets it at its next step\n", self.ok("send", "--to", "a", "--from", "b", "later"))
+        self.assertEqual(self.bells(), [])
+        self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+
+    def test_an_urgent_bell_is_for_urgent_mail_that_wants_one(self):
+        self.claude.state = "busy"
+        for flags in ((), ("--urgent", "--no-bell")):
+            self.ok("send", "--to", "a", "--from", "b", *flags, "x")
+            self.assertIn("nothing unread", self.ok("bell", "--to", "a", "--urgent"))
+        self.assertEqual(self.bells(), [])
+
+    def test_urgent_mail_whose_line_cannot_be_typed_gets_its_late_bell(self):
+        self.claude.state, self.state["prompt_exit"] = "busy", 4
+        self.save()
+        self.assertIn("bell failed (exit 4)", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        self.state["prompt_exit"] = 0
+        self.save()
+        self.world.sleep(620)
+        self.assertEqual(len(self.bells()), 2)
 
     def test_a_late_bell_does_not_hold_back_an_earlier_one(self):
         self.claude.state = "busy"
@@ -407,10 +476,12 @@ class Direct(Bus):
         self.save()
         self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
         self.claude.state = "busy"
-        self.assertIn("waiting", self.ok("send", "--to", "boss", "--from", "b", "--urgent", "x"))
+        self.assertIn("gets it at its next step\n", self.ok("send", "--to", "boss", "--from", "b", "--urgent", "x"))
         late = self.root / "boss/pending_urgent"
         self.assertTrue(late.exists())
         self.assertGreater(float(late.read_text()), self.now + 590)
+        self.assertEqual(len(self.claude.got), 1, "a second line in the same session would come no sooner")
+
     def test_a_sandboxed_sender_leaves_the_line_to_the_pinger(self):
         """Codex's sandbox refuses the connection to the session; without a pane there is no bell in Herdr either."""
         self.state["agents"][0]["name"] = None

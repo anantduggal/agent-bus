@@ -120,8 +120,8 @@ and config.json, written by init and join, or by hand:
   ping      false: never remind this agent (use it for the pane where a person chats)
 Who leads a group, the quiet panes, the sessions of join --here and the questions are kept outside the bus folder, in
 ~/.config/agent-bus, so that an agent that can only write to the bus folder cannot change them.
-A message to a Claude Code agent goes into its session as another agent's message; nothing is typed in its pane. The session is
-the one in the pane that Herdr calls by the agent's name, else the one of join --here. This uses a message format that Claude Code
+A message to a Claude Code agent goes into its session as another agent's message; nothing is typed in its pane, except the bell for
+urgent mail while the agent is at work: a running command would keep the message waiting. The session is the one in the pane that Herdr calls by the agent's name, else the one of join --here. This uses a message format that Claude Code
 does not document: should an update change it, send says so and the bell rings instead. Text from files in the bus folder, such as
 a task's title, never goes this way. For an agent with no pane that ran join --here, a bell is one line put into that session.
 A bell for Codex is one line put into its session with `codex queue`, never the message, since Codex takes it for its user's
@@ -1623,7 +1623,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
     if passed < wait_s and (not codex or window_first):
         return hold(wait_s)
     at = cursor(name)
-    rows = news(name, "read", "coming")
+    rows = to_ring_for(name, urgent, pane)
     if not rows:
         withdraw_read_bell(name)
         if defer and news(name, "read"):  # still on its way: look again when it no longer counts as that
@@ -1795,7 +1795,7 @@ def cmd_bell(args) -> None:
         agent = config()["agents"].get(args.to, {})
         pane = agent.get("pane")
         if pane and (read or time.time() - last_bell(args.to) >= after_queue(args.to, bell_interval(agent, args.urgent))):
-            if news(args.to, "read", "coming") and readable_pane(pane) and not box_problem(args.to, pane):
+            if to_ring_for(args.to, args.urgent, pane) and readable_pane(pane) and not box_problem(args.to, pane):
                 break  # ring checks the name, consent, unread mail and input again under the bell lock
         check_box = time.monotonic() + BOX_LOOK_S
     remove_file(waiting)
@@ -2045,6 +2045,23 @@ def news(name: str, *but: str) -> list[dict]:
     return rows if any(row.get("bell") is not False for row in rows) else []
 
 
+def urgent_on_its_way(name: str, pane: str | None) -> bool:
+    """Does this pane show the very session that is about to get an urgent message? Claude Code takes a message between two steps,
+    but for a typed line it can move a running command to the background. So there the bell does not wait for the message."""
+    known = settle(name)
+    urgent = {n for n, row in inbox_after(name, cursor(name), mark=True) if row.get("urgent") and row.get("bell") is not False and known.get(n) == "coming"}
+    if not pane or not urgent:
+        return False
+    shown = ((herdr_agents() or {}).get(pane, {}).get("agent_session") or {}).get("value")
+    with posted(name) as posts:
+        return any(p["n"] in urgent and p["session"] == shown for p in posts)
+
+
+def to_ring_for(name: str, urgent: bool, pane: str | None) -> list[dict]:
+    """The mail a bell is for: what the agent's session neither has nor is about to get, and urgent mail from the start."""
+    return news(name, "read", "coming") or (news(name, "read") if urgent and urgent_on_its_way(name, pane) else [])
+
+
 def put_line(about: dict, said: str) -> None:
     with contextlib.closing(socket.socket(socket.AF_UNIX)) as line:
         line.settimeout(2)
@@ -2118,8 +2135,10 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
         if state == "read":
             return f"{sent}; read by {to}"
         if state == "waiting":
-            defer_bell(to, COMING_S, 0, urgent)  # no bell rings for what is still on its way
-            return f"{sent}; waiting: {to} is busy and gets it at its next step"
+            rang = ring(to, True) if urgent and urgent_on_its_way(to, config()["agents"].get(to, {}).get("pane")) else ""
+            if not rang or rang.startswith("bell failed"):
+                defer_bell(to, COMING_S, 0, urgent)  # no other bell rings for what is still on its way
+            return f"{sent}; waiting: {to} is busy and gets it at its next step{'; ' + rang if rang else ''}"
         return f"{sent}; {state + ', so: ' if state else ''}{ring(to, urgent)}"
     except Exception as e:
         raise ValueError(f"{sent}, but no bell: {type(e).__name__}: {e}") from e

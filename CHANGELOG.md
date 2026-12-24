@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- `send --urgent` reaches a Claude Code agent in a Herdr pane during a long command. The bell is typed at once when the input box is free, and Claude Code then moves most commands to the background, where they run on. A commit, a push or another change in git it often leaves in front ([#56](https://github.com/anantduggal/samvada/pull/56)).
 - Optional Codex hooks can deliver a prompt during a long tool call and ring for mail sent from a sandbox. Review both entries with `agent-bus codex-hooks` before installing them ([#55](https://github.com/anantduggal/samvada/pull/55)).
 - The single file installed by `install.sh` now names the MIT + NO CLAUDE licence and links to its text ([#54](https://github.com/anantduggal/samvada/pull/54)).
 - When the sandbox prevents Codex from registering a chat, `join` now explains where to ask the user to paste the command ([#53](https://github.com/anantduggal/samvada/pull/53)).
