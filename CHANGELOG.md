@@ -4,6 +4,9 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- Mail that comes just after you quit a Codex window no longer starts work in the chat you left. It waits and stands there when you resume. When any window of the shared Codex server closes, starts a new chat or resumes one, mail for another idle chat there can wait up to 70 seconds, urgent mail too ([#52](https://github.com/anantduggal/samvada/pull/52)).
+- A Codex chat that reads an agent's mail is woken even if it never joined or was restarted. The bus believes this from the chat's own log. In a Herdr pane the bell is typed as before, and goes to the chat when a draft or a question stands in the box and Herdr shows that chat there. While a private window is at work, it waits for the box ([#52](https://github.com/anantduggal/samvada/pull/52)).
+- A bell whose background process was stopped rings again when anybody next runs agent-bus, which the background `wait` of a Claude Code session does every ten seconds ([#52](https://github.com/anantduggal/samvada/pull/52)).
 - The project is called Samvada, from the Sanskrit for conversation, and lives at github.com/anantduggal/samvada; old links lead there. The command, its files and your settings stay `agent-bus`. The front page is short now, and what was on it stands in five pages under `docs/`.
 - The licence is MIT + NO CLAUDE (MITNC-1.0) now: free for everyone except Anthropic. You can use agent-bus with any agent you like, Claude Code included. What was published before this change stays under MIT.
 - `ping --watch` can remind registered Claude Code and Codex sessions and hand a silent or closed session’s work to a group lead without Herdr. Claude Code keeps receiving messages and reminders after `/clear`.
@@ -11,7 +14,6 @@ Every change since the first public version, newest first, with its pull request
 - A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
 - When a private Codex chat resumes in another pane, `--quiet-pane` keeps typed bells and dialog checks out of it if Herdr reports the same chat ID.
 - The watcher still checks a Codex pane for hangs and failed requests when no chat is registered or a different chat has replaced a closed one. If Herdr names the wrong chat, the lead may get tasks and unread mail from an agent that is still working.
-- Without an open registered chat, a draft or dialog can delay a bell until the input box is free.
 - A chat in a quiet pane can still receive a queued line if it was registered under a second name without a pane.
 - After upgrading, a pane that rang on the previous version can wait up to ten minutes from that bell for its next ordinary prompt, even after a read.
 - A sender whose sandbox hides the receiving Codex process can still ask the pinger to deliver new mail after a read. Without a pinger it gets the command to run outside the sandbox.
