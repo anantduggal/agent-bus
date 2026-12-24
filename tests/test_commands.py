@@ -21,7 +21,10 @@ class Commands(Bus):
         self.assertEqual(self.bells(), [])
 
     def test_what_send_refuses(self):
-        for to, text, why in (("nobody", "x", "unknown agent or group 'nobody'"), ("a", "x" * 1501, "keep it under 1500"), ("a", " ", "empty text")):
+        self.cfg["groups"]["alone"] = ["b"]
+        self.save()
+        for to, text, why in (("nobody", "x", "unknown agent or group 'nobody'"), ("alone", "x", "'alone' names nobody but the sender"),
+                              ("a", "x" * 1501, "keep it under 1500"), ("a", " ", "empty text")):
             r = self.run_bus("send", "--to", to, "--from", "b", text)
             self.assertEqual((r.returncode, why in r.stderr, self.inbox("a")), (1, True, []), r.stderr)
         self.assertIn("say who you are", self.run_bus("send", "--to", "a", "x").stderr)
@@ -34,35 +37,45 @@ class Commands(Bus):
         self.ok("send", "--to", "g", "--from", "b", "to both")
         self.ok("send", "--to", "a", "--from", "boss", "hi")
         self.assertEqual(self.ok("peek", "--me", "a"), "3 unread for a: b 2, boss 1\n")
-        shown = [" b URGENT [X]: now", " b (to g): to both", " boss: hi"]
-        for options, lines in ((["--keep"], shown), ([], shown), ([], ["no unread for a"]), (["--all"], shown)):
+        shown = ["#1 b URGENT [X]: now", "#2 b (to g): to both", "#3 boss: hi"]
+        for options, lines in ((["--all"], shown), (["--keep"], shown), ([], shown), ([], ["no unread for a"]), (["--all"], shown)):
             said = self.ok("read", "--me", "a", *options).splitlines()
-            self.assertEqual([re.sub(r"^#\d \S+Z", "", line) for line in said], lines, options)
+            self.assertEqual([re.sub(r"(?<=^#\d) \S+Z", "", line) for line in said], lines, options)
 
     def test_the_board_who_and_read_show_the_work_in_order(self):
-        for pri, title in (("P2", "low"), ("P0", "first"), ("P1", "stuck"), ("P1", "ready"), ("P1", "old")):
-            self.ok("task", "add", "--owner", "a", "--pri", pri, "--from", "boss", "--no-bell", "--pr", "7", title)
+        timeless = lambda *command: re.sub(r"\d{4}-\S+Z", "<time>", self.ok(*command))
+        for owner, pri, title in (("a", "P2", "low"), ("b", "P0", "comes first"), ("a", "P1", "stuck"), ("b", "P1", "ready"), ("a", "P1", "old")):
+            self.ok("task", "add", "--owner", owner, "--pri", pri, "--from", "boss", "--no-bell", "--pr", "7", title)
         self.ok("task", "update", "T5", "--status", "done", "--from", "boss")
         self.world.sleep(25 * 3600)
         self.ok("task", "update", "T3", "--status", "blocked", "--note", "no key", "--from", "boss")
         self.ok("task", "update", "T3", "--note", "asked for it", "--from", "boss")
         self.ok("task", "update", "T4", "--status", "done", "--from", "boss")
-        board = "P0 T2 #7 first P2 T1 #7 low BLOCKED T3 #7 stuck CLOSED"
-        words = lambda said: " ".join(re.findall(r"^(?:P\d+|BLOCKED|CLOSED)|\bT\d\b|#7 \w+", said, re.M))
-        self.assertEqual(words(self.ok("board")), f"{board} T4 #7 ready")
-        self.assertEqual(words(self.ok("board", "--all")), f"{board} T4 #7 ready T5 #7 old")
-        self.assertIn("stuck  | asked for it\n", self.ok("board"), "the last note")
-        self.assertEqual(words(self.ok("read", "--me", "a").split("your open tasks (3):")[1]), "T2 #7 first T3 #7 stuck T1 #7 low", "the main one first")
-        self.ok("task", "add", "--owner", "b", "--pri", "P3", "--from", "b", "his own")
-        self.assertEqual(words(self.ok("task", "list")), "T2 #7 first T3 #7 stuck T1 #7 low T6")
-        self.assertEqual(words(self.ok("task", "list", "--all", "--owner", "a")), "T2 #7 first T3 #7 stuck T4 #7 ready T5 #7 old T1 #7 low")
-        self.assertRegex(self.ok("task", "show", "T3"), r"T3 P1  a +blocked #7 stuck.*\nadded by boss at .*\n  \S+Z boss: open -> blocked; no key\n  \S+Z boss: asked for it\n$")
+        doing = self.ok("task", "update", "T2", "--status", "doing", "--from", "boss")
+        low = "  T1 P2  a              open    #7 low\n"
+        first = "  T2 P0  b              doing   #7 comes first  | open -> doing\n"
+        stuck = "  T3 P1  a              blocked #7 stuck  | asked for it\n"
+        ready = "  T4 P1  b              done    #7 ready  | open -> done\n"
+        old = "  T5 P1  a              done    #7 old  | open -> done\n"
+        board = f"TOP PRIORITIES (open and doing, highest first)\nP0\n{first}P2\n{low}BLOCKED\n{stuck}CLOSED"
+        self.assertEqual(doing, f"updated {first}")
+        self.assertEqual(self.ok("board"), f"{board} IN 24 H\n{ready}")
+        self.assertEqual(self.ok("board", "--all"), f"{board}\n{ready}{old}")
+        self.assertIn(f"\nyour open tasks (2):\n{stuck}{low}", self.ok("read", "--me", "a"), "the main one first")
+        self.assertEqual(self.ok("task", "list"), first + stuck + low)
+        self.assertEqual(self.ok("task", "list", "--all", "--owner", "a"), stuck + old + low)
+        self.assertEqual(timeless("task", "show", "T3"), f"{stuck}added by boss at <time>; updated <time>\n"
+                         "  <time> boss: open -> blocked; no key\n  <time> boss: asked for it\n")
+        self.assertEqual(self.run_bus("task", "show", "T9").stderr, "no task T9; see agent-bus task list --all\n")
         self.ok("send", "--to", "b", "--from", "a", "--no-bell", "x")
-        self.assertRegex(self.ok("who"), r"(?m)^a +pane=w1:p1 .* unread=0 tasks=3\nb +pane=w1:p2 .* unread=1 tasks=1\n(.*\n)+group g: a, b$")
+        self.assertEqual(self.ok("who"), "a                pane=w1:p1    bell_s=600 urgent_s=60 unread=0 tasks=2\n"
+                         "b                pane=w1:p2    bell_s=600 urgent_s=60 unread=3 tasks=1\n"
+                         "boss             pane=none     bell_s=600 urgent_s=60 unread=0 tasks=0\ngroup g: a, b\n")
 
     def test_a_new_task_goes_to_its_owner(self):
         self.ok("task", "add", "--owner", "a", "--pri", "P00", "--from", "boss", "now")
-        self.assertEqual([(row["text"], row["urgent"]) for row in self.inbox("a")], [("new task T1 P00 for you: now", True)])
+        self.assertEqual([(row["from"], row["topic"], row["text"], row["urgent"]) for row in self.inbox("a")],
+                         [("boss", "T1", "new task T1 P00 for you: now", True)])
         self.ok("task", "add", "--owner", "b", "--pri", "P1", "--from", "b", "my own")
         self.assertEqual(self.inbox("b"), [])
         r = self.run_bus("task", "add", "--owner", "zz", "--pri", "P1", "--from", "b", "whose?")
@@ -73,7 +86,8 @@ class Commands(Bus):
         for status in ("blocked", "done", "dropped"):
             tid = re.search(r"T\d", self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "t"))[0]
             self.ok("task", "update", tid, "--status", status, "--from", "a")
-            self.assertEqual(self.inbox("boss")[-1]["text"], f"task {tid} {status}")
+            row = self.inbox("boss")[-1]
+            self.assertEqual((row["from"], row["topic"], row["text"]), ("a", tid, f"task {tid} {status}"))
 
     def test_a_bell_that_failed_starts_no_pause(self):
         self.state["prompt_exit"] = 4
@@ -85,10 +99,11 @@ class Commands(Bus):
 
     def test_owner_is_told_only_when_it_changes(self):
         self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "first")
+        self.assertIn("unknown agent 'zz'", self.run_bus("task", "update", "T1", "--owner", "zz", "--from", "boss").stderr)
         self.ok("task", "update", "T1", "--owner", "a", "--note", "hi", "--from", "b")
         self.assertEqual(len(self.inbox("a")), 1)
-        self.ok("task", "update", "T1", "--owner", "b", "--from", "boss")
-        self.assertIn("is now yours", self.inbox("b")[0]["text"])
+        self.assertIn("  | P1 -> P0; owner a -> b\n", self.ok("task", "update", "T1", "--owner", "b", "--pri", "P0", "--from", "boss"))
+        self.assertEqual(self.inbox("b")[0]["text"], "task T1 is now yours, see agent-bus task show T1")
 
     def test_task_notices_hold_nothing_from_the_board(self):
         """They can end up in a prompt, and anyone who can write to the bus folder can change the board."""
