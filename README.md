@@ -317,8 +317,8 @@ For a private Codex process, urgent mail tries the explicit pane first. A queued
 the current turn ends.
 
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
-If the chat closes or never joined, a bell can still ring in that agent’s pane. If no pane was set
-or Herdr shows the agent has left it, Codex keeps the line for the registered chat until it reopens.
+When the registered chat closes, the bell still rings in the pane if Herdr shows the agent there.
+Otherwise Codex keeps the line until you resume the chat, even if you quit Herdr too.
 The bus checks its own view of open files before reporting a closure. If a Codex command cannot see
 its own chat’s writer, missing writers tell it nothing about other chats.
 

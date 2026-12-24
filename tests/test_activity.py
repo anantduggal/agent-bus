@@ -219,6 +219,14 @@ class Activity(SessionBus):
         self.command("send", "--to", "b", "--from", "a", "second")
         self.assertEqual(calls, [CODEX, "w1:p2"])
 
+    def test_no_pane_needs_no_access_to_the_writer_list(self):
+        self.bus["writers"] = Mock(side_effect=PermissionError)
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.bus["defer_bell"] = Mock()
+        self.command("send", "--to", "b", "--from", "a", "hello")
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
+
     def test_closed_chat_keeps_its_bell_when_the_pane_is_gone(self):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
@@ -251,15 +259,48 @@ class Activity(SessionBus):
             self.assertIn(reason, self.command("send", "--to", "b", "--from", "a", "hello"))
             queue.assert_not_called()
 
-    def test_unreachable_herdr_does_not_mean_the_pane_is_gone(self):
+    def test_a_held_bell_rechecks_the_pane_after_herdr_quits(self):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
-        self.bus["ask_herdr"] = Mock(return_value=Mock(returncode=1, stdout="", stderr="unavailable"))
+        self.bus["herdr_agents"] = shown = Mock(return_value={"w1:p2": {"name": "b", "agent": "codex"}})
+        self.bus["box_problem"] = Mock(return_value="text in its input box")
         self.bus["ring_codex"] = queue = Mock(return_value="")
         self.bus["defer_bell"] = Mock()
         self.command("send", "--to", "b", "--from", "a", "hello")
         queue.assert_not_called()
-        self.assertTrue((self.root / "b/bell_wanted").exists())
+        shown.return_value = None
+        self.command("bell", "--to", "b", "--held", "1")
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
+
+    def test_closed_chat_gets_mail_without_herdr(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["defer_bell"] = Mock()
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.bus["ask_herdr"] = Mock(return_value=Mock(returncode=1, stdout="", stderr="unavailable"))
+        for flags in ((), ("--urgent",)):
+            with self.subTest(flags=flags):
+                self.command("send", "--to", "b", "--from", "a", *flags, "hello")
+                queue.assert_called_once()
+                self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
+                self.assertFalse((self.root / "b/bell_wanted").exists())
+                queue.reset_mock()
+                self.command("read", "--me", "b")
+                (self.root / "b/last_bell").write_text("0")
+
+    def test_closed_chat_requests_the_relay_when_the_queue_is_barred(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["ask_herdr"] = Mock(side_effect=FileNotFoundError)
+        self.bus["ring_codex"] = queue = Mock(return_value=self.bus["BARRED"])
+        self.bus["pinger_running"] = lambda: True
+        self.bus["defer_bell"] = Mock()
+        for flags in ((), ("--urgent",)):
+            self.assertIn("the pinger rings", self.command("send", "--to", "b", "--from", "a", *flags, "hello"))
+            queue.assert_called_once()
+            queue.reset_mock()
+        self.assertEqual((self.root / "b/bell_wanted").read_text(), "normal 0\nurgent 0\n")
 
     def test_invisible_caller_cannot_confirm_closure(self):
         other = CODEX.replace("2", "4")

@@ -7,7 +7,7 @@ Every change since the first public version, newest first, with its pull request
 - `ping --watch` can remind registered Claude Code and Codex sessions and hand a silent or closed session’s work to a group lead without Herdr. Claude Code keeps receiving messages and reminders after `/clear`.
 - On the shared Codex server, a working chat can see new mail at its next step, even during a long turn.
 - A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
-- Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. If the chat closes, its agent can still receive a typed bell in its pane. When the agent leaves that pane too, the bell waits for the chat to reopen.
+- Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. When the chat closes, the bell rings in the pane if Herdr shows that agent there. Otherwise the bell waits for the chat to reopen, even if you quit Herdr too.
 - After a read, a new ordinary bell can ring immediately in Claude Code or Codex panes. The bus checks for a cleared draft or dialog every ten seconds. An unread Codex queue line keeps its ten-minute wait.
 - `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy ([#44](https://github.com/anantduggal/agent-bus/pull/44)).
 - `now` and `who` show the activity of registered Claude Code and Codex sessions without Herdr, including when a verified session closes ([#43](https://github.com/anantduggal/agent-bus/pull/43)).
