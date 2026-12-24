@@ -25,11 +25,19 @@ class Silence(Bus):
 
     def session(self, program="codex", session=ONE):
         """A session with one answered turn, long ago."""
+        if held := getattr(self, "held", None):
+            held.close()
+        if program == "codex":
+            self.ok("join", "a", "--codex", session, "--pane", "w1:p1")
         self.shows("idle", agent=program, agent_session={"agent": program, "kind": "id", "value": session})
         name = f".claude/projects/p/{session}.jsonl" if program == "claude" else f".codex/sessions/2026/12/22/rollout-x-{session}.jsonl"
         self.chat = self.dir / "home" / name
         self.chat.parent.mkdir(parents=True, exist_ok=True)
         self.turn(-5000, "text" if program == "claude" else "reasoning")
+        if program == "codex":
+            self.held = self.chat.open("a")  # by its window
+            self.addCleanup(self.held.close)
+            self.look(0)
 
     def turn(self, t, *answers, fails=False):
         """A turn at `t` seconds: the line that the session got, what came from the model, and whether a request failed at its end."""
@@ -39,8 +47,8 @@ class Silence(Bus):
                     *([{"type": "assistant", "isApiErrorMessage": True, "message": {"model": "<synthetic>", "content": []}}] if fails else [])]
         else:
             said = [{"type": "message", "role": "user"}, *({"type": a, **({"role": "assistant"} if a == "message" else {})} for a in answers)]
-            end = {"type": "task_complete", **({"error": {"message": "no", "codex_error_info": "x"}} if fails else {})}
-            rows = [{"type": "event_msg", "payload": {"type": "task_started"}}, *({"type": "response_item", "payload": p} for p in said),
+            end = {"type": "task_complete", "turn_id": str(t), **({"error": {"message": "no", "codex_error_info": "x"}} if fails else {})}
+            rows = [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": str(t)}}, *({"type": "response_item", "payload": p} for p in said),
                     {"type": "event_msg", "payload": end}]
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + t))
         self.add(*(json.dumps({"timestamp": stamp, **r}) + "\n" for r in rows))
@@ -216,7 +224,7 @@ class Silence(Bus):
             rows = [(t, {"type": "user", "message": {"role": "user", "content": "a line"}}), *((t + n * 300, {"type": "api-request"}) for n in range(1, 5)),
                     *((t + n * 600, {"type": "assistant", "message": {"model": "<synthetic>", "content": []}}) for n in range(1, 3))]
         else:
-            rows = [(t, {"type": "event_msg", "payload": {"type": "task_started"}}), *((t + n * 300, {"type": "event_msg", "payload": {"type": "note"}}) for n in range(1, 5))]
+            rows = [(t, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": str(t)}}), *((t + n * 300, {"type": "event_msg", "payload": {"type": "note"}}) for n in range(1, 5))]
         self.add(*(json.dumps({"timestamp": stamp(at), **row}) + "\n" for at, row in rows))
 
     def hangs(self, program):
@@ -248,7 +256,7 @@ class Silence(Bus):
                     *({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {}}]}} for i in "xy"),
                     {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "y", "content": "ok"}]}}]
         else:
-            rows = [{"type": "event_msg", "payload": {"type": "task_started"}}, *({"type": "response_item", "payload": p} for p in (
+            rows = [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "tools"}}, *({"type": "response_item", "payload": p} for p in (
                 {"type": "function_call", "call_id": "x"}, {"type": "function_call", "call_id": "y"}, {"type": "function_call_output", "call_id": "y"}))]
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + 100))
         self.add(*(json.dumps({"timestamp": stamp, **row}) + "\n" for row in rows))
@@ -262,9 +270,9 @@ class Silence(Bus):
         """Codex' turn ended before a command had its result: that one holds nothing up any more."""
         self.calls_tools("codex")
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(self.start + 110))
-        self.add(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {"type": end}}) + "\n")
+        self.add(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {"type": end, "turn_id": "tools"}}) + "\n")
         self.look(1000, 2000)
-        self.assertEqual((len(self.reports()), self.task("T1")["owner"]), (1, "boss"))
+        self.assertEqual((len(self.reports()), self.task("T1")["owner"]), (0, "a"))
 
     def test_no_command_runs_in_a_turn_that_was_interrupted_codex(self):
         self.is_over("turn_aborted")
@@ -283,6 +291,8 @@ class Silence(Bus):
     def stopped(self, program):
         """The same, but the program itself is stopped: nobody will ever read what the command says."""
         self.calls_tools(program)
+        if program == "codex":
+            self.held.close()
         p, reader = self.holds("a"), self.holds("r")  # somebody may read along
         about = self.dir / "home/.claude/sessions/1.json"
         about.parent.mkdir(parents=True, exist_ok=True)
@@ -297,11 +307,11 @@ class Silence(Bus):
 
     def test_only_an_agent_at_work_hangs(self):
         self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", "the work")
-        self.begins(0)
+        self.begins(100)
         for status in ("idle", "blocked", "unknown"):
             self.shows(status)
             self.look(2500, 2600)
-        self.shows("working", agent_session=None)
+        self.shows("working", agent_session=None, agent="claude")
         self.look(5000)
         self.assertEqual((self.reports(), self.out), ([], []))
 
@@ -394,6 +404,7 @@ class Silence(Bus):
 
     def test_a_new_session_in_the_pane_has_its_own_file(self):
         self.turn(5, fails=True)
+        self.ok("join", "a", "--codex", TWO, "--pane", "w1:p1")
         self.shows("idle", agent_session={"agent": "codex", "kind": "id", "value": TWO})
         self.look(700, 1400)
         self.assertEqual(self.reports(), [])
@@ -407,7 +418,7 @@ class Silence(Bus):
         self.assertEqual(self.reports(), [])
         self.shows("idle")
         self.look(2460)
-        self.assertEqual(len(self.reports()), 1)
+        self.assertEqual(self.reports(), [], "the refusal predates the observed turn")
 
     def test_the_first_refusal_may_stand_far_from_the_end_of_the_file(self):
         self.turn(5, fails=True)
@@ -418,6 +429,7 @@ class Silence(Bus):
         self.assertEqual(len(self.reports()), 1)
 
     def test_only_with_a_lead_and_only_the_agent_itself(self):
+        self.session("claude")
         self.turn(5, fails=True)
         self.shows("idle", name="b")
         self.look(700)

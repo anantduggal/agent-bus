@@ -4,7 +4,15 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
-- `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy.
+- When a private Codex chat resumes in another pane, `--quiet-pane` keeps typed bells and dialog checks out of it if Herdr reports the same chat ID.
+- The watcher still checks a Codex pane for hangs and failed requests when no chat is registered or a different chat has replaced a closed one. If Herdr names the wrong chat, the lead may get tasks and unread mail from an agent that is still working.
+- Without an open registered chat, a draft or dialog can delay a bell until the input box is free.
+- A chat in a quiet pane can still receive a queued line if it was registered under a second name without a pane.
+- After upgrading, a pane that rang on the previous version can wait up to ten minutes from that bell for its next ordinary prompt, even after a read.
+- A sender whose sandbox hides the receiving Codex process can still ask the pinger to deliver new mail after a read. Without a pinger it gets the command to run outside the sandbox.
+- Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. When the chat closes, ordinary mail stays in its queue unless Herdr names the recipient in the pane. Urgent mail can still ring in an unnamed pane.
+- After a read, a new ordinary bell can ring immediately in Claude Code or Codex panes. The bus checks for a cleared draft or dialog every ten seconds. An unread Codex queue line keeps its ten-minute wait.
+- `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy ([#44](https://github.com/anantduggal/agent-bus/pull/44)).
 - `now` and `who` show the activity of registered Claude Code and Codex sessions without Herdr, including when a verified session closes ([#43](https://github.com/anantduggal/agent-bus/pull/43)).
 - `task add --no-bell` leaves the assignment for the next read without ending a wait or ringing a delayed bell ([#42](https://github.com/anantduggal/agent-bus/pull/42)).
 - The README says at the top what agent-bus is for: Claude Code together with Codex and other agents, and one task list. Whoever runs only Claude Code is told that its sessions can message each other by themselves. In the first steps the agents are called `claude` and `codex`, so that "ask codex" finds it ([#41](https://github.com/anantduggal/agent-bus/pull/41)).

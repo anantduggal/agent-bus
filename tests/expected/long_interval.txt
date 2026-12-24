@@ -127,7 +127,7 @@ $ agent-bus read --me a --all
 [exit 0]
 
 $ agent-bus bell --to a
-bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+nothing unread: no bell
 [exit 0]
 
 $ agent-bus bell --to b
@@ -140,7 +140,7 @@ no pane configured: no bell
 
 $ agent-bus task add --owner a --pri P1 --from boss --pr 12 first task
 added   T1 P1  a              open    #12 first task
-sent #6 to a; bell held (last <n> s ago); a deferred bell rings in <n> s if still unread
+sent #6 to a; bell rung on w1:p1
 [exit 0]
 
 $ agent-bus task add --owner a --pri P00 --from boss second
@@ -254,6 +254,9 @@ $ agent-bus nonsense
 <usage>
 [exit 2]
 
+== a/bell_cursor
+<ts> typed 5
+
 == a/cursor
 8
 
@@ -267,6 +270,9 @@ $ agent-bus nonsense
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second", "run": "<run>", "says": "T2"}
 {"ts": "<ts>", "from": "b", "to": "a", "topic": "T3", "urgent": false, "text": "task T3 is now yours, see agent-bus task show T3", "run": "<run>"}
 
+
+== b/bell_cursor
+<ts> typed 0
 
 == b/inbox.jsonl
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "to the group", "run": "<run>"}
@@ -371,3 +377,4 @@ $ agent-bus nonsense
 == bells
 herdr agent prompt w1:p1 bus: 1 unread for a from t. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
 herdr agent prompt w1:p2 bus: 1 unread for b from a. Run: agent-bus read --me b , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
+herdr agent prompt w1:p1 bus: 1 unread for a from boss. Run: agent-bus read --me a , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer
