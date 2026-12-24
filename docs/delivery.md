@@ -53,8 +53,13 @@ Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" t
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in
 another terminal: `agent-bus join codex --codex` and the session's id.
 After `/new`, run `agent-bus join codex --here` again. Several chats can share one Codex process, so
-its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a direct
-bell or speak for this agent. A pane you set stays in place until you change it or run `agent-bus join codex --pane none`.
+its pane id cannot tell the bus which chat you selected. Only the registered chat can
+speak for this agent. While it is closed or none is registered, the chat that reads this agent’s mail gets
+its bell. The bus believes that from the chat’s own log, never of a chat that read for two agents, and only if
+it read after the registered chat’s last word. In a pane it still types first, and turns to the chat when the
+box is not free and Herdr shows that chat there. While a private window is at work it waits for the box
+instead, because the queue would keep the line to the end of the turn. A sender whose sandbox hides other
+processes cannot check any of this. A pane you set stays in place until you change it or run `agent-bus join codex --pane none`.
 
 On the shared Codex server, new mail reaches a running chat at its next model request. The bell tells
 Codex how many messages wait and asks it to run `agent-bus read`. The message stays in the inbox
@@ -73,8 +78,13 @@ the current turn ends.
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
 When the registered chat closes, the bell still rings in the pane if Herdr names the agent there.
 Urgent mail also rings in a pane without a name.
-Otherwise, a bell can still start a turn for about a minute after the last window closes, and
-once Codex releases the chat, new bells wait for you to resume.
+Otherwise the bell waits for you to resume the chat.
+
+Codex keeps a chat loaded for about a minute after its last window has closed and does not say so. Before a
+bell goes to an idle chat on the shared server, the bus therefore counts the open windows. If there are fewer
+than chats, one was just left, and the bell waits until Codex has let it go, at most 70 seconds. This also delays
+mail for a chat that is still open when another window closed, started a new chat or resumed one in the last minute.
+
 If your sandbox hides the receiving process, the bus asks the pinger to deliver the bell.
 Without a pinger, it shows you the command to run outside the sandbox.
 The bus checks its own view of open files before reporting a closure. If a Codex command cannot see
@@ -86,8 +96,9 @@ uninterrupted idle minutes and checks that Codex still has the registered chat�
 This gives Codex time to close the previous chat’s log after `/new`.
 
 Without a registration, or when the registered chat has closed and Herdr shows a different one,
-the watcher checks the chat shown in the pane for hangs and failed requests. The lead’s
-`agent-bus look` command uses the same rule to open the session in Zoetrope. Herdr can name the wrong
+the watcher checks the chat shown in the pane for hangs and failed requests, and the chat that reads this
+agent’s mail if Herdr shows none. The lead’s `agent-bus look` command uses the same rule to
+open the session in Zoetrope. Herdr can name the wrong
 chat on a shared server, so the lead may get another agent’s tasks and unread mail by mistake.
 Run `agent-bus join codex --here` in each new chat to keep the watcher on that chat.
 
