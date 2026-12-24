@@ -93,3 +93,81 @@ class Names(Bus):
         self.ok("send", "--to", "boss", "--from", "a", "hello", env={CLAUDE: ONE})
         self.ok("send", "--to", "boss", "hello", env={CLAUDE: ONE, "AGENT_BUS_NAME": "a"})
         self.assertEqual(self.senders(), ["a", "a"])
+
+
+class MailOfAnother(Bus):
+    """`read --me NAME` with the name of somebody else, by an agent that the bus knows."""
+
+    def read(self, name, *args, **env):
+        return self.ok("read", "--me", name, *args, env=env)
+
+    def mail(self, name, text):
+        self.ok("send", "--to", name, "--from", "a", text)
+
+    def test_a_slip_of_a_name_takes_no_mail_from_anybody(self):
+        """boss has no pane and no session, and its mark is from a version that did not note who moved it."""
+        self.ok("join", "b", "--here", env={CODEX: ONE})
+        self.mail("boss", "old")
+        self.mail("boss", "the build is red")
+        (self.root / "boss/cursor").write_text("1")
+        before = self.files()
+        shown = self.read("boss", **{CODEX: ONE})
+        self.assertIn("a: the build is red", shown)
+        self.assertRegex(shown, "you are b here, so .* unread for boss.*AGENT_BUS_NAME=boss")
+        self.assertIn("you are b here", self.read("boss", "--group", "g", **{CODEX: ONE}))
+        self.assertEqual(self.files(), before)
+        self.assertIn("a: the build is red", self.read("boss"))
+        self.mail("b", "for you")
+        self.assertRegex(self.read("boss", **{CODEX: ONE}), "no unread for boss\nyou are b here.*our own mail: .*agent-bus read")
+        self.assertIn("a: for you", self.ok("read", env={CODEX: ONE}))
+
+    def test_the_one_whose_mail_it_is_need_not_have_been_away(self):
+        """The name that is typed is also the one that moved the mark last, but another runs the command."""
+        self.ok("join", "b", "--here", env={CLAUDE: ONE})
+        self.ok("join", "a", "--here", env={CLAUDE: TWO})
+        self.mail("a", "one")
+        self.assertIn("a: one", self.read("a", **{CLAUDE: TWO}))
+        self.mail("a", "two")
+        self.assertIn("a: two", self.read("a", **{CLAUDE: ONE}))
+        self.assertIn("a: two", self.read("a", **{CLAUDE: TWO}))
+        self.assertIn("no unread", self.read("a", **{CLAUDE: TWO}))
+
+    def test_names_that_share_a_session_read_their_own_mail(self):
+        """Subagents run in the session of the agent that started them. One with a pane of its own reads there."""
+        lead = {CLAUDE: ONE}
+        self.ok("join", "b", "--here", env=lead)
+        self.ok("join", "ann", "--group", "team", env=lead)
+        self.ok("join", "ben", "--pane", "w1:p9", env=lead)
+        for name, after in (("ann", "no unread for ann"), ("ben", "a: your brief")):
+            with self.subTest(name):
+                self.mail(name, "your brief")
+                self.assertIn("a: your brief", self.read(name, **lead))
+                self.assertIn(after, self.read(name, **lead))
+
+    def test_a_subagent_that_joined_before_marks_said_who_moved_them(self):
+        """Its lead says once that it is a subagent. Nobody else's `join` changes whose it is."""
+        lead, other = {CLAUDE: ONE}, {CLAUDE: TWO}
+        self.ok("join", "b", "--here", env=lead)
+        self.ok("join", "a", "--here", env=other)
+        self.ok("join", "ann")
+        self.mail("ann", "one")
+        self.assertRegex(self.read("ann", **lead), "a: one\n.*Only if you started ann yourself: .*agent-bus join ann, once")
+        self.ok("join", "ann", env=lead)
+        self.assertIn("a: one", self.read("ann", **lead))
+        self.assertIn("no unread for ann", self.read("ann", **lead))
+        self.ok("join", "ann")
+        self.ok("join", "ann", "--group", "team", env=other)
+        self.mail("ann", "two")
+        self.assertIn("stays unread for ann", self.read("ann", **other))
+        self.assertIn("a: two", self.read("ann", **lead))
+        self.assertIn("no unread for ann", self.read("ann", **lead))
+
+    def test_reading_for_another_on_purpose(self):
+        self.ok("join", "b", "--here", env={CLAUDE: ONE})
+        self.mail("boss", "one")
+        self.assertIn("a: one", self.ok("read", env={CLAUDE: ONE, "AGENT_BUS_NAME": "boss"}))
+        self.assertIn("no unread for boss", self.read("boss"))
+        self.mail("boss", "two")
+        self.assertIn("a: two", self.ok("read", env={CLAUDE: ONE, "AGENT_BUS_NAME": "boss"}))
+        self.mail("boss", "three")
+        self.assertIn("stays unread for boss", self.read("boss", **{CLAUDE: ONE}))
