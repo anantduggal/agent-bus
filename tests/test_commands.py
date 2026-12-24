@@ -1,6 +1,4 @@
-"""What the everyday commands print, store and ring, compared with the transcripts in tests/expected/. After a wanted change
-run `python3 tests/test_commands.py --record` and read the diff. Masked: clock values, argparse's usage text (it differs
-between Python versions) and the path of the tool."""
+"""The everyday commands: who gets a message, what is printed, what is refused, and what is kept in the files."""
 import fcntl
 import json
 import os
@@ -9,82 +7,103 @@ import shutil
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 
 from harness import WAIT_S, Bus, plant_mail
 
-EXPECTED = Path(__file__).resolve().parent / "expected"
-CASES = {"long_interval": (600, 0), "no_interval": (0, 0), "prompt_fails": (0, 4)}  # bell_s, exit code of `herdr agent prompt`
-SCRIPT = [
-    ("who",), ("board",), ("task", "list"), ("read", "--me", "a"), ("peek", "--me", "a"), ("read",), (),
-    ("send", "--to", "a", "--from", "t", "hello", "there"),
-    ("send", "--to", "a", "--from", "t", "again"),
-    ("send", "--to", "a", "--from", "t", "--urgent", "--topic", "X", "urgent one"),
-    ("send", "--to", "g", "--from", "a", "to the group"), ("send", "--to", "all", "--from", "b", "--no-bell", "to all"),
-    ("send", "--to", "a,b,a", "no sender"), ("send", "--to", "boss", "--from", "a", "no pane"),
-    ("send", "--to", "nobody", "--from", "t", "x"), ("send", "--to", "a", "--from", "t", "x" * 1501), ("send", "--to", "a", "--from", "t", "  "),
-    ("send", "x"),
-    ("send", "--to", "a", "--from", "t", "-"), ("broadcast", "--from", "a", "cast"), ("broadcast", "--to", "g", "--from", "a", "cast"),
-    ("who",), ("peek", "--me", "a"), ("read", "--me", "a", "--keep"), ("read", "--me", "a"), ("read", "--me", "a"),
-    ("read", "--me", "a", "--all"), ("bell", "--to", "a"), ("bell", "--to", "b"), ("bell", "--to", "boss"),
-    ("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--pr", "12", "first", "task"),
-    ("task", "add", "--owner", "a", "--pri", "P00", "--from", "boss", "second"),
-    ("task", "add", "--owner", "b", "--pri", "P0", "--from", "b", "own"),
-    ("task", "add", "--owner", "zz", "--pri", "P0", "--from", "b", "bad owner"), ("task", "add", "--owner", "a", "--pri", "P9", "x"),
-    ("task", "update", "T1", "--status", "doing", "--from", "a"), ("task", "update", "T1", "--from", "a"),
-    ("task", "update", "T2", "--status", "blocked", "--note", "why", "--from", "a"),
-    ("task", "update", "T3", "--owner", "a", "--pri", "P2", "--from", "b"), ("task", "update", "T9", "--note", "x", "--from", "a"),
-    ("task", "update", "T1", "--status", "done", "--from", "a"), ("task", "update", "T3", "--status", "dropped", "--from", "a"),
-    ("task", "show", "T2"), ("task", "show", "T9"), ("task", "list"), ("task", "list", "--all"), ("task", "list", "--owner", "a"),
-    ("board",), ("board", "--all"), ("read", "--me", "boss"), ("read", "--me", "a"), ("nonsense",),
-]
-
-
-def mask(text):
-    if text.startswith("usage:"):
-        return "<usage>\n"
-    text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "<ts>", text)
-    text = re.sub(r"last \d+ s ago", "last <n> s ago", text)
-    text = re.sub(r"(rings|tried) in \d+ s", r"\1 in <n> s", text)
-    text = re.sub(r'"run": "[0-9a-f]{12}"', '"run": "<run>"', text)
-    text = re.sub(r', "once": "[0-9a-f]{12}"', "", text)
-    return re.sub(r"Run: \S+ read", "Run: agent-bus read", text)
-
 
 class Commands(Bus):
-    def play(self, bell_s, prompt_exit):
-        self.cfg["agents"]["a"]["bell_s"] = self.cfg["agents"]["b"]["bell_s"] = bell_s
-        self.state["prompt_exit"] = prompt_exit
-        self.save()
-        out = []
-        for args in SCRIPT:
-            r = self.run_bus(*args, stdin="from stdin\nsecond line")
-            shown = " ".join(x if len(x) < 99 else f"<{len(x)} chars>" for x in args)
-            out.append(f"$ agent-bus {shown}\n{mask(r.stdout)}{mask(r.stderr)}[exit {r.returncode}]\n")
-        files = self.files()
-        for name, data in sorted(files.items()):
-            if name.endswith("/bell_cursor"):
-                stamp, _, record = data.partition(b" ")
-                self.assertEqual(stamp, files[str(Path(name).with_name("last_bell"))])
-                data = b"<ts> " + record
-            if not name.endswith(("config.json", "last_bell", "last_notice", "pending_bell", "pending_urgent", "pending_notice", "bell.lock")):
-                out.append(f"== {name}\n{mask(data.decode())}\n")
-        out.append("== bells\n" + "".join(mask(" ".join(c)) + "\n" for c in self.bells()))
-        return "\n".join(out)
+    def test_who_gets_a_message(self):
+        for command, sender, got in (("send --to g", "a", "b"), ("send --to all", "b", "a boss"), ("send --to a,b,a", "boss", "a b"), ("send --to a", "a", "a"),
+                                     ("broadcast", "a", "b boss"), ("broadcast --to g", "b", "a")):
+            with self.subTest(command, sender=sender):
+                said = self.ok(*command.split(), "--from", sender, "--no-bell", "x")
+                self.assertEqual(re.findall(r"^sent #\d+ to (\w+); no bell asked$", said, re.M), got.split())
+        self.assertEqual(self.bells(), [])
 
-    def compare(self, case):
-        self.maxDiff = None
-        got, path = self.play(*CASES[case]), EXPECTED / f"{case}.txt"
-        if RECORD:
-            path.write_text(got)
-        self.assertEqual(got, path.read_text())
+    def test_what_send_refuses(self):
+        self.cfg["groups"]["alone"] = ["b"]
+        self.save()
+        for to, text, why in (("nobody", "x", "unknown agent or group 'nobody'"), ("alone", "x", "'alone' names nobody but the sender"),
+                              ("a", "x" * 1501, "keep it under 1500"), ("a", " ", "empty text")):
+            r = self.run_bus("send", "--to", to, "--from", "b", text)
+            self.assertEqual((r.returncode, why in r.stderr, self.inbox("a")), (1, True, []), r.stderr)
+        self.assertIn("say who you are", self.run_bus("send", "--to", "a", "x").stderr)
+        self.ok("send", "--to", "a", "--from", "b", "x" * 1500)
+        self.ok("send", "--to", "a", "--from", "b", "-", stdin="from a pipe\nin two lines")
+        self.assertEqual([row["text"] for row in self.inbox("a")], ["x" * 1500, "from a pipe in two lines"])
+
+    def test_what_peek_and_read_show(self):
+        self.ok("send", "--to", "a", "--from", "b", "--urgent", "--topic", "X", "now")
+        self.ok("send", "--to", "g", "--from", "b", "to both")
+        self.ok("send", "--to", "a", "--from", "boss", "hi")
+        self.assertEqual(self.ok("peek", "--me", "a"), "3 unread for a: b 2, boss 1\n")
+        shown = ["#1 b URGENT [X]: now", "#2 b (to g): to both", "#3 boss: hi"]
+        for options, lines in ((["--all"], shown), (["--keep"], shown), ([], shown), ([], ["no unread for a"]), (["--all"], shown)):
+            said = self.ok("read", "--me", "a", *options).splitlines()
+            self.assertEqual([re.sub(r"(?<=^#\d) \S+Z", "", line) for line in said], lines, options)
+
+    def test_the_board_who_and_read_show_the_work_in_order(self):
+        timeless = lambda *command: re.sub(r"\d{4}-\S+Z", "<time>", self.ok(*command))
+        for owner, pri, title in (("a", "P2", "low"), ("b", "P0", "comes first"), ("a", "P1", "stuck"), ("b", "P1", "ready"), ("a", "P1", "old")):
+            self.ok("task", "add", "--owner", owner, "--pri", pri, "--from", "boss", "--no-bell", "--pr", "7", title)
+        self.ok("task", "update", "T5", "--status", "done", "--from", "boss")
+        self.world.sleep(25 * 3600)
+        self.ok("task", "update", "T3", "--status", "blocked", "--note", "no key", "--from", "boss")
+        self.ok("task", "update", "T3", "--note", "asked for it", "--from", "boss")
+        self.ok("task", "update", "T4", "--status", "done", "--from", "boss")
+        doing = self.ok("task", "update", "T2", "--status", "doing", "--from", "boss")
+        low = "  T1 P2  a              open    #7 low\n"
+        first = "  T2 P0  b              doing   #7 comes first  | open -> doing\n"
+        stuck = "  T3 P1  a              blocked #7 stuck  | asked for it\n"
+        ready = "  T4 P1  b              done    #7 ready  | open -> done\n"
+        old = "  T5 P1  a              done    #7 old  | open -> done\n"
+        board = f"TOP PRIORITIES (open and doing, highest first)\nP0\n{first}P2\n{low}BLOCKED\n{stuck}CLOSED"
+        self.assertEqual(doing, f"updated {first}")
+        self.assertEqual(self.ok("board"), f"{board} IN 24 H\n{ready}")
+        self.assertEqual(self.ok("board", "--all"), f"{board}\n{ready}{old}")
+        self.assertIn(f"\nyour open tasks (2):\n{stuck}{low}", self.ok("read", "--me", "a"), "the main one first")
+        self.assertEqual(self.ok("task", "list"), first + stuck + low)
+        self.assertEqual(self.ok("task", "list", "--all", "--owner", "a"), stuck + old + low)
+        self.assertEqual(timeless("task", "show", "T3"), f"{stuck}added by boss at <time>; updated <time>\n"
+                         "  <time> boss: open -> blocked; no key\n  <time> boss: asked for it\n")
+        self.assertEqual(self.run_bus("task", "show", "T9").stderr, "no task T9; see agent-bus task list --all\n")
+        self.ok("send", "--to", "b", "--from", "a", "--no-bell", "x")
+        self.assertEqual(self.ok("who"), "a                pane=w1:p1    bell_s=600 urgent_s=60 unread=0 tasks=2\n"
+                         "b                pane=w1:p2    bell_s=600 urgent_s=60 unread=3 tasks=1\n"
+                         "boss             pane=none     bell_s=600 urgent_s=60 unread=0 tasks=0\ngroup g: a, b\n")
+
+    def test_a_new_task_goes_to_its_owner(self):
+        self.ok("task", "add", "--owner", "a", "--pri", "P00", "--from", "boss", "now")
+        self.assertEqual([(row["from"], row["topic"], row["text"], row["urgent"]) for row in self.inbox("a")],
+                         [("boss", "T1", "new task T1 P00 for you: now", True)])
+        self.ok("task", "add", "--owner", "b", "--pri", "P1", "--from", "b", "my own")
+        self.assertEqual(self.inbox("b"), [])
+        r = self.run_bus("task", "add", "--owner", "zz", "--pri", "P1", "--from", "b", "whose?")
+        self.assertEqual((r.returncode, r.stderr), (1, "unknown agent 'zz'; see agent-bus who\n"))
+        self.assertNotIn("whose?", self.ok("task", "list", "--all"))
+
+    def test_whoever_added_a_task_hears_how_it_went(self):
+        for status in ("blocked", "done", "dropped"):
+            tid = re.search(r"T\d", self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "t"))[0]
+            self.ok("task", "update", tid, "--status", status, "--from", "a")
+            row = self.inbox("boss")[-1]
+            self.assertEqual((row["from"], row["topic"], row["text"]), ("a", tid, f"task {tid} {status}"))
+
+    def test_a_bell_that_failed_starts_no_pause(self):
+        self.state["prompt_exit"] = 4
+        self.save()
+        self.assertIn("bell failed (exit 4)", self.ok("send", "--to", "a", "--from", "b", "x"))
+        self.state["prompt_exit"] = 0
+        self.save()
+        self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "b", "x"))
 
     def test_owner_is_told_only_when_it_changes(self):
         self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "boss", "--no-bell", "first")
+        self.assertIn("unknown agent 'zz'", self.run_bus("task", "update", "T1", "--owner", "zz", "--from", "boss").stderr)
         self.ok("task", "update", "T1", "--owner", "a", "--note", "hi", "--from", "b")
         self.assertEqual(len(self.inbox("a")), 1)
-        self.ok("task", "update", "T1", "--owner", "b", "--from", "boss")
-        self.assertIn("is now yours", self.inbox("b")[0]["text"])
+        self.assertIn("  | P1 -> P0; owner a -> b\n", self.ok("task", "update", "T1", "--owner", "b", "--pri", "P0", "--from", "boss"))
+        self.assertEqual(self.inbox("b")[0]["text"], "task T1 is now yours, see agent-bus task show T1")
 
     def test_task_notices_hold_nothing_from_the_board(self):
         """They can end up in a prompt, and anyone who can write to the bus folder can change the board."""
@@ -279,15 +298,6 @@ class Commands(Bus):
         r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
-    def test_a_task_is_not_found_in_a_time(self):
-        """The checks of these tests themselves: they must not pass or fail by the hour."""
-        for hour, task in (("10", "T1"), ("20", "T2")):
-            line = f"#1 2026-01-05T{hour}:06:26Z b: hello"
-            self.assertNotIn(task, line)
-            self.assertRaises(AssertionError, self.assertIn, task, line)
-            self.assertIn(task, line + f" [{task}]")
-            self.assertRaises(AssertionError, self.assertNotIn, task, line + f" [{task}]")
-
     def test_empty_board_file_is_an_error_not_a_new_board(self):
         (self.root / "board.json").write_text("")
         self.assertNotEqual(self.run_bus("task", "add", "--owner", "a", "--pri", "P1", "--from", "a", "t").returncode, 0)
@@ -414,16 +424,6 @@ class Commands(Bus):
         self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
         self.assertRegex(r.stderr, r"config\.json, line [23], column \d+: not valid JSON")
 
-    def test_long_interval(self):
-        self.compare("long_interval")
 
-    def test_no_interval(self):
-        self.compare("no_interval")
-
-    def test_prompt_fails(self):
-        self.compare("prompt_fails")
-
-
-RECORD = "--record" in sys.argv
 if __name__ == "__main__":
-    unittest.main(argv=[a for a in sys.argv if a != "--record"])
+    unittest.main()

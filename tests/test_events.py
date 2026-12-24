@@ -298,7 +298,7 @@ class Follow(Events):
         self.follow("a", "topic:x")
         for i in range(4):
             out = self.ok("publish", "topic:x", "--from", "b", f"n{i}")
-        self.assertIn("joined with the last notice", out)
+        self.assertRegex(out, r"^sent #4 to a; joined with the last notice, one bell for all is tried in [34] s if still unread\n$")
         self.assertEqual((len(self.inbox("a")), len(self.bells())), (4, 1))
         pending = self.root / "a/pending_notice"
         self.advance_to_bell(self.bell_due(pending))

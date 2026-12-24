@@ -131,7 +131,7 @@ class Ping(Bus):
     def test_other_agent_in_pane(self):
         self.state["agents"][0]["name"] = "someone-else"
         self.skipped("now runs someone-else")
-        self.about(count=3, last=0)  # the next step would be to tell the creator, and that one looks at no input box
+        self.about(count=3, last=0, since=self.memory()["stretch"])  # the next step would be to tell the creator, and that one looks at no input box
         self.skipped("now runs someone-else")
         self.assertEqual(self.inbox("boss"), [])
 
