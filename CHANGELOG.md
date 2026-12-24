@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- When the sandbox prevents Codex from registering a chat, `join` now explains where to ask the user to paste the command ([#53](https://github.com/anantduggal/samvada/pull/53)).
 - Mail that comes just after you quit a Codex window no longer starts work in the chat you left. It waits and stands there when you resume. When any window of the shared Codex server closes, starts a new chat or resumes one, mail for another idle chat there can wait up to 70 seconds, urgent mail too ([#52](https://github.com/anantduggal/samvada/pull/52)).
 - A Codex chat that reads an agent's mail is woken even if it never joined or was restarted. The bus believes this from the chat's own log. In a Herdr pane the bell is typed as before, and goes to the chat when a draft or a question stands in the box and Herdr shows that chat there. While a private window is at work, it waits for the box ([#52](https://github.com/anantduggal/samvada/pull/52)).
 - A bell whose background process was stopped rings again when anybody next reads or sends, or by the background `wait` of a Claude Code session, which looks every ten seconds ([#52](https://github.com/anantduggal/samvada/pull/52)).
