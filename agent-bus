@@ -77,7 +77,8 @@ See the work
 Keep the work moving
   agent-bus ping --to NAME|GROUP [--dry-run] [--watch SECS]
         remind each idle agent of its MAIN task; --dry-run prints each decision and its reason, and sends nothing.
-        With --watch it also rings the bells of senders that cannot reach the other agent (Codex): keep one running
+        Use --watch from your terminal to repeat reminders and ring for senders inside a sandbox.
+        Sessions registered with join --here need no Herdr. A group lead can receive unanswered work.
 
   agent-bus help [COMMAND]                        the guide, or one command with examples
 
@@ -208,6 +209,7 @@ BELL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"[A-Za-z0-9]+:p[A-Za-z0-9]+")
 NO_HERDR = "Herdr cannot be reached"
 BARRED = "this shell may not connect to its session"
+POSTED = "bell put in its session"
 STILL_QUEUED = "an earlier line still waits in its Codex session: it is at work, or closed"
 QUEUED_FOR_TURN = "bell queued in its Codex session: it reads its mail when its turn ends"
 QUEUE_S = 5  # between two lines queued in a Codex session; while one waits there, no other goes in anyway
@@ -239,7 +241,7 @@ STUCK_LOOK_S = 5  # how often the pinger looks for dialogs; it raises one that i
 PING_TASK_AGE_S = 600  # leave a task alone this long after it was added or updated
 PING_IDLE_S = 300  # the agent must have been idle without a break this long
 LET_GO_S = 120  # allow for Codex to release the previous chat's log after /new
-HUNG_S = 1800  # no sign of life in a session at work for this long: it hangs. Longest wait for a model seen in turns that went on: 8 minutes
+HUNG_S = 1800  # silence during an open turn, excluding time spent waiting for approval or a running tool
 SILENT_S = 600  # requests to a model that fail for this long, or a last reminder without effect for this long, are told to the orchestrator
 SESSION_BLOCK = 1 << 18  # how much of the end of a session's file is read first
 PING_BACKOFF_S = (900, 1800, 3600)  # wait after ping 1, 2 and 3; after the last one the task's creator is told
@@ -512,9 +514,6 @@ def cmd_join(args) -> None:
     named = [a.get("name") for a in (herdr_agents() or {}).values() if (a.get("agent_session") or {}).get("value") == here] if kind == "here" else []
     if in_herdr := next((other for other in named if other not in (None, name)), None):  # it would get the mail of both
         sys.exit(f"Herdr calls this session {in_herdr}: agent-bus join {in_herdr} --here, or rename it in Herdr first")
-    for pane in filter(None, (args.pane, args.quiet_pane)):
-        if pane != "none" and not PANE_ID.fullmatch(pane):
-            sys.exit(f"{pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
     agent_path(name)
     if name.lower().endswith((".json", ".lock", ".tmp")):  # an agent's folder must not take the place of a bus file
         sys.exit(f"{name!r} looks like one of the bus's own files: choose another name")
@@ -535,6 +534,11 @@ def cmd_join(args) -> None:
         if args.group and args.group.lower() in {"all", name.lower(), *(n.lower() for n in agents)}:
             sys.exit(f"{args.group!r} cannot be a group: it is an agent's name, or all")
         new = name not in agents
+        if new and kind == "here" and args.pane is None:
+            args.pane = os.environ.get("HERDR_PANE_ID")
+        for pane in filter(None, (args.pane, args.quiet_pane)):
+            if pane != "none" and not PANE_ID.fullmatch(pane):
+                sys.exit(f"{pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
         agent = agents.setdefault(name, {"pane": None})
         if args.pane:
             pane = None if args.pane == "none" else args.pane
@@ -563,7 +567,7 @@ def cmd_join(args) -> None:
         identity = None
         if kind == "here":
             with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
-                _, mark = claude_activity(name, here, process_tree())
+                _, mark = claude_activity(name, claude_sessions()[here], process_tree())
                 identity = [here, *mark[:2]]
         try:
             with local_change("local.json") as local:
@@ -572,7 +576,10 @@ def cmd_join(args) -> None:
                 local[kind][name] = here
                 known = local.setdefault("process", {})
                 for who in list(known):
-                    if who == name or known[who][0] == here:
+                    same_window = identity and who != name and known[who][1:] == identity[1:]
+                    if same_window:
+                        local["here"].pop(who, None)  # the same Claude process joined under a new name after /clear
+                    if same_window or who == name or known[who][0] == here:
                         del known[who]
                 if identity:
                     known[name] = identity
@@ -628,6 +635,8 @@ def name_here() -> str:
     around = [(key, session) for key, session in zip(("here", "codex"), sessions_here()) if session]
     local = read_local("local.json")
     pane = None if any(key == "codex" for key, _ in around) else os.environ.get("HERDR_PANE_ID")
+    if any(key == "here" for key, _ in around):
+        local["here"] = joined_claude(local, claude_sessions())
     names = [next((name for name, its in local.get(key, {}).items() if its == session), None) for key, session in around]
     owner = next((name for name, agent in config()["agents"].items() if pane and agent.get("pane") == pane), None)
     if not around:
@@ -1093,7 +1102,11 @@ def registered(name: str) -> bool:
     return name in local.get("here", {}) or name in local.get("codex", {})
 
 
-def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool = True) -> str:
+class SentBell(str):
+    """A fresh session delivery. Saved receipts keep only the words for the sender."""
+
+
+def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool = True, session_only: bool = False) -> str:
     """Ring the agent's doorbell if it may ring now; else leave one deferred bell, unless `defer` is False. A shell that
     cannot reach Herdr (Codex's sandbox) leaves the bell to the pinger, unless `relay` is False."""
     agent = config()["agents"].get(name)
@@ -1102,6 +1115,8 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
     if not BELL_NAME.fullmatch(name):
         return "no bell: that needs a name of at most 40 letters, digits, '.', '_' and '-'"
     with locked(agent_dir(name) / "bell.lock"):  # two senders at once must not both ring
+        if session_only:
+            agent = {**agent, "pane": None}  # this decision checked the session, never the contents of a pane
         return ring_locked(name, agent, urgent, held, defer, relay)
 
 
@@ -1292,7 +1307,7 @@ def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
     while True:
         item = pending_item(call, note)
         if not item:
-            return "Codex took the bell off its queue"
+            return SentBell("Codex took the bell off its queue")
         if cursor(name) != note["cursor"]:
             withdraw(call, session, item)
             return "mail already read"
@@ -1303,15 +1318,15 @@ def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
                 writer = chat_writer(session_file("codex", session))
             except NO_ANSWER:
                 return "bell queued in its Codex session"
-            return QUEUED_FOR_TURN if writer is not None else "bell queued for the Codex chat when it resumes"
+            return SentBell(QUEUED_FOR_TURN) if writer is not None else "bell queued for the Codex chat when it resumes"
         if not note["steer"]:
-            return "bell queued in its Codex session for the next turn"
+            return SentBell("bell queued in its Codex session for the next turn")
         if state == "idle" and "refused" in note:
             del note["refused"]
             remember_bell(name, note)
         if state == "active" and ("refused" not in note or note["refused"] != active_turn(session)):
             if not withdraw(call, session, item):
-                return "Codex already took the bell"
+                return SentBell("Codex already took the bell")
             return ""
         if time.monotonic() >= end:  # let other senders through the lock during a long review
             return observe_later(name, note, urgent)
@@ -1320,7 +1335,7 @@ def follow_queue(call, name: str, note: dict, end: float, urgent: bool) -> str:
 
 def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: bool, prefer_pane: bool = False) -> str:
     """Called under bell.lock. Empty means the CLI may try because nothing has been submitted."""
-    note = live_receipt(name, session)
+    previous = note = live_receipt(name, session)
     if note.get("cursor") == at and "result" in note and defer and not urgent:
         return note["result"]
     if note and note["cursor"] != at:
@@ -1336,13 +1351,19 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
     try:
         with codex_link() as call:
             state = codex_state(call, session)
+            # Scheduled reminders get a new attempt even at the same unread cursor.
+            # Leave an outstanding line alone until the window takes it.
+            if not defer and "client" in note:
+                if pending_item(call, note):
+                    return STILL_QUEUED
+                note = {}
             if prefer_pane and state == "notLoaded":
                 return ""  # A private window can take an urgent typed line before its queue.
             while True:
                 if "client" in note:
                     note["steer"] = steer
                     if result := follow_queue(call, name, note, end, urgent):
-                        return result
+                        return str(result) if note is previous and isinstance(result, SentBell) else result
                     note, state = {}, "active"
                 if cursor(name) != at or codex_session(name) != session:
                     return "mail read or chat changed before the bell"
@@ -1387,7 +1408,7 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
         return observe_later(name, note if "client" in note else dict(fresh, text=text), urgent)
     result = "bell sent into its Codex turn"
     remember_bell(name, dict(fresh, result=result))
-    return result
+    return SentBell(result)
 
 
 def codex_queue_has(session: str, name: str) -> bool:
@@ -1510,12 +1531,12 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
                 stamp_bell(name, queued_at, "queued")
                 if defer and held < QUEUE_TRIES - 1:  # queued is not read, and a closed session takes lines too: look again
                     defer_bell(name, int(max(wait_s, LOOK_AGAIN_S)) + 1, held + 1, urgent)
-                return QUEUED_FOR_TURN
+                return SentBell(QUEUED_FOR_TURN)
             problem = problem if typed_first else queued
     if not pane:
         if not codex and not problem and not (problem := ring_session(name, text)):
             write_file(agent_dir(name) / "last_bell", str(time.time()))
-            return "bell put in its session"
+            return SentBell(POSTED)
         if not codex and problem != BARRED:
             return f"no bell: {problem}"
     if not defer:
@@ -1620,11 +1641,33 @@ def claude_sessions() -> dict[str, dict]:
     return found
 
 
+def joined_claude(local: dict, running: dict, tree=None) -> dict:
+    """Claude changes the chat id on /clear. Only the process that joined can supply the new id."""
+    sessions = local.get("here", {}).copy()
+    windows = {(row["pid"], " ".join(row["procStart"].split())): sid for sid, row in running.items()
+               if type(row.get("pid")) is int and isinstance(row.get("procStart"), str)}
+    if tree is None:
+        tree = functools.cache(process_tree)
+    for name, sid in sessions.items():
+        saved = local.get("process", {}).get(name)
+        if saved and saved[0] == sid:
+            sessions[name] = windows.get((saved[1], saved[2]), "")
+            if not sessions[name] and sys.platform.startswith("linux") and not saved[2].isdecimal():
+                # Older joins saved ps lstart. Both that date and Claude's ticks must identify this process.
+                for (pid, ticks), current in windows.items():
+                    if pid == saved[1] and ticks.isdecimal():
+                        with contextlib.suppress(*NO_ANSWER, IndexError):
+                            start = tree()[pid][2]
+                            if start == saved[2] and same_process(pid, start, ticks):
+                                sessions[name] = current
+    return sessions
+
+
 def claude_recipient(name: str, running: dict) -> tuple[str, str]:
     """Claude Code names the session in its pane, or the agent can register one locally."""
     local = read_local("local.json")
     herdr, pane = herdr_agents() or {}, config()["agents"].get(name, {}).get("pane")
-    seen, own = herdr.get(pane) or {}, local.get("here", {}).get(name)
+    seen, own = herdr.get(pane) or {}, joined_claude(local, running).get(name)
     in_pane = (seen.get("agent_session") or {}).get("value") if seen.get("name") == name else None
     if name in local.get("quiet", {}):
         return "", ""
@@ -1634,7 +1677,7 @@ def claude_recipient(name: str, running: dict) -> tuple[str, str]:
             if at and herdr[at].get("name") not in (None, name):  # renamed there since it registered
                 return "", f"Herdr calls the session it registered {herdr[at]['name']}"
             return ("" if person_chats_in(quiet_panes(), at, session) else session), ""
-    return "", f"the session it registered has ended, it should run {this_command()} join {name} --here again" if own else ""
+    return "", f"the session it registered has ended, it should run {this_command()} join {name} --here again" if own is not None else ""
 
 
 def session_of(name: str) -> tuple[dict | None, str]:
@@ -2586,6 +2629,8 @@ def wait_wakes(name: str, here: bool = False) -> bool:
     local = read_local("local.json")
     if here:
         claude, codex = sessions_here()
+        if codex and claude:
+            local["here"] = joined_claude(local, claude_sessions())
         return not codex or bool(claude) and local.get("here", {}).get(name) == claude
     return name not in local.get("codex", {})
 
@@ -3248,15 +3293,14 @@ def tool_call(payload: dict) -> bool:
     return str(payload.get("type")).endswith("_call")
 
 
-def claude_activity(name: str, sid: str, tree: dict) -> tuple[str, list]:
-    record = claude_sessions()[sid]
+def claude_activity(name: str, record: dict, tree: dict) -> tuple[str, list]:
     pid, changed = record["pid"], record["statusUpdatedAt"]
     if type(changed) is not int or changed <= 0 or type(pid) is not int or pid <= 0:
         raise ValueError
     if not same_process(pid, tree[pid][2], record["procStart"]):
         raise ValueError  # same pid, different process
     status = record["status"]
-    mark = [pid, tree[pid][2], changed]
+    mark = [pid, " ".join(record["procStart"].split()), changed]  # keep Linux start ticks, too
     if record.get("waitingFor") or status == "waiting":
         return "blocked", mark
     if status == "busy":
@@ -3368,17 +3412,20 @@ def codex_activity(sid: str, tree: dict, *, turn_only: bool = False) -> tuple[st
     return ("working" if running else "idle"), [pid, start, turn]
 
 
-def session_activity(name: str, herdr: dict, tree) -> dict:
+def session_activity(name: str, herdr: dict, tree, *, remember: bool = False) -> dict:
     """Use only a registration made locally with join. An uncertain match can never establish idle."""
     local = read_local("local.json")
     claude = local.get("here", {}).get(name)
     codex = local.get("codex", {}).get(name)
-    sid = claude or codex
-    if not sid:
+    joined = claude or codex
+    if not joined:
         return {}
     unknown = {"agent_status": "?"}
-    if (claude and codex or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid) or name in local.get("quiet", {})
-            or person_chats_in(quiet_panes(), "", sid)):
+    if claude and codex or not isinstance(joined, str) or not SESSION_ID.fullmatch(joined) or name in local.get("quiet", {}):
+        return unknown
+    running = claude_sessions() if claude else {}
+    sid = joined_claude(local, running, tree)[name] if claude else codex
+    if person_chats_in(quiet_panes(), "", sid):
         return unknown
     if claude:
         for seen in herdr.values():
@@ -3390,16 +3437,26 @@ def session_activity(name: str, herdr: dict, tree) -> dict:
     except NO_ANSWER:
         return unknown
     try:
-        status, mark = claude_activity(name, sid, processes) if claude else codex_activity(sid, processes)
+        status, mark = claude_activity(name, running[sid], processes) if claude else codex_activity(sid, processes)
     except NO_ANSWER + (AttributeError, IndexError):
         # A missing session file or an unreadable writer does not prove the process exited.
-        if not claude or not saved or saved[0] != sid:
+        if not claude or not saved or saved[0] != joined:
             return unknown
         _, pid, start = saved
-        alive = processes[pid][2] == start if pid in processes else not is_gone(pid)
+        try:
+            alive = same_process(pid, processes[pid][2], start) if pid in processes else not is_gone(pid)
+        except NO_ANSWER + (IndexError,):
+            return unknown
         if alive:
             return unknown
-        status, mark = "gone", [pid, start]
+        sid, status, mark = joined, "gone", [pid, start]
+    else:
+        identity = [joined, *mark[:2]]
+        if claude and remember and saved != identity:
+            with local_change("local.json") as current:
+                if current.get("here", {}).get(name) != joined:
+                    return unknown
+                current.setdefault("process", {})[name] = identity
     return {"agent": "claude" if claude else "codex", "agent_session": {"value": sid},
             "name": name, "agent_status": status, "state_change_seq": mark}
 
@@ -3747,7 +3804,7 @@ def is_answer(row: dict) -> bool:
 
 class Pinger:
     """One pass decides for each agent whether to remind it, and says why not. Its memory per agent is <name>/ping.json:
-    since when it has been idle, and per task how often it was pinged about it as it stands. A dry run keeps it in RAM."""
+    since when it has been idle or gone, and per task how often it was pinged about it as it stands. A dry run keeps it in RAM."""
 
     def __init__(self, spec: str, dry: bool):
         self.spec, self.dry = spec, dry
@@ -3761,22 +3818,31 @@ class Pinger:
     def run(self) -> list[tuple[str, str]]:
         out = [] if self.dry else tell_rest()
         herdr = herdr_agents()
-        if herdr is None:
-            return [*out, ("*", "skip: herdr did not answer")]
+        tree = functools.cache(process_tree)
         cfg = config()
         tasks = list(board_load()["tasks"].values())
         ask_swarm = functools.lru_cache(maxsize=None)(swarm_rows)  # at most once a pass, only when an agent gets that far
         for name in targets(self.spec, PINGER):
             try:
-                out.append((name, self.decide(name, cfg, herdr, tasks, ask_swarm)))
+                out.append((name, self.decide(name, cfg, herdr, tasks, ask_swarm, tree)))
             except Exception as e:  # one agent's bad config or file must not stop the others' reminders
                 out.append((name, f"FAILED: {type(e).__name__}: {e}"))
         return out
 
+    def activity(self, name: str, agent: dict, herdr: dict, tree) -> tuple[str | None, dict]:
+        pane = agent.get("pane")
+        if pane:
+            return pane, herdr.get(pane) or {}
+        seen = session_activity(name, herdr, tree, remember=not self.dry)
+        if "state_change_seq" in seen and seen["agent_status"] != "gone":
+            seen["state_change_seq"].append(cursor(name))  # a read between passes is also activity
+        return None, seen
+
     @staticmethod
-    def stretch(pane: str | None, herdr: dict) -> list | None:
-        """What stays the same while an agent sits idle without a break; None when it is not idle."""
-        seen = herdr.get(pane) or {}
+    def stretch(pane: str | None, seen: dict) -> list | None:
+        """What stays the same while an agent is continuously idle or its verified process is gone."""
+        if pane is None and seen.get("agent_status") == "gone":
+            return [None, seen["agent_session"]["value"], "gone", seen["state_change_seq"]]
         if seen.get("agent_status") not in ("idle", "done"):
             return None
         return [pane, (seen.get("agent_session") or {}).get("value"), seen.get("state_change_seq")]
@@ -3799,7 +3865,7 @@ class Pinger:
 
     @staticmethod
     def hung(name: str, pane: str | None, seen: dict) -> list | None:
-        """The same for an agent that hangs in the middle of a turn: Herdr shows it at work, and nothing is added to its session any more."""
+        """A hang in the middle of a turn."""
         if seen.get("agent_status") != "working":
             return None
         if pane and seen.get("agent") == "codex":
@@ -3808,15 +3874,21 @@ class Pinger:
             session, joined = (seen.get("agent_session") or {}).get("value"), False
         if not (sign := last_sign(seen.get("agent"), session)):
             return None
-        if time.time() - seconds(sign) < HUNG_S or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
+        if time.time() - seconds(sign) < HUNG_S:
             return None
-        if joined:
-            try:
+        # Codex records an unanswered call while asking permission. Claude Code leaves the busy state.
+        if command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
+            return None
+        # A build can keep the session working after its turn has ended.
+        try:
+            if seen["agent"] == "codex" and (not pane or joined):
                 if codex_activity(session, process_tree(), turn_only=True)[0] != "working":
                     return None
-            except NO_ANSWER + (AttributeError, IndexError):
+            elif pane is None and claude_sessions()[session]["status"] != "busy":
                 return None
-        return [pane, session, "hung", sign]
+        except NO_ANSWER + (AttributeError, IndexError):
+            return None
+        return [pane, session, "hung", sign] if pane else [None, session, "hung", sign, seen["state_change_seq"]]
 
     def observe(self, name: str, mine: list[dict], task: dict | None, stretch: list | None) -> dict:
         """Update and store what is known of the agent. Runs on every pass, whatever decide() then says."""
@@ -3832,11 +3904,11 @@ class Pinger:
         return mem
 
     @staticmethod
-    def swarm_problem(rows: list[dict] | None, name: str, pane: str, sid: str | None) -> str:
+    def swarm_problem(rows: list[dict] | None, name: str, pane: str | None, sid: str | None) -> str:
         """"" when the swarm report allows a ping, else why not."""
         if rows is None:
             return "the swarm command did not answer, so it may be an orchestrator"
-        mine = [r for r in rows if r.get("pane") == pane or r.get("name") == name or (sid and r.get("sid") == sid)]
+        mine = [r for r in rows if (pane and r.get("pane") == pane) or r.get("name") == name or (sid and r.get("sid") == sid)]
         if any(r.get("own") == "self" for r in mine):
             return "its session is an orchestrator"
         lost_orchestrator = any(r.get("own") == "self" and not (r.get("pane") or r.get("sid")) for r in rows)
@@ -3845,11 +3917,12 @@ class Pinger:
         subs = sum(r.get("subs") or 0 for r in mine)
         return f"waiting on {subs} subagents" if subs else ""
 
-    def decide(self, name: str, cfg: dict, herdr: dict, tasks: list[dict], ask_swarm) -> str:
+    def decide(self, name: str, cfg: dict, herdr: dict | None, tasks: list[dict], ask_swarm, tree) -> str:
         agent = cfg["agents"][name]
-        pane = agent.get("pane")
-        seen = herdr.get(pane) or {}
-        stretch = self.stretch(pane, herdr)
+        pane, seen = self.activity(name, agent, herdr or {}, tree)
+        if pane and herdr is None:
+            return "skip: herdr did not answer"  # leave the pane observation untouched
+        stretch = self.stretch(pane, seen)
         mine = [t for t in tasks if t["owner"] == name]
         task = main_task(mine)
         mem = self.observe(name, mine, task, stretch)
@@ -3866,9 +3939,9 @@ class Pinger:
             return f"skip: {task['id']}'s creator was told; quiet until the task changes"
         if now_s - seconds(task["updated"]) < PING_TASK_AGE_S:
             return f"skip: {task['id']} changed less than {age(PING_TASK_AGE_S)} ago"
-        if not pane:
-            return "skip: no pane"
-        if not stretch:
+        if not pane and not seen:
+            return "skip: no pane or registered session"
+        if not stretch or seen.get("agent_status") == "gone":
             return f"skip: {seen.get('agent_status') or 'no agent in its pane'}"
         if other := other_agent(name, seen):
             return f"skip: {other}"
@@ -3880,8 +3953,11 @@ class Pinger:
         if problem:
             return f"skip: {problem}"
         # The checks above took time: look once more before acting.
-        fresh = herdr_agents() or {}
-        if self.stretch(pane, fresh) != stretch or board_load()["tasks"].get(task["id"]) != task:
+        current = config()["agents"].get(name)
+        if current != agent:
+            return "skip: its registration changed"
+        at, fresh = self.activity(name, current, herdr_agents() or {}, process_tree)
+        if self.stretch(pane, fresh) != stretch or at != pane or board_load()["tasks"].get(task["id"]) != task:
             return "skip: it moved during this pass"
         # Older versions counted reminders without recording the first idle interval.
         # Honour the last back-off above, but count only reminders we can date to a stretch.
@@ -3891,7 +3967,9 @@ class Pinger:
             return self.tell_creator(name, task, mem, cfg)
         if now_s - last_bell(name) < bell_interval(agent):
             return "skip: its bell rang less than bell_s ago"
-        if fresh[pane].get("focused"):
+        if pane is None:
+            return self.ping(name, task, mem)
+        if fresh.get("focused"):
             return "skip: its pane is focused, someone may be typing"
         problem = box_problem(name, pane)
         if problem:
@@ -3912,12 +3990,12 @@ class Pinger:
         return ""
 
     def report_silence(self, name: str, task: dict | None, mem: dict, seen: dict, stretch: list | None) -> str:
-        """Tell the orchestrator, once, of an agent that cannot say itself what is wrong, by one of three facts: every request to
-        its model fails, it was reminded as often as reminders go and has not begun a single turn since the first, or it hangs in one."""
+        """Tell the lead once per verified exit, sustained failure, unanswered set of reminders or hang."""
         lead, now_s = orchestrator_of(name), time.time()
         if not lead or not stretch or other_agent(name, seen):
             return ""
         about = mem["tasks"][task["id"]] if task else {"count": 0}
+        closed = stretch[2] == "gone"
         if stretch[0] and seen.get("agent") == "codex":
             if stretch[2] == "hung":
                 failing = ""
@@ -3925,24 +4003,44 @@ class Pinger:
                 sid, joined = self.pane_chat(name, seen)
                 failing = self.pane_failure(sid, mem) if joined else failing_since("codex", sid)
         else:
-            failing = failing_since(seen.get("agent"), stretch[1])
-        if failing and failing != mem.get("failing") and now_s - seconds(failing) >= SILENT_S:
-            mem["failing"] = failing
+            failing = "" if closed else failing_since(seen.get("agent"), stretch[1])
+        if closed:
+            if now_s < mem["idle_since"] + PING_IDLE_S:
+                return "skip: session closed, allowing time to restart"
+            why = "" if (mem.get("silent") or {}).get("stretch") == stretch else "its session closed"
+        elif failing and failing != mem.get("failing") and now_s - seconds(failing) >= SILENT_S:
             why = f"every request to its model has failed since {failing[:10]} {failing[11:16]} UTC"
         elif about["count"] >= len(PING_BACKOFF_S) and about.get("since") == stretch and now_s - about["last"] >= SILENT_S:
             why = f"it has begun nothing since the first of {about['count']} reminders"
         elif stretch[2] == "hung" and (mem.get("silent") or {}).get("stretch") != stretch:
             why = f"it hangs in the middle of a turn, with no sign of life since {stretch[3][:10]} {stretch[3][11:16]} UTC"
         elif (silent := mem.get("silent")) and (silent["stretch"] == stretch or failing and failing == silent["failing"]):
-            return self.hand_over(name, lead, mem, again=True)
+            why = ""
         else:
             return ""
+        if stretch[0] is None:
+            agent = config()["agents"].get(name)
+            if not agent or agent.get("ping") is False:
+                return ""
+            at, fresh = self.activity(name, agent, herdr_agents() or {}, process_tree)
+            confirmed = self.stretch(at, fresh) or self.hung(name, at, fresh)
+            if confirmed != stretch or orchestrator_of(name) != lead:
+                if closed and confirmed != stretch:
+                    mem.update(stretch=None, idle_since=None)
+                    self.remember(name, mem)
+                return "skip: it moved during this pass"
+            if task and board_load()["tasks"].get(task["id"]) != task:
+                return "skip: the task changed"
+        if not why:
+            return self.hand_over(name, lead, mem, again=True)
+        if failing:
+            mem["failing"] = failing
         mem["silent"] = {"stretch": stretch, "failing": failing, "mail": max(cursor(name), (mem.get("silent") or {}).get("mail", 0))}
         self.remember(name, mem)  # before the message: a crash must not send it twice
         if self.dry:
             return f"WOULD TELL {lead} that {name} does not answer, and hand its work over"
         reminded = f"it was reminded of {task['id']} {task['pri']}, and " if about["count"] else ""
-        text = f"{name} does not answer: {reminded}{why}. Look inside: agent-bus look {name}"
+        text = f"{name} does not answer: {reminded}{why}. {self.inspect(name, stretch)}"
         self.hand_over(name, lead, mem, text, task["id"] if task else "")
         return f"TOLD {lead} that {name} does not answer"
 
@@ -3981,17 +4079,29 @@ class Pinger:
         deliver(lead, PINGER, text, topic=topic or (tasks[0]["id"] if tasks else ""))
         return f"HANDED to {lead}: {' and '.join(what)} of {name}"
 
+    @staticmethod
+    def inspect(name: str, stretch: list) -> str:
+        return f"Look inside: agent-bus look {name}" if stretch[0] else "Run agent-bus now to check its work."
+
     def ping(self, name: str, task: dict, mem: dict) -> str:
         about = mem["tasks"][task["id"]]
+        session_only = mem["stretch"][0] is None
+        if session_only:
+            about = about.copy()  # commit the attempt only if this delivery succeeds
         about.update(count=about["count"] + 1, last=time.time(), since=about["since"] if about["count"] else mem["stretch"])
-        self.remember(name, mem)  # before the bell: a crash must not ping twice
+        if not session_only or self.dry:
+            mem["tasks"][task["id"]] = about
+            self.remember(name, mem)  # before a pane bell: a crash must not type twice
         if self.dry:
             return f"WOULD PING about {task['id']} (ping {about['count']} of {len(PING_BACKOFF_S)})"
         if not any(r["from"] == PINGER and r.get("topic") == task["id"] for r in unread(name)):
             text = (f"{task['id']} {task['pri']} is your main task and you are idle: {task['title']}. "
                     "Continue it, or set it: done, or blocked with a note.")
             deliver(name, PINGER, text, topic=task["id"], bell=None)
-        about["bell"] = ring(name, False, defer=False)
+        about["bell"] = ring(name, False, defer=False, session_only=session_only)
+        if session_only and not isinstance(about["bell"], SentBell):
+            return f"skip: {about['bell']}"
+        mem["tasks"][task["id"]] = about
         self.remember(name, mem)
         return f"PING {about['count']} of {len(PING_BACKOFF_S)} about {task['id']}: {about['bell']}"
 
@@ -4004,7 +4114,7 @@ class Pinger:
         if self.dry:
             return f"WOULD TELL {who} that {task['id']} is stuck"
         text = (f"{name} is idle on {task['id']} after {about['count']} pings and the task has not changed: {task['title']}. "
-                f"Last ping: {about.get('bell', 'unknown')}. Look inside: agent-bus look {name}")
+                f"Last ping: {about.get('bell', 'unknown')}. {self.inspect(name, mem['stretch'])}")
         deliver(who, PINGER, text, topic=task["id"], bell=None)
         return f"TOLD {who} that {task['id']} is stuck"
 
@@ -4062,6 +4172,12 @@ def cmd_ping(args) -> None:
     pinger, stuck, said = Pinger(args.to, args.dry_run), StuckWatch(args.to), {}
 
     def log(results: list[tuple[str, str]]) -> None:
+        if args.watch and sys.stdout.isatty():
+            try:
+                if os.tcgetpgrp(sys.stdout.fileno()) != os.getpgrp():
+                    return  # background job in the terminal the user is typing in
+            except OSError:
+                return  # no controlling terminal
         for name, text in results:
             shape = re.sub(r"\d+ (s|min|h)\b", "", text)  # the log shows changes, not every pass
             about = (name, text.split(":")[0])
@@ -4097,6 +4213,9 @@ def cmd_ping(args) -> None:
                 time.sleep(min(1, left))
     except KeyboardInterrupt:
         pass
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 # ---- command line ----------------------------------------------------------------------------------------------------
