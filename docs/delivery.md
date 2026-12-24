@@ -157,7 +157,9 @@ agent whose chat has ended, it gives the name to the chat that follows:
 
 The first message, or the first agent-bus command, tells the new chat who it is. A chat that speaks first when several names are free
 is asked for its own. Mail that came while everything was closed wakes nobody: the new chat hears that it is there, and asks you.
-Say `agent-bus join none --here` in a chat that should have no name.
+
+In a chat that should have no name, say `agent-bus join none --here`. From then on it signs for nobody and gets no mail, also after
+`/clear` and in an agent's Herdr pane. The next window that you open in the folder has the name.
 
 When Codex writes first, its sandbox lets it neither ring nor note a name. Its [trusted hooks](#codex-is-woken) do both after the
 command, and so does `agent-bus ping`. Without them Codex asks you to allow `agent-bus bell`. Allow it for good and Codex

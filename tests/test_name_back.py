@@ -200,7 +200,14 @@ class NameBack(Shop):
             Window(self, 3)
             self.panes(w1_p7=3)
 
-        for what in (lives, cleared_and_lives, another_folder, headless, no_log, wants_none, another_pane):
+        def not_known_since_when(lead):
+            lead.close()
+            window = Window(self, 3)
+            del window.about["startedAt"]
+            window.save()
+            self.assertNotIn("this chat is", window.run("who")[1])
+
+        for what in (lives, cleared_and_lives, another_folder, headless, no_log, wants_none, another_pane, not_known_since_when):
             with self.subTest(what.__name__):
                 self.setUp()
                 lead = Window(self, 1).join("lead")
@@ -241,6 +248,34 @@ class NameBack(Shop):
             window.run(*args)
         self.assertIn("this chat is lead", Window(self, 5).run("help")[1])
 
+    def test_a_chat_that_wants_no_name_signs_for_nobody_and_gets_no_mail(self):
+        window = Window(self, 1).join("lead")
+        window.clear(3)
+        beside = Window(self, 2)
+        self.assertIn("has no name", window.run("join", "none", "--here")[0])
+        for chat in (4, 5):
+            self.assertIn("say who you are", window.run("read")[1])
+            self.mail("lead", "a question")
+            self.assertNotIn("unread", window.run("wait", "--me", "lead")[0], "nor does the listener that it started before")
+            window.clear(chat)
+        after = Window(self, 6)
+        self.mail("lead", "a question")
+        self.assertEqual([len(w.got) for w in (window, beside, after)], [0, 0, 1], "the next one has the name")
+        window.join("lead")
+        self.mail("lead", "a question")
+        self.assertEqual((len(window.got), len(after.got)), (1, 1), "until it takes one")
+
+    def test_in_the_pane_of_an_agent_too(self):
+        self.ok("join", "lead", "--pane", "w1:p1")
+        for chat, wishes, bells in ((1, ["join", "none", "--here"], 0), (2, ["help"], 1)):
+            window = Window(self, chat)
+            self.panes(w1_p1=chat)
+            here = {"CLAUDE_CODE_SESSION_ID": sid(chat), "HERDR_PANE_ID": "w1:p1"}
+            self.ok(*wishes, env=here)
+            self.assertEqual(self.run_bus("read", env=here).returncode, 1 - bells)
+            self.mail("lead", "a question")
+            self.assertEqual((len(self.bells()), window.got), (bells, []))
+
     def test_chats_without_a_name_are_forgotten_when_they_have_ended(self):
         windows = [Window(self, n) for n in (1, 2, 3)]
         for n, window in enumerate(windows):
@@ -252,6 +287,8 @@ class NameBack(Shop):
                 window.close()
         noted = json.loads((self.dir / "home/.config/agent-bus/local.json").read_text())
         self.assertEqual(set(next(iter(noted.values()))["nameless"]), {sid(1), sid(3)})
+        windows[2].log.write_text("damaged\n")
+        self.assertIn("say who you are", windows[2].run("read")[1])
 
     def test_old_mail_rings_nobody_and_is_told_once(self):
         Window(self, 1).join("lead").close()
@@ -287,8 +324,7 @@ class NameBack(Shop):
                 with self.subTest(sender=sender, command=command):
                     before = len(self.inbox("helper"))
                     self.run_bus(*command, env={"CLAUDE_CODE_SESSION_ID": sid(1), "AGENT_BUS_NAME": sender})
-                    self.assertEqual(len(self.inbox("helper")) - before, heard)
-        self.assertEqual([m["text"] for m in self.inbox("boss")], ["build red", "(ci) build red"])
+                    self.assertEqual(["(ci) " in m["text"] for m in self.inbox("helper")[before:]], [True] * heard)
 
 
 class Codex(Shop):
@@ -321,6 +357,8 @@ class Codex(Shop):
         self.chat(2, "/work/other")
         self.chat(3, thread_source="subagent")
         new = self.chat(4)
+        self.ok("join", "none", "--codex", self.chat(5))
+        self.assertNotRegex(self.ok("who"), "(?m)^none")
         self.mail("codex", "a question")
         self.assertEqual(self.threads(), [new])
 
