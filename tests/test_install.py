@@ -67,17 +67,32 @@ class Install(unittest.TestCase):
         self.assertNotIn("PATH", said)
         self.assertRegex(said, r'Next: .*Claude Code session.*the name codex into a Codex session.*\n  Run "agent-bus join claude --here"\. Claude Code: also keep the "agent-bus wait" that it names running')
 
+    @staticmethod
+    def pages():
+        """The front page, then the pages that it leads to."""
+        return "\n".join(page.read_text() for page in [REPO / "README.md", *sorted((REPO / "docs").glob("*.md"))])
+
+    def test_every_link_between_the_pages_leads_somewhere(self):
+        for page in [REPO / "README.md", *sorted((REPO / "docs").glob("*.md"))]:
+            for target in re.findall(r'(?:\]\(|src="|srcset=")(?!https?:)([^)"]+)', page.read_text()):
+                path, _, place = target.partition("#")
+                there = (page.parent / path).resolve() if path else page
+                with self.subTest(page=page.name, target=target):
+                    self.assertTrue(there.is_file())
+                    heads = [re.sub(r"[^\w\- ]", "", head.lower()).replace(" ", "-") for head in re.findall(r"^#+ (.+)$", there.read_text(), re.M)]
+                    self.assertTrue(not place or place in heads)
+
     def test_the_readme_has_the_same_line_for_an_agent(self):
         (line,) = re.findall(r"^  (Run .*)$", self.install(path=f"{self.home}/.local/bin:{self.path}"), re.M)
-        lines = re.findall(r"^ *(Run \"agent-bus join .*)$", (REPO / "README.md").read_text(), re.M)
+        lines = re.findall(r"^ *(Run \"agent-bus join .*)$", self.pages(), re.M)
         self.assertGreater(len(lines), 1)
         self.assertEqual({re.sub(r"join \w+ ", "join claude ", row) for row in lines}, {line})
         self.assertEqual([re.search(r"join (\w+)", row)[1] for row in lines[:2]], ["claude", "codex"], "\"ask codex\" must find it")
 
     def test_the_readme_calls_a_session_by_the_same_name_all_the_way_down(self):
         """Whoever has done the first steps and joins again further down under another name can no longer be asked by the first one."""
-        readme = (REPO / "README.md").read_text()
-        steps = readme[readme.index("## Two agents talking"):readme.index("| **Tried with** |")]
+        readme = self.pages()
+        steps = readme[readme.index("## Two agents talking"):readme.index("## A working day with it")]
         names = set(re.findall(r"agent-bus join (\S+) --here", steps))
         self.assertEqual(names, {"claude", "codex"})
         speaks = r'agent-bus join (\S+) --(?:here|codex)|agent-bus wait --me (\S+?)`?["\s]|You are "([^"]+)"'
