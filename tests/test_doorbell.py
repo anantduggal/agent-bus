@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -6,8 +7,10 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from harness import REPO, RULE, WAIT_S, Bus, box, plant_mail
+from test_activity import SessionBus
 
 
 class Doorbell(Bus):
@@ -296,6 +299,41 @@ class Doorbell(Bus):
         out = self.ok("bell", "--to", "a", "--held", "30")
         self.assertIn("gave up", out)
         self.assertFalse((self.root / "a/pending_bell").exists())
+
+
+class UnreadableBox(SessionBus):
+    def other_pane(self):
+        pane = "w1:p1"
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["c"] = {"pane": pane}
+        info = dict(pane_id=pane, agent="other", focused=True)
+        self.bus["herdr_agents"] = lambda: {pane: {**info, "name": "c"}}
+        self.bus["ask_herdr"] = lambda *_: Mock(returncode=0, stdout=json.dumps({"result": {"pane": info}}))
+        return info
+
+    def test_a_read_keeps_the_pause_for_an_unreadable_box(self):
+        self.other_pane()["focused"] = False
+        with patch("subprocess.run", return_value=Mock(returncode=0)) as prompt, patch("subprocess.Popen"):
+            send = ("send", "--to", "c", "--from", "a")
+            self.command(*send, "first")
+            self.command("read", "--me", "c")
+            self.assertIn("bell held", self.command(*send, "second"))
+        self.assertEqual(prompt.call_count, 1)
+
+    def test_losing_focus_does_not_prove_a_draft_went_away(self):
+        info = self.other_pane()
+        start = self.bus["seconds"]("2026-12-09T12:00:00Z")
+        now = start
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            info["focused"] = False
+        with patch("time.time", lambda: now), patch("time.monotonic", lambda: now), patch("time.sleep", sleep), \
+                patch("subprocess.Popen") as child, patch("subprocess.run", return_value=Mock(returncode=0)) as prompt:
+            self.command("send", "--to", "c", "--from", "a", "first")
+            self.command(*child.call_args.args[0][2:])
+        self.assertGreaterEqual(now - start, 600)
+        self.assertEqual(prompt.call_count, 1)
 
 
 if __name__ == "__main__":

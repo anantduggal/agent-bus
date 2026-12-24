@@ -343,7 +343,8 @@ agent-bus join builder --pane w1:p2
 
 New mail then rings the bell: a short prompt that says how many messages are waiting, never the message itself. It does
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
-at most once every ten minutes while unread. Reading the mail lets the next ordinary prompt through right away.
+at most once every ten minutes. In Claude Code and Codex panes a read lets the next ordinary prompt through
+right away. Where the bus cannot read the input box, the usual interval still applies after a read or a change of focus.
 Urgent prompts (`send --urgent`) keep their one-minute interval. For a registered Codex chat the bell is the
 [line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
 line still waits there after ten minutes, and when the mail is urgent.
