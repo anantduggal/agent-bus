@@ -4,6 +4,10 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The watcher still checks a Codex pane for hangs and failed requests when no chat is registered or a different chat has replaced a closed one. If Herdr names the wrong chat, the lead may get tasks and unread mail from an agent that is still working.
+- Without an open registered chat, a draft or dialog can delay a bell until the input box is free.
+- A chat in a quiet pane can still receive a queued line if it was registered under a second name without a pane.
+- After upgrading, a pane that rang on the previous version can wait up to ten minutes from that bell for its next ordinary prompt, even after a read.
 - A sender whose sandbox hides the receiving Codex process can still ask the pinger to deliver new mail after a read. Without a pinger it gets the command to run outside the sandbox.
 - Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. When the chat closes, the bell rings in the pane if Herdr shows that agent there. Otherwise the bell waits for the chat to reopen, even if you quit Herdr too.
 - After a read, a new ordinary bell can ring immediately in Claude Code or Codex panes. The bus checks for a cleared draft or dialog every ten seconds. An unread Codex queue line keeps its ten-minute wait.

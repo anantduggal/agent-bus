@@ -909,10 +909,11 @@ def herdr_agents() -> dict[str, dict] | None:
     """Herdr's agents by pane id, or None when Herdr cannot be asked."""
     try:
         rows = json.loads(ask_herdr("agent", "list").stdout)["result"]["agents"]
-        # A shared Codex server can report another chat in this pane. Never attach its state to a different log.
+        # A shared Codex server can report another chat in this pane. Only the watcher and its look command use this hint.
         for row in rows:
             session = row.get("agent_session") or {}
             if row.get("agent") == "codex" or session.get("agent") == "codex":
+                row["silence_session"] = session.get("value")
                 row["agent_session"] = None
         return {a["pane_id"]: a for a in rows}
     except NO_ANSWER:
@@ -3157,7 +3158,7 @@ def cmd_look(args) -> None:
     session = seen.get("agent_session") or {}
     kind, sid = session.get("agent"), session.get("value")
     if seen.get("agent") == "codex":
-        kind, sid = "codex", codex_session(args.name, for_bell=False)
+        kind, sid = "codex", Pinger.pane_chat(args.name, seen)[0]
         if not sid:
             sys.exit(f"Run {this_command()} join {args.name} --here in that Codex chat to see its session.")
     elif kind != "claude" or session.get("kind") != "id" or not sid:
@@ -3441,11 +3442,31 @@ class Pinger:
         return [pane, (seen.get("agent_session") or {}).get("value"), seen.get("state_change_seq")]
 
     @staticmethod
+    def pane_chat(name: str, seen: dict) -> tuple[str, bool]:
+        """Chat for silence reports and look, and whether the checks for a joined chat apply."""
+        sid = codex_session(name, for_bell=False)
+        shown = seen.get("silence_session") or ""
+        if not isinstance(shown, str) or not SESSION_ID.fullmatch(shown):
+            shown = ""
+        if not sid:
+            return shown, False
+        # After /new Herdr may still name the closed chat. Only a different chat can replace it.
+        if shown and shown != sid:
+            with contextlib.suppress(*NO_ANSWER):
+                if chat_writer(session_file("codex", sid)) is None:
+                    return shown, False
+        return sid, True
+
+    @staticmethod
     def hung(name: str, pane: str | None, seen: dict) -> list | None:
         """The same for an agent that hangs in the middle of a turn: Herdr shows it at work, and nothing is added to its session any more."""
-        joined = pane and seen.get("agent") == "codex"
-        session = codex_session(name, for_bell=False) if joined else (seen.get("agent_session") or {}).get("value")
-        if seen.get("agent_status") != "working" or not (sign := last_sign(seen.get("agent"), session)):
+        if seen.get("agent_status") != "working":
+            return None
+        if pane and seen.get("agent") == "codex":
+            session, joined = Pinger.pane_chat(name, seen)
+        else:
+            session, joined = (seen.get("agent_session") or {}).get("value"), False
+        if not (sign := last_sign(seen.get("agent"), session)):
             return None
         if time.time() - seconds(sign) < HUNG_S or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):
             return None
@@ -3538,12 +3559,11 @@ class Pinger:
         return self.ping(name, task, mem)
 
     @staticmethod
-    def pane_failure(name: str, mem: dict) -> str:
+    def pane_failure(sid: str, mem: dict) -> str:
         """After /new Codex briefly keeps the old log open. Give it time to release the log
         before attributing an unanswered request to the chat still in this pane."""
         if time.time() - mem["idle_since"] < LET_GO_S:
             return ""
-        sid = codex_session(name, for_bell=False)
         failing = failing_since("codex", sid)
         if failing:
             with contextlib.suppress(*NO_ANSWER):
@@ -3559,7 +3579,11 @@ class Pinger:
             return ""
         about = mem["tasks"][task["id"]] if task else {"count": 0}
         if stretch[0] and seen.get("agent") == "codex":
-            failing = "" if stretch[2] == "hung" else self.pane_failure(name, mem)
+            if stretch[2] == "hung":
+                failing = ""
+            else:
+                sid, joined = self.pane_chat(name, seen)
+                failing = self.pane_failure(sid, mem) if joined else failing_since("codex", sid)
         else:
             failing = failing_since(seen.get("agent"), stretch[1])
         if failing and failing != mem.get("failing") and now_s - seconds(failing) >= SILENT_S:
