@@ -7,6 +7,7 @@ Every change since the first public version, newest first, with its pull request
 - `ping --watch` can remind registered Claude Code and Codex sessions and hand a silent or closed session’s work to a group lead without Herdr. Claude Code keeps receiving messages and reminders after `/clear`.
 - On the shared Codex server, a working chat can see new mail at its next step, even during a long turn.
 - A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
+- When a private Codex chat resumes in another pane, `--quiet-pane` keeps typed bells and dialog checks out of it if Herdr reports the same chat ID.
 - The watcher still checks a Codex pane for hangs and failed requests when no chat is registered or a different chat has replaced a closed one. If Herdr names the wrong chat, the lead may get tasks and unread mail from an agent that is still working.
 - Without an open registered chat, a draft or dialog can delay a bell until the input box is free.
 - A chat in a quiet pane can still receive a queued line if it was registered under a second name without a pane.
