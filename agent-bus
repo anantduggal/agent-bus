@@ -598,6 +598,7 @@ def cmd_join(args) -> None:
         elif kind == "codex":
             print(f"Mail follows this chat because several chats can share one Codex process. After /new, run {this_command()} join {name} --here"
                   if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex shows no session with this id, so mail may not wake it")
+            print(f"For mail during long commands in a private window, review {this_command()} codex-hooks and install with --install.")
         else:
             print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
                   if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
@@ -1324,13 +1325,14 @@ def pending_item(call, note: dict) -> str:
     while True:
         result = call("thread/queue/list", threadId=note["session"], cursor=page)
         for item in result["data"]:
-            if item["clientUserMessageId"] == note["client"]:
-                if "item" in note and item["id"] != note["item"]:
-                    return ""
-                inputs = item["input"]
-                if len(inputs) == 1 and inputs[0]["type"] == "text" and inputs[0]["text"] == note["text"]:
-                    return item["id"]
-                return ""
+            if note["client"] is not None and item["clientUserMessageId"] != note["client"]:
+                continue
+            if "item" in note and item["id"] != note["item"]:
+                continue
+            inputs = item["input"]
+            if len(inputs) == 1 and inputs[0]["type"] == "text" and inputs[0]["text"] == note["text"]:
+                return item["id"]
+            return ""
         page = result.get("nextCursor")
         if not page:
             return ""
@@ -1390,7 +1392,7 @@ def rescue_bells() -> None:
     """A bell that an observer looked after, and the observer was stopped: whoever runs agent-bus next starts another one."""
     with contextlib.suppress(*NO_ANSWER, Unsafe, Damaged):
         for name, note in read_local("bells.json").items():
-            if "observer" in note and "result" not in note and is_gone(note.get("pid")):
+            if "observer" in note and ("result" not in note or "hook" in note) and is_gone(note.get("pid")):
                 with locked(agent_dir(name) / "bell.lock"):
                     if live_receipt(name, note["session"]) == note and cursor(name) == note["cursor"]:
                         del note["observer"]
@@ -1500,7 +1502,7 @@ def ring_live(name: str, session: str, text: str, at: int, urgent: bool, defer: 
             return UNCONFIRMED
         if isinstance(error, PermissionError):
             return BARRED
-        if "client" in note:
+        if note.get("client"):  # a line that the CLI queued is no word from a server: without one, the pane and the CLI still may
             remember_bell(name, note)  # even if the add reply was lost, look up its client id
             if isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
                 return "Codex disconnected with a bell pending"
@@ -1530,6 +1532,7 @@ def ring_codex(name: str, session: str, text: str) -> str:
     user's words, so it is only ever the fixed one."""
     if codex_queue_has(session, name):
         return STILL_QUEUED
+    at = cursor(name)
     try:
         done = subprocess.run(["codex", "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL,
                               capture_output=True, encoding="utf-8", errors="replace", timeout=30)
@@ -1539,6 +1542,10 @@ def ring_codex(name: str, session: str, text: str) -> str:
         return f"codex queue failed ({type(e).__name__})"
     if done.returncode and re.search("not permitted|permission denied|read-only", done.stderr, re.IGNORECASE):
         return BARRED
+    if not done.returncode and hooks_installed():  # only a hook needs to find this line again
+        match = re.fullmatch(rf"Queued message (\S+) for thread {re.escape(session)}\.", done.stdout.strip())
+        if match:
+            remember_bell(name, dict(session=session, cursor=at, text=text, client=None, item=match[1]))
     return f"codex queue failed (exit {done.returncode})" if done.returncode else ""
 
 
@@ -1569,6 +1576,11 @@ def ring_session(name: str, text: str) -> str:
     except (OSError, TypeError) as e:
         return f"its session cannot be reached ({type(e).__name__})"
     return ""
+
+
+def bell_line(name: str, rows: list[dict]) -> str:
+    senders = bell_senders({str(r["from"]) for r in rows})
+    return f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
 
 
 def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, relay: bool) -> str:
@@ -1616,9 +1628,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         if defer and news(name, "read"):  # still on its way: look again when it no longer counts as that
             defer_bell(name, COMING_S, 0, urgent)
         return "nothing unread: no bell"
-    senders = bell_senders({str(r["from"]) for r in rows})
-    text = f"bus: {len(rows)} unread for {name} from {senders}. Run: {this_command()} read --me {name}{BELL_ADVICE}"
-    busy = False
+    text, busy = bell_line(name, rows), False
     if window_first:
         problem, said = ring_pane(name, pane, text)
         if said.startswith("bell failed"):
@@ -1629,6 +1639,14 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
             busy = bool(active_turn(codex))  # a line in the queue of a private window comes at the end of the turn: the box may be free before
         else:
             codex = ""
+    elif codex and defer:
+        receipt = live_receipt(name, codex)
+        if receipt.get("cursor") == at and receipt.get("hook") and not release_hook(name, receipt):
+            return receipt["result"]
+        if hook_waiting(name, codex):
+            # If the command ends before the waiter claims this line, the normal bell is still due.
+            defer_bell(name, 1, urgent=urgent)
+            return "a running Codex command is listening for mail"
     live = ring_live(name, codex, text, at, urgent, defer, prefer_pane=typed_first and (busy or not window_first)) if codex else ""
     if live and live != BARRED:
         if window_first:
@@ -1636,6 +1654,13 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         else:
             write_file(agent_dir(name) / "last_bell", str(time.time()))
         return live
+    if not live and codex and defer and not typed_first and hooks_installed() and (turn := active_turn(codex)):
+        # Without a queue API there is no way to take back a CLI line. Let the hook claim this
+        # turn first. Its observer queues once at turn end even if the chat calls no tools.
+        result = "waiting for a Codex tool or the end of its turn"
+        note = dict(session=codex, cursor=at, turn=turn, hook=True, unclaimed=True, result=result)
+        observe_later(name, note, urgent)
+        return result
     if not live and passed < wait_s:
         return hold(wait_s)
     for way in () if busy else ("queue",) if window_first else ("pane", "queue") if typed_first else ("queue", "pane"):
@@ -1718,14 +1743,26 @@ def follow_line(name: str, observer: str, urgent: bool) -> None:
     while True:
         time.sleep(1)
         with locked(agent_dir(name) / "bell.lock"):
-            if time.monotonic() >= end:
-                return
             session = codex_session(name)
             note = read_local("bells.json").get(name, {})
-            if note.get("observer") != observer or "result" in note:
+            if note.get("observer") != observer:
                 return
+            check_exit = time.monotonic() >= end
+            if check_exit and not note.get("hook"):
+                return  # queued lines survive this observer, unshown hook results do not
             if cursor(name) != note["cursor"]:
                 withdraw_read_bell(name)
+                return
+            if note.get("hook"):
+                if check_exit:
+                    end = time.monotonic() + LOOK_AGAIN_S
+                if release_hook(name, note, check_exit):
+                    ring_locked(name, config()["agents"][name], urgent, 0, True, True)
+                    return
+                if not note.get("observer"):
+                    return
+                continue
+            if "result" in note:
                 return
             if note["session"] != session:  # the agent has another chat now, or none
                 if "held" in note:
@@ -4361,10 +4398,13 @@ def bells_to_relay(name: str) -> list[tuple[bool, int]]:
     return found
 
 
-def relay_bells() -> list[tuple[str, str]]:
+def relay_bells(sender: str = "") -> list[tuple[str, str]]:
     out = []
     for name in config()["agents"]:
         try:
+            if sender and (not (agent_path(name) / "bell_wanted").exists() or
+                           not any(row["from"] == sender for row in news(name, "read", "coming"))):
+                continue
             out += [(name, f"RELAY: {ring(name, urgent, held, relay=False)}") for urgent, held in bells_to_relay(name)]
         except (OSError, ValueError) as e:
             out.append((name, f"FAILED to relay a bell: {type(e).__name__}: {e}"))
@@ -4442,6 +4482,226 @@ def cmd_ping(args) -> None:
             lock.close()
 
 
+# ---- Codex tool hooks ------------------------------------------------------------------------------------------------
+
+def codex_hooks() -> dict:
+    command = shlex.join([str(Path(__file__).absolute()), "codex-hook"])
+    common = {"type": "command", "command": command}
+    return {
+        "PreToolUse": [{"hooks": [{**common, "timeout": 86400, "async": True}]}],
+        "PostToolUse": [{"hooks": [{**common, "timeout": 30}]}],
+    }
+
+
+def read_hooks(path: Path) -> dict:
+    if path.is_symlink():
+        raise Unsafe(f"{path} is a symbolic link")
+    try:
+        with open(path, encoding="utf-8", opener=lambda p, f: regular_file(os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK), f)) as src:
+            data = json.load(src)
+    except FileNotFoundError:
+        data = {}
+    except ValueError as e:
+        raise Damaged(f"cannot read {path}") from e
+    if not isinstance(data, dict) or not isinstance(data.setdefault("hooks", {}), dict):
+        raise Damaged(f"expected a hooks object in {path}")
+    return data
+
+
+def hooks_installed() -> bool:
+    with contextlib.suppress(*NO_ANSWER):
+        hooks = read_hooks(CODEX / "hooks.json")["hooks"]
+        return all(group in hooks.get(event, []) for event, (group,) in codex_hooks().items())
+    return False
+
+
+def cmd_codex_hooks(args) -> None:
+    """Manage only these two entries. Trust decisions stay with the user in Codex."""
+    wanted = codex_hooks()
+    if not (args.install or args.remove):
+        print(json.dumps({"hooks": wanted}, indent=2))
+        return
+    path = CODEX / "hooks.json"
+    CODEX.mkdir(parents=True, exist_ok=True)
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    with open(LOCAL / "install.lock", "a", opener=private) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_hooks(path)
+        hooks = data["hooks"]
+        changed = False
+        for event, (group,) in wanted.items():
+            groups = hooks.get(event, [])
+            if not isinstance(groups, list):
+                raise Damaged(f"expected a list for {event} in {path}")
+            if args.install and group not in groups:
+                hooks[event] = [*groups, group]
+                changed = True
+            if args.remove and group in groups:
+                groups.remove(group)
+                if not groups:
+                    del hooks[event]
+                changed = True
+        if changed:
+            tmp = path.with_name(f".hooks.{uuid.uuid4()}.tmp")
+            dst = open(tmp, "x", encoding="utf-8", opener=private)
+            try:
+                with dst:
+                    json.dump(data, dst, indent=2, ensure_ascii=False)
+                    dst.write("\n")
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+    if args.install:
+        print(f"Both hooks are in {path}. Review them in Codex before trusting them.")
+    elif changed:
+        print(f"Removed this installation's hooks from {path}.")
+    else:
+        print(f"{path} has no hooks of {Path(__file__).absolute()}. If you moved agent-bus, take the entries with its old path out by hand.")
+
+
+def hook_lock(name: str, session: str) -> Path:
+    return agent_path(name) / ("hook-" + hashlib.sha256(session.encode()).hexdigest() + ".lock")
+
+
+def hook_waiting(name: str, session: str) -> bool:
+    try:
+        with locked(hook_lock(name, session), "r", fcntl.LOCK_SH | fcntl.LOCK_NB):
+            return False
+    except BlockingIOError:
+        return True
+    except (OSError, Unsafe):
+        return False
+
+
+def turn_finished(path: Path, turn: str) -> bool:
+    for row in rows_back(path):
+        if row.get("type") != "event_msg":
+            continue
+        event = row.get("payload") or {}
+        if event.get("type") in ("task_complete", "turn_aborted", "task_started"):
+            return event.get("turn_id") != turn or event["type"] != "task_started"
+    return False
+
+
+def release_hook(name: str, note: dict, check_exit: bool = False) -> bool:
+    """A background result might miss the last request. Only its own turn can confirm it."""
+    path = session_file("codex", note["session"])
+    if not path or not note.get("observer"):
+        return False
+    for row in (() if note.get("unclaimed") else rows_back(path, note["offset"])):
+        payload = row.get("payload") or {}
+        if row.get("type") == "response_item" and payload.get("role") == "developer":
+            metadata = payload.get("internal_chat_message_metadata_passthrough") or {}
+            if "hooks.additional_context" in metadata.get("content_item_kinds", []) and any(
+                    part.get("text") == note["text"] for part in payload.get("content", [])):
+                note.pop("observer")
+                remember_bell(name, note)
+                return False
+    finished = turn_finished(path, note["turn"])
+    if not finished and check_exit:  # interrupted without a final event
+        with contextlib.suppress(*NO_ANSWER):
+            finished = chat_writer(path) is None
+    if finished:
+        with local_change("bells.json") as bells:
+            if bells.get(name) == note:
+                del bells[name]
+                return True
+    return False
+
+
+def hook_mail(name: str, session: str, turn: str, background: bool) -> str:
+    with locked(agent_dir(name) / "bell.lock"):
+        if codex_session(name) != session:
+            return ""
+        at = cursor(name)
+        note = live_receipt(name, session)
+        rows = news(name, "read", "coming")
+        if not rows or cursor(name) != at or bell_record(name) == ("typed", at):
+            return ""
+        path = session_file("codex", session)
+        if not path or turn_finished(path, turn):
+            return ""
+        if note.get("cursor") == at and not note.get("unclaimed"):
+            if "client" not in note:
+                return ""
+            try:
+                with codex_link() as call:
+                    item = pending_item(call, note)
+                    if not item or not withdraw(call, session, item):
+                        return ""
+            except CODEX_ERRORS:
+                return ""
+        line = bell_line(name, rows)
+        receipt = dict(session=session, cursor=at, hook=True, result="bell given to the Codex hook")
+        if background:
+            receipt.update(text=line, turn=turn, offset=path.stat().st_size)
+            if note.get("cursor") == at and note.get("unclaimed"):
+                receipt.update({key: note[key] for key in ("observer", "pid", "urgent") if key in note})
+                remember_bell(name, receipt)
+            else:
+                observe_later(name, receipt, False)
+        else:
+            remember_bell(name, receipt)
+        return line
+
+
+def wait_for_tool(name: str, session: str, turn: str, call: str) -> str:
+    """One listener per chat. A command can outlive its first poll, but never keep a listener past its turn."""
+    path = session_file("codex", session)
+    if not path:
+        return ""
+    agent_dir(name)
+    checked = None
+    listening = False
+    with open_file(hook_lock(name, session), "a+") as lock:
+        while True:
+            completed = read_local("tools.json").get(session, {})
+            if completed.get("turn") == turn and call in completed.get("calls", []):
+                break
+            size = path.stat().st_size
+            if size != checked and turn_finished(path, turn):
+                break
+            checked = size
+            if codex_session(name) != session:
+                break
+            if not listening:
+                # A shorter tool may have the lock. Its completion must not retire this listener.
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    listening = True
+            if listening and news(name, "read", "coming"):
+                return hook_mail(name, session, turn, True)
+            time.sleep(0.25)
+    return ""
+
+
+def cmd_codex_hook(_args) -> None:
+    # Only the registered session can select an inbox. No tool arguments, transcript paths
+    # or command output from the hook request enter a command or the returned context.
+    data = json.load(sys.stdin)
+    event, session, turn, call = (data.get(k) for k in ("hook_event_name", "session_id", "turn_id", "tool_use_id"))
+    if not all(isinstance(x, str) and x for x in (session, turn, call)) or not SESSION_ID.fullmatch(session):
+        return
+    names = read_local("local.json").get("codex", {})
+    name = next((n for n, sid in names.items() if sid == session), None)
+    if not name or not BELL_NAME.fullmatch(name) or codex_session(name) != session:
+        return
+    if event == "PostToolUse":
+        with local_change("tools.json") as tools:
+            previous = tools.get(session, {})
+            recent = previous["calls"] if previous.get("turn") == turn else []
+            tools[session] = dict(turn=turn, calls=[*recent, call])
+        withdraw_read_bell(name)
+        line = hook_mail(name, session, turn, False)
+        relay_bells(name)
+    elif event == "PreToolUse":
+        line = wait_for_tool(name, session, turn, call)
+    else:
+        return
+    if line:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}))
+
+
 # ---- command line ----------------------------------------------------------------------------------------------------
 
 GUIDE = """agent-bus: the main stop for work. See who is doing what, message them, look inside them, keep them moving.
@@ -4481,6 +4741,7 @@ TRAPS
 agent-bus help COMMAND shows one command with examples. agent-bus -h is the full reference."""
 
 EXAMPLES = {
+    "codex-hooks": ["agent-bus codex-hooks", "agent-bus codex-hooks --install", "agent-bus codex-hooks --remove"],
     "init": ["agent-bus init"],
     "join": ["agent-bus join planner --ping off", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none"],
     "send": ['agent-bus send --to builder --from planner --topic login "go ahead with the plan"',
@@ -4536,6 +4797,10 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     command("init", cmd_init)
+    hooks = command("codex-hooks", cmd_codex_hooks).add_mutually_exclusive_group()
+    hooks.add_argument("--install", action="store_true", help="add the two entries to Codex hooks.json")
+    hooks.add_argument("--remove", action="store_true", help="take out only this installation's entries")
+    command("codex-hook", cmd_codex_hook)
     p = command("join", cmd_join)
     p.add_argument("name")
     p.add_argument("--pane", metavar="P|none", help="its Herdr pane, such as w1:p2")

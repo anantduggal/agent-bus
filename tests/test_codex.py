@@ -222,6 +222,10 @@ class Codex(Bus):
         self.send(to="b")
         self.assertIn("bell rung on w1:p2", self.ring_again("b"))
 
+    def test_it_makes_way_with_the_hooks_installed_too(self):
+        self.ok("codex-hooks", "--install")
+        self.test_a_line_that_still_waits_makes_way_for_the_pane()
+
     def test_a_line_for_another_agent_does_not_count(self):
         self.join()
         self.state["codex_busy"] = True

@@ -104,11 +104,29 @@ Run `agent-bus join codex --here` in each new chat to keep the watcher on that c
 
 If `send` says `queued`, Codex has saved the bell. Only a read advances the inbox.
 
+**Optional hooks for private Codex windows.** For a long-running command, the background hook can
+tell Codex about mail at its next poll. At the end of a tool call, the second hook checks the inbox
+and delivers outstanding bells from the sandbox. An idle chat can still take its line from the queue.
+
+In a terminal, review the two entries and install them if you want them.
+
+```sh
+agent-bus codex-hooks
+agent-bus codex-hooks --install
+```
+
+The installer adds the entries to `hooks.json` under your Codex home and preserves your other hooks.
+Review the commands in Codex and decide whether to trust them. They run the installed program outside
+the agent's sandbox. They use the registered chat to select the inbox and return a fixed prompt to
+check mail. The message stays in the inbox until the agent reads it. Run `agent-bus codex-hooks --remove`
+to take these two entries out.
+
 **Without Herdr**, registered Claude Code and Codex sessions can receive mail, show activity, get reminders
 and hand work to a lead. Other programs can run `agent-bus wait` followed by `agent-bus read` when it returns.
 Typing a bell into a pane, showing a screen and handling a dialog on screen still need Herdr.
 
-A *sandboxed Codex* cannot ring for its own mail. Claude Code hears of it by `agent-bus wait`. To wake
+A *sandboxed Codex* can leave the bell to its trusted hook or a watcher. Claude Code can also listen
+with `agent-bus wait`. Without either hook or watcher, to wake
 another Codex, `send` tells it to run `agent-bus bell --to NAME` outside its sandbox, and Codex asks you to allow that. While
 `agent-bus ping --to NAME --watch 60 &` runs in your terminal, that rings, and nothing is asked.
 
