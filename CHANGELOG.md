@@ -6,6 +6,7 @@ Every change since the first public version, newest first, with its pull request
 
 - On the shared Codex server, a working chat can see new mail at its next step, even during a long turn.
 - A delayed Claude Code compaction summary can no longer make the watcher hand recent work to the lead.
+- A sender whose sandbox hides the receiving Codex process can still ask the pinger to deliver new mail after a read. Without a pinger it gets the command to run outside the sandbox.
 - Codex queues bells only for the chat that joined. A shared Codex process can no longer direct one window’s bell into another chat through Herdr. When the chat closes, the bell rings in the pane if Herdr shows that agent there. Otherwise the bell waits for the chat to reopen, even if you quit Herdr too.
 - After a read, a new ordinary bell can ring immediately in Claude Code or Codex panes. The bus checks for a cleared draft or dialog every ten seconds. An unread Codex queue line keeps its ten-minute wait.
 - `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy ([#44](https://github.com/anantduggal/agent-bus/pull/44)).

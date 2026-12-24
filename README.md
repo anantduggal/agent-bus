@@ -314,6 +314,8 @@ the current turn ends.
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
 When the registered chat closes, the bell still rings in the pane if Herdr shows the agent there.
 Otherwise Codex keeps the line until you resume the chat, even if you quit Herdr too.
+If your sandbox hides the receiving process, the bus asks the pinger to deliver the bell.
+Without a pinger, it shows you the command to run outside the sandbox.
 The bus checks its own view of open files before reporting a closure. If a Codex command cannot see
 its own chat’s writer, missing writers tell it nothing about other chats.
 

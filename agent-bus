@@ -1457,10 +1457,10 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
                     codex, problem = "", "the joined chat is closed, its mail waits"
         except NO_ANSWER:
             codex, problem = "", BARRED if any(sessions_here()) else "cannot verify the joined chat"
-    barred = False  # by a sandbox around this shell, whatever the next way then says
+    barred = problem == BARRED  # a hidden writer does not remove the registration
     # Without a serving daemon, keep urgent typing and its pause.
-    typed_first = bool(pane) and (urgent or not codex)
-    wait_s = bell_interval(agent, urgent, queued=not typed_first and bool(codex))
+    typed_first = bool(pane) and (urgent or not (codex or barred))
+    wait_s = bell_interval(agent, urgent, queued=not typed_first and bool(codex or barred))
 
     def hold(wait_s: float) -> str:
         if not defer:
