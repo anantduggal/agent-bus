@@ -98,7 +98,7 @@ class LiveCodex(SessionBus):
             cfg["agents"]["b"]["pane"] = "w1:p2"
             cfg["agents"]["b"]["urgent_s"] = 0
         self.state = "notLoaded"
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         for reason in ("text in its input box", "a dialog is open"):
             with self.subTest(reason=reason):
                 self.bus["box_problem"] = check = Mock(return_value=reason)
@@ -113,7 +113,7 @@ class LiveCodex(SessionBus):
             cfg["agents"]["b"]["pane"] = "w1:p2"
             cfg["agents"]["b"]["urgent_s"] = 60
         self.bus["write_file"](self.bus["agent_dir"]("b") / "last_bell", str(self.bus["time"].time()))
-        self.bus["defer_bell"] = later = Mock()
+        self.bus["defer_bell"] = later = Mock(return_value=1)
         self.bus["ring_pane"] = pane = Mock(return_value=("", "bell rung"))
         self.send("--urgent")
         self.assertEqual((later.call_count, pane.call_count, len(self.queue)), (1, 0, 0))
@@ -225,7 +225,7 @@ class LiveCodex(SessionBus):
         self.state = "idle"
         self.bus["defer_bell"] = self.original_defer
         with patch("time.monotonic", side_effect=[0, 5]), patch.dict(self.bus, herdr_agents=lambda: {}), \
-                patch("subprocess.Popen") as scheduled:
+                patch("subprocess.Popen", return_value=Mock(pid=1)) as scheduled:
             self.send()
         self.assertEqual(scheduled.call_count, 1)
         self.bus["defer_bell"] = lambda *a, **kw: self.fail("an observer started another process")
@@ -279,7 +279,7 @@ class LiveCodex(SessionBus):
         self.command(*command)
         self.assertEqual(len(self.seen), 1)
         self.state = "idle"
-        self.bus["defer_bell"] = later = Mock()
+        self.bus["defer_bell"] = later = Mock(return_value=1)
         with patch("time.monotonic", side_effect=[0, 5]):
             self.send("--urgent")
         self.assertEqual(later.call_count, 1)
@@ -426,7 +426,7 @@ class LiveCodex(SessionBus):
         self.bus["codex_link"] = self.original_link
         self.bus["CODEX_SOCKET"] = self.root / ("x" * 150) / "missing.sock"
         self.bus["ring_codex"] = Mock(return_value="")
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.assertIn("bell queued in its Codex session", self.send())
         self.bus["ring_codex"].assert_called_once()
 
@@ -438,7 +438,7 @@ class LiveCodex(SessionBus):
             if method == "thread/queue/add":
                 raise self.bus["CodexRefusal"](refusal)
             return self.request(method, **params)
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         with patch.dict(self.bus, codex_link=lambda: contextlib.nullcontext(draining)):
             self.send()
         self.bus["defer_bell"].assert_called_once()

@@ -100,8 +100,7 @@ class Process:
             del args[0]
         if args[0] == "-c":
             sys.argv = ["-c", *args[2:]]
-            with loads(self.world):
-                exec(compile(args[1], "<test>", "exec", dont_inherit=True), {"__name__": "__main__"})
+            exec(compile(args[1], "<test>", "exec", dont_inherit=True), {"__name__": "__main__"})
         else:
             sys.argv = args
             names = {"__name__": "bus", "__file__": args[0]}  # not "__main__": our clock has to be in place before it starts
@@ -169,6 +168,7 @@ class World:
         self.held = []
         self.programs = {"ps": self.ps, **(programs or {})}  # name of a command -> function(args, its file, timeout) -> (exit code, output, errors)
         self.sockets = {}  # path -> function(line)
+        self.loader = loader(self)
         self.time = Shim(time, time=lambda: self.now, monotonic=lambda: self.now, sleep=self.sleep, strftime=self.strftime,
                          gmtime=lambda at=None: time.gmtime(self.now if at is None else at),
                          localtime=lambda at=None: time.localtime(self.now if at is None else at))
@@ -179,8 +179,9 @@ class World:
     # turns
     def switch(self, process):
         """Let this one run until it sleeps or ends."""
-        mine = sys.stdin, sys.stdout, sys.stderr, sys.argv, dict(os.environ), os.getcwd(), self.current
+        mine = sys.stdin, sys.stdout, sys.stderr, sys.argv, importlib.machinery.SourceFileLoader, dict(os.environ), os.getcwd(), self.current
         sys.stdin, sys.stdout, sys.stderr = process.stdin, process.out, process.err
+        importlib.machinery.SourceFileLoader = self.loader
         os.environ.clear()
         os.environ.update(process.env)
         with contextlib.suppress(FileNotFoundError):
@@ -192,7 +193,7 @@ class World:
             process.go.release()
             self.back.acquire()
         finally:
-            sys.stdin, sys.stdout, sys.stderr, sys.argv, env, folder, self.current = mine
+            sys.stdin, sys.stdout, sys.stderr, sys.argv, importlib.machinery.SourceFileLoader, env, folder, self.current = mine
             os.environ.clear()
             os.environ.update(env)
             os.chdir(folder)
@@ -334,16 +335,11 @@ class World:
                 p.terminate()
 
 
-@contextlib.contextmanager
-def loads(world):
-    """`SourceFileLoader(...).exec_module(m)` in a test's own snippet gives a copy that lives in this world."""
+def loader(world):
+    """With it `SourceFileLoader(...).exec_module(m)` in a test's own snippet gives a copy that lives in this world."""
     class Loader(importlib.machinery.SourceFileLoader):
         def exec_module(self, module):
             exec(compiled(self.path), module.__dict__)
             world.connect(module.__dict__)
 
-    real, importlib.machinery.SourceFileLoader = importlib.machinery.SourceFileLoader, Loader
-    try:
-        yield
-    finally:
-        importlib.machinery.SourceFileLoader = real
+    return Loader

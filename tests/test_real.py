@@ -2,6 +2,7 @@
 real sockets, and who has a file open."""
 import json
 import os
+import re
 import runpy
 import signal
 import socket
@@ -62,18 +63,21 @@ class Real(Bus):
         self.assertIn("1 unread for boss from a", p.communicate(timeout=30)[0])
 
     def test_at_the_same_moment(self):
-        """Six join, then six write to one agent: nothing is lost, and one bell rings."""
-        for args in ([("join", f"n{i}", "--group", "team") for i in range(6)], [("send", "--to", "a", "--from", f"n{i}", "hi") for i in range(6)]):
-            for p in [self.begin(*a) for a in args]:
-                out = p.communicate()[0]
-                self.assertEqual(p.returncode, 0, out)
-        cfg = json.loads((self.root / "config.json").read_text())
-        self.assertEqual((len(cfg["agents"]), len(cfg["groups"]["team"]), len(self.inbox("a")), len(self.bells())), (9, 6, 6, 1))
+        """Six join a bus that does not exist yet, then six write to one agent: nothing is lost, each has its number, one bell rings."""
+        new = self.dir / "new"
+        joins = [self.begin("join", f"n{i}", "--group", "team", env={"AGENT_BUS_ROOT": str(new)}) for i in range(6)]
+        self.assertEqual([p.wait(30) for p in joins], [0] * 6)
+        cfg = json.loads((new / "config.json").read_text())
+        self.assertEqual((len(cfg["agents"]), len(cfg["groups"]["team"])), (6, 6))
+        said = "".join([p.communicate()[0] for p in [self.begin("send", "--to", "a", "--from", f"n{i}", "hi") for i in range(6)]])
+        self.assertEqual(sorted(re.findall(r"^sent #(\d) to a", said, re.M)), list("123456"), said)
+        self.assertEqual((len(self.inbox("a")), len(self.bells())), (6, 1))
 
     def test_files_are_utf8_whatever_the_locale(self):
         env = {**self.env, "LC_ALL": "en_US.ISO8859-1", "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8", "PYTHONCOERCECLOCALE": "0"}
-        subprocess.run([sys.executable, self.tool, "task", "add", "--owner", "a", "--pri", "P1", "--from", "a", "-"], env=env, input="caf\u00e9",
-                       check=True, capture_output=True, text=True, encoding="utf-8")
+        for args in (("task", "add", "--owner", "a", "--pri", "P1", "--from", "a", "-"), ("board",)):
+            out = subprocess.run([sys.executable, self.tool, *args], env=env, input="caf\u00e9", check=True, capture_output=True, text=True, encoding="utf-8").stdout
+            self.assertIn("caf\u00e9", out)
         self.assertIn("caf\u00e9".encode(), (self.root / "board.json").read_bytes())
 
     def test_a_line_arrives_on_a_real_socket(self):

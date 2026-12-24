@@ -192,9 +192,9 @@ class Tidy(Bus):
         self.fill([20, 2])
         tidies = self.module("real = m.replace_file\ndef slow(*a):\n    m.time.sleep(5)\n    real(*a)\nm.replace_file = slow\nm.tidy('boss')")
         self.world.sleep(1)
-        self.assertIn("sent #3 to boss", self.ok("send", "--to", "boss", "--from", "a", "m3"))
-        self.assertEqual(tidies.wait(), 0)
-        self.assertEqual((self.texts(), self.shown()), (["m2", "m3"], [("3", "m3")]))
+        senders = [self.begin("send", "--to", "boss", "--from", "a", text) for text in ("m3", "m4", "m5")]
+        self.assertEqual([p.wait() for p in (tidies, *senders)], [0] * 4)
+        self.assertEqual((sorted(self.texts()), sorted(n for n, _ in self.shown())), (["m2", "m3", "m4", "m5"], ["3", "4", "5"]))
 
     def test_a_look_does_not_read_the_old_rows(self):
         self.fill([1] * 5000)

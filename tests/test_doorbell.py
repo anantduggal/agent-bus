@@ -27,6 +27,7 @@ class Doorbell(Bus):
 
     def test_empty_box_rings(self):
         self.assertIn("bell rung on w1:p1", self.send())
+        self.assertEqual(float((self.root / "a/last_bell").read_text()), self.now, "the next pause counts from here")
         self.assertIn("read --me a , then do what the messages ask", self.bells()[0][4])
         self.assertEqual(len(self.bells()), 1)
 

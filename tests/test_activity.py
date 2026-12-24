@@ -141,7 +141,7 @@ class Activity(SessionBus):
 
     def check_quiet_mail(self, kind):
         row, reads, _, _ = self.resume_quiet_chat("lead", "idle", CODEX.replace("2", "3"), kind)
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.bus["last_bell"] = lambda name: 0
         with patch("subprocess.run", return_value=Mock(returncode=0)) as prompt:
             for flags in ((), ("--urgent",)):
@@ -171,7 +171,7 @@ class Activity(SessionBus):
 
     def test_a_wrong_pane_report_cannot_silence_a_registered_queue(self):
         self.resume_quiet_chat("lead", "idle", CODEX)
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.bus["ring_live"] = Mock(return_value="")
         self.bus["ring_codex"] = queue = Mock(return_value="")
         self.command("send", "--to", "b", "--from", "a", "hello")
@@ -309,7 +309,7 @@ class Activity(SessionBus):
     def test_no_pane_needs_no_access_to_the_writer_list(self):
         self.bus["writers"] = Mock(side_effect=PermissionError)
         self.bus["ring_codex"] = queue = Mock(return_value="")
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.command("send", "--to", "b", "--from", "a", "hello")
         queue.assert_called_once()
         self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
@@ -318,7 +318,7 @@ class Activity(SessionBus):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
         self.bus["ring_codex"] = queue = Mock(return_value="")
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         for row in (None, {"agent": None}, {"name": "c", "agent": "codex"}):
             self.bus["herdr_agents"] = Mock(return_value={} if row is None else {"w1:p2": row})
             pane = {"pane_id": "w1:p2", "agent": (row or {}).get("agent")}
@@ -338,7 +338,7 @@ class Activity(SessionBus):
     def test_closed_chat_needs_a_named_pane_for_ordinary_mail(self):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         calls = []
         self.bus["ring_codex"] = lambda name, sid, text: calls.append(sid) or ""
         self.bus["ring_pane"] = lambda name, pane, text: (calls.append(pane) or "", "bell rung")
@@ -365,7 +365,7 @@ class Activity(SessionBus):
         self.bus["writers"] = lambda path: []
         self.bus["herdr_agents"] = lambda: {"w1:p2": {"name": "b", "agent": "codex"}}
         self.bus["ring_codex"] = queue = Mock(return_value="")
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         for reason in ("a dialog is open", "text in its input box"):
             self.bus["box_problem"] = Mock(return_value=reason)
             self.assertIn(reason, self.command("send", "--to", "b", "--from", "a", "hello"))
@@ -377,7 +377,7 @@ class Activity(SessionBus):
         self.bus["herdr_agents"] = shown = Mock(return_value={"w1:p2": {"name": "b", "agent": "codex"}})
         self.bus["box_problem"] = Mock(return_value="text in its input box")
         self.bus["ring_codex"] = queue = Mock(return_value="")
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.command("send", "--to", "b", "--from", "a", "hello")
         queue.assert_not_called()
         shown.return_value = None
@@ -388,7 +388,7 @@ class Activity(SessionBus):
     def test_closed_chat_gets_mail_without_herdr(self):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.bus["ring_codex"] = queue = Mock(return_value="")
         self.bus["ask_herdr"] = Mock(return_value=Mock(returncode=1, stdout="", stderr="unavailable"))
         for flags in ((), ("--urgent",)):
@@ -407,7 +407,7 @@ class Activity(SessionBus):
         self.bus["ask_herdr"] = Mock(side_effect=FileNotFoundError)
         self.bus["ring_codex"] = queue = Mock(return_value=self.bus["BARRED"])
         self.bus["pinger_running"] = lambda: True
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         for flags in ((), ("--urgent",)):
             self.assertIn("the pinger rings", self.command("send", "--to", "b", "--from", "a", *flags, "hello"))
             queue.assert_called_once()
@@ -419,7 +419,7 @@ class Activity(SessionBus):
         self.use(patch.dict(os.environ, {"CODEX_THREAD_ID": CODEX.replace("2", "4")}))
         self.bus["writers"] = Mock(side_effect=PermissionError)
         self.bus["ask_herdr"] = Mock(side_effect=PermissionError)
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.bus["ring_codex"] = Mock(side_effect=AssertionError("unverified chat"))
 
     def test_hidden_chat_keeps_the_sandbox_advice(self):
@@ -681,7 +681,7 @@ class Activity(SessionBus):
         self.command("join", "c", "--pane", pane)
         self.bus["box_problem"] = Mock(return_value="")
         self.defer = self.bus["defer_bell"]
-        self.bus["defer_bell"] = Mock()
+        self.bus["defer_bell"] = Mock(return_value=1)
         self.bus["ring_codex"] = Mock(return_value="")
         prompts = Mock(return_value=Mock(returncode=0))
         self.use(patch("subprocess.run", prompts))

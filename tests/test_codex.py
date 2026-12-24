@@ -58,13 +58,19 @@ class Codex(Bus):
         self.join()
         self.assertNotIn(ONE, "".join(p.read_text() for p in self.root.rglob("*") if p.is_file()))
 
-    def test_a_sandbox_that_cannot_register_says_what_to_run(self):
+    def refused_join(self, *args):
         (self.dir / "home/.config").mkdir()
         (self.dir / "home/.config").chmod(0o500)
         self.addCleanup((self.dir / "home/.config").chmod, 0o700)
-        r = self.join()
+        r = self.join("--here", *args)
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f"join cx --codex {ONE}", r.stderr)
+        self.assertIn("outside the sandbox", r.stderr)
+        self.assertIn("ask your user to paste it into a terminal window", r.stderr)
+        self.assertIn("not into this chat", r.stderr)
+        return r.stderr
+
+    def test_a_sandbox_that_cannot_register_says_what_to_run(self):
+        self.assertIn(f"join cx --codex {ONE}", self.refused_join())
 
     def test_registered_from_outside(self):
         self.assertEqual(self.join("--codex", ONE, session=None).returncode, 0)
@@ -186,10 +192,7 @@ class Codex(Bus):
         self.assertEqual(self.queued(), [])
 
     def test_the_command_for_outside_keeps_the_quiet_pane(self):
-        (self.dir / "home/.config").mkdir()
-        (self.dir / "home/.config").chmod(0o500)
-        self.addCleanup((self.dir / "home/.config").chmod, 0o700)
-        self.assertIn(f"join cx --codex {ONE} --quiet-pane w1:p2", self.join("--here", "--quiet-pane", "w1:p2").stderr)
+        self.assertIn(f"join cx --codex {ONE} --quiet-pane w1:p2", self.refused_join("--quiet-pane", "w1:p2"))
 
     def test_only_a_registered_codex_chat_gets_the_queue_interval(self):
         self.in_pane()

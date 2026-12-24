@@ -416,8 +416,11 @@ class Direct(Bus):
         self.state["agents"][0]["name"] = None
         self.save()
         self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE})
-        refused = ("import socket, sys, runpy\ndef no(*a): raise PermissionError(1, 'Operation not permitted')\n"
-                   "socket.socket = type('S', (socket.socket,), {'connect': no})\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
+        refused = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
+                   "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m)\n"
+                   "def no(*a): raise PermissionError(1, 'Operation not permitted')\n"
+                   "m.socket.socket = type('S', (), {'__init__': lambda *a: None, 'settimeout': lambda *a: None, 'close': lambda *a: None, 'connect': no})\n"
+                   "sys.argv = sys.argv[1:]\nm.main()")
         send = [sys.executable, "-B", "-c", refused, str(self.tool), "send", "--to", "boss", "--from", "b"]
         r = self.world.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertIn("no pinger is running", r.stdout, r.stderr)

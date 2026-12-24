@@ -1,8 +1,10 @@
 """A throwaway bus with fake herdr, zoe and swarm commands. No test can reach a real bus: HOME and AGENT_BUS_ROOT are temporary."""
+import importlib.machinery
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,9 @@ def cases(cls, name, check, examples):
         setattr(cls, method, partialmethod(check, *args))
 
 
+PYTHON = socket.socket, importlib.machinery.SourceFileLoader
+
+
 class Bus(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="agent-bus-test-"))
@@ -82,6 +87,9 @@ class Bus(unittest.TestCase):
                                "boss": {"pane": None}}, "groups": {"g": ["a", "b"]}}
         self.save()
 
+    def tearDown(self):
+        self.assertEqual((socket.socket, importlib.machinery.SourceFileLoader), PYTHON, "a test leaves the Python it shares with others as it was")
+
     def save(self):
         (self.dir / "state.json").write_text(json.dumps(self.state))
         (self.root / "config.json").write_text(json.dumps(self.cfg))
@@ -91,13 +99,16 @@ class Bus(unittest.TestCase):
             raise FileNotFoundError(2, "No such file or directory", args[0])
         if Path(path).read_text() != FAKE:
             return None  # the test has put a program of its own there
-        self.world.sleep(self.state.get("takes", {}).get(" ".join(args[1:3]), 0))
+        def takes(seconds):
+            self.world.sleep(min(seconds, timeout or seconds))
+            if timeout and timeout < seconds:
+                raise subprocess.TimeoutExpired(args, timeout) from None
+
+        takes(self.state.get("takes", {}).get(" ".join(args[1:3]), 0))
         try:
             return stand_in.answer(args)
         except stand_in.Hangs as e:
-            self.world.sleep(min(e.args[0], timeout or e.args[0]))
-            if timeout and timeout < e.args[0]:
-                raise subprocess.TimeoutExpired(args, timeout) from None
+            takes(e.args[0])
             return 0, "", ""
 
     @property
