@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 
@@ -38,7 +37,7 @@ class Tidy(Bus):
         code = ("import importlib.machinery, importlib.util, sys\n"
                 f"l = importlib.machinery.SourceFileLoader('bus', {str(self.tool)!r})\n"
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l))\nl.exec_module(m)\n" + line)
-        return subprocess.Popen([sys.executable, "-B", "-c", code, *args], env=self.env)
+        return self.world.popen([sys.executable, "-B", "-c", code, *args], env=self.env)
 
     def shown(self, *args):
         return re.findall(r"^#(\d+) .*: (\S+)$", self.ok("read", "--me", "boss", *args), re.MULTILINE)
@@ -190,18 +189,12 @@ class Tidy(Bus):
 
     def test_mail_sent_while_it_is_tidied_arrives(self):
         """A sender that waits for the lock of the old file must not write into it when a new one took its place."""
-        self.fill([20] * 300)
-        line = ("for i in range(60):\n    m.append_message('boss', {'ts': m.utc(m.time.time() - 9e6), 'from': 'a', 'to': 'boss', 'topic': '', "
-                "'urgent': False, 'text': sys.argv[1] + str(i)})\n")
-        senders = [self.module(line, s) for s in "xyz"]
-        got = []
-        while any(p.poll() is None for p in senders):
-            got += self.shown()
-        got += self.shown()
-        self.assertEqual([p.returncode for p in senders], [0, 0, 0])
-        self.assertEqual(sorted(t for _, t in got), sorted(f"{s}{i}" for s in "xyz" for i in range(60)))
-        self.assertEqual([int(n) for n, _ in got], list(range(301, 481)))
-        self.assertEqual(sorted(r["n"] for r in self.archived()), list(range(1, 481)))
+        self.fill([20, 2])
+        tidies = self.module("real = m.replace_file\ndef slow(*a):\n    m.time.sleep(5)\n    real(*a)\nm.replace_file = slow\nm.tidy('boss')")
+        self.world.sleep(1)
+        senders = [self.begin("send", "--to", "boss", "--from", "a", text) for text in ("m3", "m4", "m5")]
+        self.assertEqual([p.wait() for p in (tidies, *senders)], [0] * 4)
+        self.assertEqual((sorted(self.texts()), sorted(n for n, _ in self.shown())), (["m2", "m3", "m4", "m5"], ["3", "4", "5"]))
 
     def test_a_look_does_not_read_the_old_rows(self):
         self.fill([1] * 5000)

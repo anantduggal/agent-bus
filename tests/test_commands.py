@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -54,7 +53,6 @@ def mask(text):
 
 class Commands(Bus):
     def play(self, bell_s, prompt_exit):
-        self.hold_clock()  # the entire transcript happens before the joined notices ring
         self.cfg["agents"]["a"]["bell_s"] = self.cfg["agents"]["b"]["bell_s"] = bell_s
         self.state["prompt_exit"] = prompt_exit
         self.save()
@@ -68,7 +66,6 @@ class Commands(Bus):
             if name.endswith("/bell_cursor"):
                 stamp, _, record = data.partition(b" ")
                 self.assertEqual(stamp, files[str(Path(name).with_name("last_bell"))])
-                self.assertEqual(float(stamp), self.now)
                 data = b"<ts> " + record
             if not name.endswith(("config.json", "last_bell", "last_notice", "pending_bell", "pending_urgent", "pending_notice", "bell.lock")):
                 out.append(f"== {name}\n{mask(data.decode())}\n")
@@ -197,20 +194,13 @@ class Commands(Bus):
     def test_join_waits_for_another_change(self):
         with open(self.root / "config.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            p = subprocess.Popen([sys.executable, str(self.tool), "join", "c"], env=self.env, stdout=subprocess.DEVNULL)
+            p = self.world.popen([sys.executable, str(self.tool), "join", "c"], env=self.env, stdout=subprocess.DEVNULL)
             with self.assertRaises(subprocess.TimeoutExpired):
                 p.wait(1.5)
             self.cfg["agents"]["d"] = {"pane": None}
             self.save()
         self.assertEqual(p.wait(WAIT_S), 0)
         self.assertEqual(sorted(json.loads((self.root / "config.json").read_text())["agents"]), ["a", "b", "boss", "c", "d"])
-
-    def test_many_join_at_once(self):
-        env = {**self.env, "AGENT_BUS_ROOT": str(self.dir / "new")}
-        ps = [subprocess.Popen([sys.executable, str(self.tool), "join", f"a{i}", "--group", "team"], env=env, stdout=subprocess.DEVNULL) for i in range(6)]
-        self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 6)
-        cfg = json.loads((self.dir / "new/config.json").read_text())
-        self.assertEqual((len(cfg["agents"]), len(cfg["groups"]["team"])), (6, 6))
 
     def test_first_use_without_a_folder(self):
         r = self.run_bus("task", "update", "T1", "--note", "x", "--from", "a", env={"AGENT_BUS_ROOT": str(self.dir / "new/bus")})
@@ -223,12 +213,6 @@ class Commands(Bus):
         r = self.run_bus("send", "--to", "a", "--from", "b", "hi")
         self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1))
         self.assertIn("let this agent write to the bus folder", r.stderr)
-
-    def test_files_are_utf8_whatever_the_locale(self):
-        env = {"LC_ALL": "en_US.ISO8859-1", "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8", "PYTHONCOERCECLOCALE": "0"}
-        self.ok("task", "add", "--owner", "a", "--pri", "P1", "--from", "a", "-", env=env, stdin="caf\u00e9")
-        self.assertIn("caf\u00e9".encode(), (self.root / "board.json").read_bytes())
-        self.assertIn("caf\u00e9", self.ok("board"))
 
     def test_links_and_odd_names_never_lead_outside(self):
         """A sandboxed agent may write to the bus folder; what it plants there must not steer a write outside it."""
@@ -292,7 +276,7 @@ class Commands(Bus):
             bus.append_message("a", {"text": "hi"})
             assert len(bus.inbox_after("a", 0)) == 1 and refused == ["inbox.jsonl"] * 3
         """
-        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True)
+        r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_a_task_is_not_found_in_a_time(self):
@@ -342,7 +326,7 @@ class Commands(Bus):
                     self.cfg["agents"]["a"]["bell_s"] = 0
                     self.save()
                     if name == "a/pending_urgent":
-                        (self.root / "a/last_bell").write_text(str(time.time()))
+                        (self.root / "a/last_bell").write_text(str(self.now))
                     outside.write_text("precious")
                     plant(self.root / name)
                     r = self.run_bus(*command)

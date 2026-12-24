@@ -2,7 +2,6 @@
 import json
 import subprocess
 import sys
-import time
 import unittest
 
 from harness import WAIT_S, agent, cases
@@ -127,7 +126,8 @@ class Dialogs(Asking):
 
     def test_two_answers_at_once_press_one_key(self):
         self.sits_on(QUESTION, "input needed")
-        both = [subprocess.Popen([sys.executable, "-B", str(self.tool), "answer", "Q1", "--from", "boss", c], env=self.env, stdout=subprocess.PIPE,
+        self.state["takes"] = {"pane send-keys": 1}
+        both = [self.world.popen([sys.executable, "-B", str(self.tool), "answer", "Q1", "--from", "boss", c], env=self.env, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True) for c in ("blue", "red")]
         for p in both:
             p.communicate(timeout=WAIT_S)
@@ -139,14 +139,14 @@ class Dialogs(Asking):
         everything = json.loads(self.local().read_text())
         question = everything[str(self.root.resolve())]["Q1"]
         for ago, code in ((5, 1), (61, 0), (-999, 0)):
-            question["closing"] = time.time() - ago
+            question["closing"] = self.now - ago
             self.local().write_text(json.dumps(everything))
             self.assertEqual(self.run_bus("answer", "Q1", "--from", "boss", "blue").returncode, code)
             self.sits_on(QUESTION, "input needed")
 
     def closing(self, ago):
         everything = json.loads(self.local().read_text())
-        everything[str(self.root.resolve())]["Q1"].update(closing=time.time() - ago, answering="boss")
+        everything[str(self.root.resolve())]["Q1"].update(closing=self.now - ago, answering="boss")
         self.local().write_text(json.dumps(everything))
         self.state["agents"][0]["agent_status"] = "idle"
         self.save()

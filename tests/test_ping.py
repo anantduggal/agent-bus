@@ -1,6 +1,5 @@
 """The world starts with every condition holding, so exactly one ping goes out. Each skip test breaks one condition only."""
 import json
-import os
 import sys
 import time
 import unittest
@@ -41,7 +40,7 @@ class Ping(Bus):
         return m
 
     def idle_for(self, s):
-        self.memory(stretch=["w1:p1", "sid-a", 5], idle_since=time.time() - s)
+        self.memory(stretch=["w1:p1", "sid-a", 5], idle_since=self.now - s)
 
     def later(self, s):
         """Move the pinger's clock on by s seconds."""
@@ -163,7 +162,7 @@ class Ping(Bus):
         self.skipped("Herdr cannot be reached")
 
     def test_recent_bell(self):
-        (self.root / "a/last_bell").write_text(str(time.time() - 30))
+        (self.root / "a/last_bell").write_text(str(self.now - 30))
         self.skipped("bell rang less than")
 
     def test_backoff_then_creator_once(self):
@@ -282,7 +281,7 @@ class Ping(Bus):
         self.assertIn("FAILED: ", self.ping_log.read_text())
         self.assertEqual(len(self.bells()), 1)
         beat = json.loads(heartbeat.read_text())
-        heartbeat.write_text(json.dumps({**beat, "at": time.time() - 600}))
+        heartbeat.write_text(json.dumps({**beat, "at": self.now - 600}))
         self.assertIn("NOT RUNNING (last pass 10 min ago", self.ok("now"))
 
 

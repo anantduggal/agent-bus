@@ -1,11 +1,10 @@
 """Stories of a session over time, told by the file that its program keeps: the clock is moved on, and the pinger looks. The rows have the
 shape of real failed requests of Codex and of Claude Code."""
 import json
-import signal
-import subprocess
 import time
 
 from harness import Bus, cases
+from world import Held
 
 ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
 
@@ -13,7 +12,6 @@ ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # b
 class Silence(Bus):
     def setUp(self):
         super().setUp()
-        self.hold_clock()
         self.start, self.seq, self.out = self.now, 5, []
         self.ok("join", "boss", "--leads", "g")
         self.session()
@@ -295,28 +293,20 @@ class Silence(Bus):
     def test_no_command_runs_in_a_turn_that_is_complete_codex(self):
         self.is_over("task_complete")
 
-    def holds(self, how):
-        """A process that has the file of the session open."""
-        with open(self.chat, how) as chat:
-            p = subprocess.Popen(["/bin/sleep", "600"], stdin=chat)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        return p
-
     def stopped(self, program):
         """The same, but the program itself is stopped: nobody will ever read what the command says."""
         self.calls_tools(program)
         if program == "codex":
             self.held.close()
-        p, reader = self.holds("a"), self.holds("r")  # somebody may read along
+        p, reader = Held(self.world, self.chat, True), Held(self.world, self.chat, False)  # somebody may read along
+        self.world.held += [p, reader]
         about = self.dir / "home/.claude/sessions/1.json"
         about.parent.mkdir(parents=True, exist_ok=True)
         about.write_text(json.dumps({"pid": p.pid, "sessionId": ONE, "messagingSocketPath": "x"}))
-        reader.send_signal(signal.SIGSTOP)
+        reader.stopped = True
         self.look(2000)
         self.assertEqual(self.reports(), [], "it runs, whoever else is stopped")
-        reader.send_signal(signal.SIGCONT)
-        p.send_signal(signal.SIGSTOP)
+        reader.stopped, p.stopped = False, True
         self.look(2060)
         self.assertEqual((len(self.reports()), self.task("T1")["owner"]), (1, "boss"))
 
