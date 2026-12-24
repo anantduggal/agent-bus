@@ -590,7 +590,8 @@ def cmd_join(args) -> None:
                 raise
             quiet = f" --quiet-pane {args.quiet_pane}" if args.quiet_pane else ""
             sys.exit(f"{name} is on the bus, but this sandbox may not note its session, so nothing wakes it yet. Run this outside "
-                     f"the sandbox, or ask your user to: {this_command()} join {name} --codex {here}{quiet}")
+                     f"the sandbox, or ask your user to paste it into a terminal window of their own, not into this chat: "
+                     f"{this_command()} join {name} --codex {here}{quiet}")
         if args.quiet_pane not in (None, "none") or not args.quiet_pane and name in read_local("local.json").get("quiet", {}):
             pass  # the last lines say what that means
         elif kind == "codex":
