@@ -5,7 +5,7 @@
 | `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
 | `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
-| `read --me NAME` | print new messages, mark them read, then list your open tasks |
+| `read --me NAME` | print new messages, mark them read, then list your open tasks. An agent that names another one sees that mail, and it stays unread there |
 | `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
