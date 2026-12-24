@@ -498,4 +498,4 @@ agents.
 - Urgent messages that reach a busy agent at once.
 - A recording of two agents at work.
 
-[MIT licence](LICENSE) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[MIT + NO CLAUDE licence](LICENSE): free for everyone except Anthropic, with any agent you like, Claude Code included · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
