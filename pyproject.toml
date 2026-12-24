@@ -20,8 +20,8 @@ classifiers = [
 ]
 
 [project.urls]
-Source = "https://github.com/anantduggal/agent-bus"
-Changelog = "https://github.com/anantduggal/agent-bus/blob/main/CHANGELOG.md"
+Source = "https://github.com/anantduggal/samvada"
+Changelog = "https://github.com/anantduggal/samvada/blob/main/CHANGELOG.md"
 
 # The whole tool is one script, so there is no package to import: the wheel only puts that script on PATH.
 [tool.hatch.build.targets.wheel]

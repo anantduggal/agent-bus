@@ -3,7 +3,7 @@
 # It uses no sudo, changes no shell settings, and never replaces a file that is not agent-bus.
 set -eu
 
-url=https://raw.githubusercontent.com/anantduggal/agent-bus/main/agent-bus
+url=https://raw.githubusercontent.com/anantduggal/samvada/main/agent-bus
 
 fail() {
   echo "agent-bus was not installed: $1" >&2

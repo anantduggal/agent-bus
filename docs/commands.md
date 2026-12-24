@@ -1,0 +1,30 @@
+# Commands
+
+| Command | What it does |
+|---|---|
+| `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
+| `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session |
+| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
+| `read --me NAME` | print new messages, mark them read, then list your open tasks |
+| `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
+| `peek --me NAME` | count new messages without marking them |
+| `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
+| `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
+| `task update T9 --with T4`, `task update T9 --with none` | the two tasks are one problem: their owners are told about each other, and hear when the other's task changes; `none` takes T9 out again |
+| `task add --files shop/src/cart.py`, `task update T4 --files none` | which files a task holds while it is open; `none` lets go of them |
+| `who`, `who path:shop/src/cart.py`, `send --to path:shop/src/cart.py "text"` | the agents, and who holds what; who holds one file or folder; write to that agent |
+| `subscribe T4`, `publish topic:release "text"` | hear when a task changes, or when someone publishes to a topic or a path; tell everyone who follows that topic or path |
+| `ask --to NAME "question"`, `answer Q1 "text"`, `question` | ask for a decision, answer it, and list what is still open; in Herdr, `answer` also closes a question on a Claude Code agent's screen |
+| `wait --me NAME` | return when new mail misses the session. Quiet sends, broadcasts and task assignments leave the wait running |
+| `board` | open questions, then tasks to do, most important first, then blocked and just finished ones; each with its latest change or note |
+| `now` | one row per agent: unread mail and main task; also the state of a registered session or Herdr pane |
+| `graph` | who messaged whom in the last 24 hours, how often, and each agent's tasks |
+| `ping --to NAME --watch 60` | keep running: ring for mail that Codex sends from its sandbox, and remind idle agents of their main task |
+| `help`, `help COMMAND` | the guide, or one command with examples |
+
+`--from` and `--me` can be left out in a session that ran `join NAME --here`, in a non-Codex agent’s Herdr pane, and where
+`AGENT_BUS_NAME` is set. When you type a command in a terminal of your own, you are `you`: `agent-bus send --to lead "ship it"`
+comes from you, and `agent-bus read` shows what the agents send back. A program of another kind that gives its commands a terminal
+counts as you, too: set `AGENT_BUS_NAME` there. `AGENT_BUS_ROOT` moves the bus to another folder.
+
+[Back to the front page](../README.md)

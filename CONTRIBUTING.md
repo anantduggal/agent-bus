@@ -8,8 +8,8 @@ shape before you spend time on it.
 There is nothing to install. The tool is one file, `agent-bus`, and it uses only the Python standard library.
 
 ```bash
-git clone https://github.com/anantduggal/agent-bus.git
-cd agent-bus
+git clone https://github.com/anantduggal/samvada.git
+cd samvada
 python3 tests/run.py
 ```
 

@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- The project is called Samvada, from the Sanskrit for conversation, and lives at github.com/anantduggal/samvada; old links lead there. The command, its files and your settings stay `agent-bus`. The front page is short now, and what was on it stands in five pages under `docs/`.
 - The licence is MIT + NO CLAUDE (MITNC-1.0) now: free for everyone except Anthropic. You can use agent-bus with any agent you like, Claude Code included. What was published before this change stays under MIT.
 - `ping --watch` can remind registered Claude Code and Codex sessions and hand a silent or closed session’s work to a group lead without Herdr. Claude Code keeps receiving messages and reminders after `/clear`.
 - On the shared Codex server, a working chat can see new mail at its next step, even during a long turn.
@@ -19,7 +20,7 @@ Every change since the first public version, newest first, with its pull request
 - `who` and `now` use each Codex chat’s own activity. A command in another window or a turn interrupted by a restart no longer makes an idle chat look busy ([#44](https://github.com/anantduggal/agent-bus/pull/44)).
 - `now` and `who` show the activity of registered Claude Code and Codex sessions without Herdr, including when a verified session closes ([#43](https://github.com/anantduggal/agent-bus/pull/43)).
 - `task add --no-bell` leaves the assignment for the next read without ending a wait or ringing a delayed bell ([#42](https://github.com/anantduggal/agent-bus/pull/42)).
-- The README says at the top what agent-bus is for: Claude Code together with Codex and other agents, and one task list. Whoever runs only Claude Code is told that its sessions can message each other by themselves. In the first steps the agents are called `claude` and `codex`, so that "ask codex" finds it ([#41](https://github.com/anantduggal/agent-bus/pull/41)).
+- The README says at the top what agent-bus is for: Claude Code together with Codex and other agents, and one task list. In the first steps the agents are called `claude` and `codex`, so that "ask codex" finds it ([#41](https://github.com/anantduggal/agent-bus/pull/41)).
 - `send --no-bell` and `broadcast --no-bell` leave mail for the next read. A quiet receipt no longer ends a running `wait` or rings a delayed bell ([#38](https://github.com/anantduggal/agent-bus/pull/38)).
 - Task and publish notices check for earlier delivery only in mail that arrived since the notice was saved. A long history of read mail no longer slows down that check ([#37](https://github.com/anantduggal/agent-bus/pull/37)).
 - After an upgrade, an idle agent's work reaches the lead after three unanswered reminders even if the old version never recorded when the agent went idle ([#36](https://github.com/anantduggal/agent-bus/pull/36)).
