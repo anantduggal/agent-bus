@@ -91,6 +91,93 @@ class SessionBus(unittest.TestCase):
 
 
 class Activity(SessionBus):
+    def resume_quiet_chat(self, quiet_name, status, sid, kind="codex"):
+        self.command("join", "lead", "--leads", "team")
+        self.command("join", "c", "--pane", "w1:p2", "--group", "team")
+        row = dict(agent=kind, pane_id="w1:p1", agent_session={"agent": kind, "value": sid})
+        panes, reads = [row], []
+
+        def herdr(*args):
+            if args == ("agent", "list"):
+                return Mock(stdout=json.dumps({"result": {"agents": panes}}))
+            if args == ("pane", "get", "w1:p2"):
+                return Mock(returncode=0, stdout=json.dumps({"result": {"pane": row}}))
+            self.assertEqual(args[:3], ("pane", "read", "w1:p2"))
+            reads.append(args[2])
+            if status == "idle":
+                if kind == "claude":
+                    return Mock(returncode=0, stdout="text\n────\n❯ \n────\n")
+                return Mock(returncode=0, stdout="text\n\n› \x1b[2mAsk Codex\x1b[0m\n\n  model\n")
+            return Mock(stdout="Allow this command?\n$ echo example\n› 1. Yes\n2. No\nEsc to cancel")
+
+        self.bus["ask_herdr"] = herdr
+        said = self.command("join", quiet_name, "--quiet-pane", "w1:p1")
+        watcher = self.bus["StuckWatch"]("c")
+        panes.clear()
+        watcher.look()
+        row.update(pane_id="w1:p2", agent_status=status, state_change_seq=7)
+        panes.append(row)
+        return row, reads, watcher, said
+
+    def check_quiet_dialog(self, quiet_name, sid, kind="codex"):
+        _, reads, watcher, said = self.resume_quiet_chat(quiet_name, "blocked", sid, kind)
+        for _ in range(2):
+            watcher.look()
+        self.assertEqual(self.bus["unread"]("lead"), [])
+        self.assertEqual((reads, self.bus["open_questions"]()), ([], []))
+        self.assertIn("nor where its session moves", said)
+
+        self.command("join", quiet_name, "--quiet-pane", "none")
+        for _ in range(2):
+            watcher.look()
+        message, = self.bus["unread"]("lead")
+        self.assertIn("Allow this command?", message["text"])
+
+    def test_a_quiet_codex_dialog_stays_private_after_resume_in_another_pane(self):
+        self.check_quiet_dialog("b", CODEX)
+
+    def test_the_lead_can_make_another_chats_dialog_private(self):
+        self.check_quiet_dialog("lead", CODEX.replace("2", "3"))
+
+    def check_quiet_mail(self, kind):
+        row, reads, _, _ = self.resume_quiet_chat("lead", "idle", CODEX.replace("2", "3"), kind)
+        self.bus["defer_bell"] = Mock()
+        self.bus["last_bell"] = lambda name: 0
+        with patch("subprocess.run", return_value=Mock(returncode=0)) as prompt:
+            for flags in ((), ("--urgent",)):
+                with self.subTest(flags=flags):
+                    prompt.reset_mock()
+                    self.command("send", "--to", "c", "--from", "a", *flags, "hello")
+                    prompt.assert_not_called()
+                    self.assertEqual(reads, [])
+            prompt.reset_mock()
+            row["agent_session"]["value"] = CODEX.replace("2", "4")
+            self.command("bell", "--to", "c")
+            prompt.assert_called_once()
+            self.assertEqual(prompt.call_args.args[0][:4], ["herdr", "agent", "prompt", "w1:p2"])
+            row["agent_session"]["value"] = CODEX.replace("2", "3")
+            self.command("join", "lead", "--quiet-pane", "none")
+            for flags in ((), ("--urgent",)):
+                prompt.reset_mock()
+                self.command("send", "--to", "c", "--from", "a", *flags, "hello")
+                prompt.assert_called_once()
+
+    def test_a_resumed_quiet_chat_gets_no_typed_mail(self):
+        self.check_quiet_mail("codex")
+
+    def test_a_resumed_quiet_claude_keeps_its_privacy(self):
+        self.check_quiet_mail("claude")
+        self.check_quiet_dialog("lead", CLAUDE.replace("1", "3"), "claude")
+
+    def test_a_wrong_pane_report_cannot_silence_a_registered_queue(self):
+        self.resume_quiet_chat("lead", "idle", CODEX)
+        self.bus["defer_bell"] = Mock()
+        self.bus["ring_live"] = Mock(return_value="")
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.command("send", "--to", "b", "--from", "a", "hello")
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
+
     def test_now_and_who_show_the_joined_sessions(self):
         self.assertEqual(self.states(), {"a": "idle", "b": "idle"})
         self.assertNotIn("herdr did not answer", self.command("now"))
