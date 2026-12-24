@@ -1,6 +1,7 @@
 """A private Codex window polls a long-running tool while a message arrives."""
 import contextlib
 import io
+import itertools
 import json
 import shlex
 import sys
@@ -79,6 +80,26 @@ class CodexHook(SessionBus):
         self.assertEqual(step.call_count, 1)
         self.send()
         self.bus["ring_codex"].assert_called_once()
+
+    def test_a_listener_ends_when_codex_is_gone(self):
+        """Codex was closed or crashed in the middle of a command: its log never tells of an end."""
+        self.bus["writers"] = lambda path: []
+        clock = itertools.count(0, 10)
+        with patch("time.monotonic", side_effect=lambda: next(clock)), \
+                patch("time.sleep", side_effect=lambda _: None if step.call_count < 20 else self.fail("it listens for nobody")) as step:
+            self.assertEqual(self.hook(), "")
+
+    def test_a_hook_that_is_ended_while_it_rings_for_others_has_claimed_nothing(self):
+        """Codex gives a hook 30 seconds, and a ring for somebody else can take as long."""
+        self.send()
+        with patch.dict(self.bus, relay_bells=Mock(side_effect=KeyboardInterrupt)), self.assertRaises(KeyboardInterrupt):
+            self.hook("PostToolUse")
+        self.assertIn("1 unread for b", self.hook("PostToolUse", call="two"))
+
+    def test_a_line_queued_before_the_hooks_were_there_comes_alone(self):
+        self.send()
+        with patch.dict(self.bus, codex_queue_has=lambda session, name: True):
+            self.assertEqual(self.hook("PostToolUse"), "", "it comes at the end of the turn")
 
     def test_read_only_other_chat_and_quiet_send_get_no_context(self):
         self.send("--no-bell")

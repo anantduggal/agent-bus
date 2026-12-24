@@ -217,6 +217,7 @@ QUEUE_S = 5  # between two lines queued in a Codex session; while one waits ther
 STEER_ORDINARY = True  # Urgent mail always goes into the running turn.
 NOT_FREE = ("a dialog is open", "cannot read its input box", "text in its input box")
 LOOK_AGAIN_S = 600  # after a line was queued: was the mail read?
+WRITER_LOOK_S = 30  # how often the listener of a running command looks whether its Codex is still there
 MARK_LOOK_S = 2  # how often a late bell looks whether another took its place
 BOX_LOOK_S = 10  # check for a cleared draft without spending another bell attempt
 QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once more, not for ever
@@ -4631,6 +4632,8 @@ def hook_mail(name: str, session: str, turn: str, background: bool) -> str:
                         return ""
             except CODEX_ERRORS:
                 return ""
+        elif not note and codex_queue_has(session, name):
+            return ""  # queued before the hooks were there, so nobody can take it back: it comes at the end of the turn
         line = bell_line(name, rows)
         receipt = dict(session=session, cursor=at, hook=True, result="bell given to the Codex hook")
         if background:
@@ -4651,7 +4654,7 @@ def wait_for_tool(name: str, session: str, turn: str, call: str) -> str:
     if not path:
         return ""
     agent_dir(name)
-    checked = None
+    checked, looked = None, time.monotonic()
     listening = False
     with open_file(hook_lock(name, session), "a+") as lock:
         while True:
@@ -4662,6 +4665,11 @@ def wait_for_tool(name: str, session: str, turn: str, call: str) -> str:
             if size != checked and turn_finished(path, turn):
                 break
             checked = size
+            if time.monotonic() - looked >= WRITER_LOOK_S:
+                looked = time.monotonic()
+                with contextlib.suppress(*NO_ANSWER):
+                    if not writers(str(path)):
+                        break  # Codex was closed or crashed, and its log will never tell
             if codex_session(name) != session:
                 break
             if not listening:
@@ -4692,8 +4700,8 @@ def cmd_codex_hook(_args) -> None:
             recent = previous["calls"] if previous.get("turn") == turn else []
             tools[session] = dict(turn=turn, calls=[*recent, call])
         withdraw_read_bell(name)
-        line = hook_mail(name, session, turn, False)
         relay_bells(name)
+        line = hook_mail(name, session, turn, False)  # last: Codex may end the hook while it rings for others, and then nothing is claimed
     elif event == "PreToolUse":
         line = wait_for_tool(name, session, turn, call)
     else:
