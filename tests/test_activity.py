@@ -248,6 +248,31 @@ class Activity(SessionBus):
                     self.command("read", "--me", "b")
                     (self.root / "b/last_bell").write_text("0")
 
+    def test_closed_chat_needs_a_named_pane_for_ordinary_mail(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["defer_bell"] = Mock()
+        calls = []
+        self.bus["ring_codex"] = lambda name, sid, text: calls.append(sid) or ""
+        self.bus["ring_pane"] = lambda name, pane, text: (calls.append(pane) or "", "bell rung")
+        for row, ordinary, urgent in (
+            ({"agent": "claude", "name": None}, CODEX, "w1:p2"),
+            ({"agent": "codex", "name": None}, CODEX, "w1:p2"),
+            ({"agent": "other"}, CODEX, "w1:p2"),
+            ({"agent": "claude", "name": "b"}, "w1:p2", "w1:p2"),
+            ({"agent": "codex", "name": "b"}, "w1:p2", "w1:p2"),
+            ({"agent": "codex", "name": "c"}, CODEX, CODEX),
+            ({"agent": None}, CODEX, CODEX),
+        ):
+            self.bus["herdr_agents"] = Mock(return_value={"w1:p2": row})
+            for flags, expected in (((), ordinary), (("--urgent",), urgent)):
+                with self.subTest(row=row, flags=flags):
+                    calls.clear()
+                    self.command("send", "--to", "b", "--from", "a", *flags, "hello")
+                    self.command("read", "--me", "b")
+                    (self.root / "b/last_bell").write_text("0")
+                    self.assertEqual(calls, [expected])
+
     def test_closed_chat_leaves_a_busy_box_with_its_agent(self):
         self.command("join", "b", "--pane", "w1:p2")
         self.bus["writers"] = lambda path: []
