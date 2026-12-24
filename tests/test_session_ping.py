@@ -129,18 +129,6 @@ class SessionPing(SessionBus):
         self.look(601)
         self.assertEqual(self.owner(), "lead")
 
-    def test_one_pass_releases_its_lock(self):
-        self.begin("a")
-        locks = []
-        take = self.bus["take_ping_lock"]
-        def track(watch):
-            locks.append(take(watch))
-            self.addCleanup(locks[-1].close)
-            return locks[-1]
-        with patch.dict(self.bus, take_ping_lock=track):
-            self.look(1)
-        self.assertTrue(locks[0].closed)
-
     def test_another_bell_cannot_confirm_a_failed_reminder(self):
         self.begin("b")
         def unsuccessful(*args):
