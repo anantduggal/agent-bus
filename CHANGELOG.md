@@ -4,6 +4,7 @@ Every change since the first public version, newest first, with its pull request
 
 ## Unreleased
 
+- Close your Claude Code and Codex windows and open them again: each agent has its name back and wakes for mail, and you paste nothing. It also works for a chat that you resume, after `/clear`, and with several agents in one folder. The text for `CLAUDE.md` and `AGENTS.md` in the README is now the same for every agent ([#59](https://github.com/anantduggal/samvada/pull/59)).
 - One mistyped name no longer takes another agent's mail. An agent that runs `read --me` or `read --group --me` with somebody else's name sees that mail, and it stays unread there. To mark it on purpose, put `AGENT_BUS_NAME=NAME` in front ([#58](https://github.com/anantduggal/samvada/pull/58)).
 - `send --urgent` reaches a Claude Code agent in a Herdr pane during a long command. The bell is typed at once when the input box is free, and Claude Code then moves most commands to the background, where they run on. A commit, a push or another change in git it often leaves in front ([#56](https://github.com/anantduggal/samvada/pull/56)).
 - Optional Codex hooks can deliver a prompt during a long tool call and ring for mail sent from a sandbox. Review both entries with `agent-bus codex-hooks` before installing them ([#55](https://github.com/anantduggal/samvada/pull/55)).

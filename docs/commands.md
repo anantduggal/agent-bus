@@ -3,7 +3,8 @@
 | Command | What it does |
 |---|---|
 | `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
-| `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session |
+| `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session, and later [the one that follows it](delivery.md#closing-and-opening-again) in that folder |
+| `join none --here` | this chat has no name, and gets none by itself |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks. An agent that names another one sees that mail, and it stays unread there |
 | `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
@@ -24,7 +25,8 @@
 
 `--from` and `--me` can be left out in a session that ran `join NAME --here`, in a non-Codex agent’s Herdr pane, and where
 `AGENT_BUS_NAME` is set. When you type a command in a terminal of your own, you are `you`: `agent-bus send --to lead "ship it"`
-comes from you, and `agent-bus read` shows what the agents send back. A program of another kind that gives its commands a terminal
+comes from you, and `agent-bus read` shows what the agents send back. A session that signs with a name no agent has, such as
+`--from ci`, sends under its own, with that one in front of the text, so an answer arrives. A program of another kind that gives its commands a terminal
 counts as you, too: set `AGENT_BUS_NAME` there. `AGENT_BUS_ROOT` moves the bus to another folder.
 
 [Back to the front page](../README.md)

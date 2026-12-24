@@ -513,6 +513,14 @@ def cmd_join(args) -> None:
                  f"In Claude Code, run: env -u CODEX_THREAD_ID {this_command()} join {name} --here")
     if args.here and not claude and not codex:
         sys.exit("--here is for an agent to run inside its own Claude Code or Codex session, and this is none")
+    if args.here and name == "none":
+        with local_change("local.json") as local:
+            give_up(local, claude or codex)
+            running = claude_sessions()
+            local["nameless"] = {sid: about for sid, about in local.get("nameless", {}).items() if still_open(sid, running)}
+            local["nameless"][claude or codex] = {"since": utc()}
+        print("this chat has no name on agent-bus now, and gets none by itself")
+        return
     if args.codex and not SESSION_ID.fullmatch(args.codex):
         sys.exit(f"{args.codex!r} is not the id of a Codex session (in it: echo $CODEX_THREAD_ID)")
     here, kind = (args.codex or claude or codex, "codex" if args.codex or not claude else "here") if args.here or args.codex else ("", "")
@@ -576,18 +584,9 @@ def cmd_join(args) -> None:
                 identity = [here, *mark[:2]]
         try:
             with local_change("local.json") as local:
-                for key in ("here", "codex"):  # an agent has one session, and a session one agent
-                    local[key] = {agent: session for agent, session in local.get(key, {}).items() if session != here and agent != name}
-                local[kind][name] = here
-                known = local.setdefault("process", {})
-                for who in list(known):
-                    same_window = identity and who != name and known[who][1:] == identity[1:]
-                    if same_window:
-                        local["here"].pop(who, None)  # the same Claude process joined under a new name after /clear
-                    if same_window or who == name or known[who][0] == here:
-                        del known[who]
-                if identity:
-                    known[name] = identity
+                take_name(local, kind, name, here, identity)
+                local.get("back", {}).pop(name, None)
+                local.get("nameless", {}).pop(here, None)
         except PermissionError:  # Codex' sandbox
             if kind == "here":
                 raise
@@ -602,7 +601,7 @@ def cmd_join(args) -> None:
                   if any(CODEX.glob(f"sessions/*/*/*/*{here}.jsonl")) else "CHECK: Codex shows no session with this id, so mail may not wake it")
             print(f"For mail during long commands in a private window, review {this_command()} codex-hooks and install with --install.")
         else:
-            print(f"messages go straight into this Claude session, also without Herdr. After a restart: {this_command()} join {name} --here"
+            print(f"messages go straight into this Claude session, also without Herdr"
                   if here in claude_sessions() else "CHECK: Claude Code shows no running session with this id, so messages will not reach it")
             print(f"NOW start this in the background, for mail from Codex, whose sandbox keeps it out of here: {this_command()} wait --me {name}\n"
                   "when it ends: read your mail, do what it asks, start it again")
@@ -630,6 +629,36 @@ def cmd_join(args) -> None:
              "bells are put into its session" if registered(name) else "no pane, so no bells")
     print(f"{name} {'joined' if new else 'is updated'}: {bells}")
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
+
+
+def give_up(local: dict, here: str, but: str = "") -> None:
+    """A name that this chat got back by itself is free again, for the next one."""
+    for key in ("here", "codex"):
+        for name, session in list(local.get(key, {}).items()):
+            if session == here and name != but:
+                before = local.get("back", {}).pop(name, {}).get("before")
+                local.get("process", {}).pop(name, None)
+                if before:
+                    local[key][name] = before
+                else:
+                    del local[key][name]
+
+
+def take_name(local: dict, kind: str, name: str, here: str, identity: list | None) -> None:
+    """Note that this chat is that agent: an agent has one session, and a session one agent."""
+    give_up(local, here, but=name)
+    for key in ("here", "codex"):
+        local[key] = {agent: session for agent, session in local.get(key, {}).items() if agent != name}
+    local[kind][name] = here
+    known = local.setdefault("process", {})
+    for who in list(known):
+        same_window = identity and who != name and known[who][1:] == identity[1:]
+        if same_window:
+            local["here"].pop(who, None)  # the same Claude process joined under a new name after /clear
+        if same_window or who == name:
+            del known[who]
+    if identity:
+        known[name] = identity
 
 
 def sessions_here() -> tuple[str, str]:
@@ -701,6 +730,17 @@ def stranger_to(name: str) -> str:
             return ""
         me = agent_here()
     return "" if me in ("", *owners) else me
+
+
+def who_signs(name: str | None) -> tuple[str, str]:
+    """(who says this, who sends it). Nobody can answer a name that no agent has, so then the chat sends it under its own, if the bus
+    knows it. A script in its shell may sign like that: the agent did not say it itself, so it hears of it like everybody else."""
+    me = who_am_i(name)
+    with contextlib.suppress(OSError, ValueError):  # a damaged config stops only what needs it
+        if me not in config()["agents"] and me != PERSON and (known := agent_here()):
+            print(f"there is no agent {me!r} here: this goes out from {known}, the name of this chat", file=sys.stderr)
+            return me, known
+    return me, me
 
 
 def known_agent(name: str) -> str:
@@ -1150,6 +1190,7 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
     """Ring the agent's doorbell if it may ring now; else leave one deferred bell, unless `defer` is False. A shell that
     cannot reach Herdr (Codex's sandbox) leaves the bell to the pinger, unless `relay` is False."""
     agent = config()["agents"].get(name)
+    give_back(to=name)
     if not agent or not (agent.get("pane") or registered(name) or hinted_chat(name)):
         return "no pane configured: no bell"
     if not BELL_NAME.fullmatch(name):
@@ -1298,8 +1339,8 @@ def codex_windows() -> dict[str, int]:
     return {f"{pid} {start.strip()}": process_time(start.strip()) for pid, tty, start in rows if not tty.startswith("?")}
 
 
-def window_chats(call) -> dict[str, float]:
-    """The loaded chats that a person's window opened, and when each was made. Codex also loads some for titles, side questions and subagents."""
+def window_chats(call) -> dict[str, dict]:
+    """The loaded chats that a person's window opened. Codex also loads some for titles, side questions and subagents."""
     found, page = {}, None
     while True:
         reply = call("thread/loaded/list", cursor=page)
@@ -1307,7 +1348,7 @@ def window_chats(call) -> dict[str, float]:
             with contextlib.suppress(CodexRefusal):  # let go meanwhile
                 chat = call("thread/read", threadId=sid)["thread"]
                 if chat["threadSource"] == "user" and chat["originator"] == "codex-tui" and not chat["ephemeral"]:
-                    found[sid] = chat["createdAt"]
+                    found[sid] = chat
         page = reply.get("nextCursor")
         if not page:
             return found
@@ -1333,7 +1374,7 @@ def may_be_left(call, session: str, held: dict | None) -> dict | None:
         if waited:
             proven = [*proven, session]
         elif session not in proven:
-            made = sorted(chats.values(), reverse=True)
+            made = sorted((chat["createdAt"] for chat in chats.values()), reverse=True)
             for opened in sorted((at for at in windows.values() if now - at < LEFT_S), reverse=True):
                 if made and made[0] >= opened:
                     made.pop(0)  # one window for one chat
@@ -1603,6 +1644,12 @@ def ring_session(name: str, text: str) -> str:
     """The bell of an agent without a pane: one line in the session it registered. Return "", or why not."""
     about, why = session_of(name)
     if not about:
+        if why and sessions_here()[1]:
+            try:
+                with local_change("local.json"):
+                    pass
+            except PermissionError:  # Codex' sandbox: who stands outside can find the chat that follows, and ring it
+                return BARRED
         return why or "no session to put it in"
     try:
         put_line(about, text)
@@ -1887,7 +1934,7 @@ def claude_recipient(name: str, running: dict) -> tuple[str, str]:
             if at and herdr[at].get("name") not in (None, name):  # renamed there since it registered
                 return "", f"Herdr calls the session it registered {herdr[at]['name']}"
             return ("" if person_chats_in(quiet_panes(), at, session) else session), ""
-    return "", f"the session it registered has ended, it should run {this_command()} join {name} --here again" if own is not None else ""
+    return "", f"the session it registered has ended, the next one in that folder gets its name and hears of this" if own is not None else ""
 
 
 def session_of(name: str) -> tuple[dict | None, str]:
@@ -1990,6 +2037,184 @@ def codex_session(name: str, *, for_bell: bool = True) -> str:
     if name in read_local("local.json").get("quiet", {}) or person_chats_in(quiet_panes(), pane or "", sid):
         return ""
     return sid
+
+
+# ---- a chat that is opened again -------------------------------------------------------------------------------------
+
+def window_of(session: str) -> list[str]:
+    """The chats that a Claude Code window had from this one on, in turn: on /clear it begins a new one, whose log says at its top
+    which one it comes from."""
+    line, came, log = [session], {}, chat_file(session)
+    if log:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            began = next((seconds(f"{row['timestamp'][:19]}Z") for row in map(json.loads, f) if "timestamp" in row), 0)
+        with os.scandir(log.parent) as logs:  # a folder can have thousands: those that ended before are only looked at from outside
+            later = sorted(Path(each.path) for each in logs if each.name.endswith(".jsonl") and each.stat().st_mtime >= began)
+        for path in later:
+            with open(path, "rb") as f:
+                top = f.read(4096).split(b"\n")
+            for row in top:
+                if b'"derived-from"' in row:
+                    with contextlib.suppress(ValueError, LookupError, TypeError, AttributeError, StopIteration):
+                        came[path.stem] = next(x["id"] for x in json.loads(row)["sessions"] if x["via"] in ("clear", "compact"))
+    for at in line:
+        line += [sid for sid, before in came.items() if before == at and sid not in line]
+    return line
+
+
+def still_open(chat: str, running: dict) -> bool:
+    """Whether this chat has a window, of whichever program; also after /clear, and where that cannot be seen."""
+    if chat_file(chat):
+        return any(sid in running for sid in window_of(chat))
+    with contextlib.suppress(*NO_ANSWER):
+        return chat_writer(session_file("codex", chat)) is not None
+    return True
+
+
+def folder_and_end(kind: str, chats: list[str], running: dict) -> tuple[str, float]:
+    """Where these chats were opened, and when the last of them ended. Claude Code writes when its window closes, whichever way, Codex
+    when a turn ends. Without a log nobody knows."""
+    logs = {sid: log for sid in chats if (log := session_file("claude" if kind == "here" else "codex", sid))}
+    if not logs:
+        raise ValueError
+    with open(next(iter(logs.values())), encoding="utf-8", errors="replace") as f:
+        folder = next(where for row in map(json.loads, f) if (where := row.get("cwd") or (row.get("payload") or {}).get("cwd")))
+    return folder, max((log.stat().st_mtime for sid, log in logs.items() if sid not in running), default=0)
+
+
+def opened_at(sid: str, running: dict) -> float:
+    return running[sid]["startedAt"] / 1000 if sid in running else int(sid.replace("-", "")[:12], 16) / 1000  # Codex: version 7 of these ids
+
+
+def open_chats(kind: str, folders: set[str], since: float, running: dict) -> dict[str, str]:
+    """The chats that a person has open, and in which folder; of Codex those in these folders that were opened after that moment."""
+    found = {}
+    if kind == "here":
+        tree = process_tree()
+        for sid, about in running.items():
+            with contextlib.suppress(*NO_ANSWER, IndexError):
+                if not about["entrypoint"].startswith("sdk") and claude_activity("", about, tree):  # not claude -p
+                    found[sid] = about["cwd"]
+        return found
+    with contextlib.suppress(*CODEX_ERRORS), codex_link() as call:  # it knows a chat before its first turn; a private window shows none
+        found = {sid: chat["cwd"] for sid, chat in window_chats(call).items() if chat["cwd"] in folders}
+    for log in (log for day in CODEX.glob("sessions/*/*/*") if day.stat().st_mtime >= since for log in day.glob("*.jsonl")):
+        with contextlib.suppress(*NO_ANSWER):
+            sid = log.stem[-36:]
+            with open(log, encoding="utf-8") as f:
+                about = json.loads(f.readline())["payload"]
+            if sid not in found and SESSION_ID.fullmatch(sid) and about["cwd"] in folders and about["originator"] == "codex-tui" \
+                    and about["thread_source"] == "user" and chat_writer(log) is not None:
+                found[sid] = about["cwd"]
+    return found
+
+
+def successors(local: dict, me: str = "") -> tuple[list[tuple[str, str, str]], list[str]]:
+    """The names whose chats have ended, for the chats that are open now: ([(kind, name, chat)], names to choose from).
+
+    The same chat, opened again, is itself. Else a name goes to the next chat of that program that a person opened in the same folder
+    after the old one had ended; of several names the one used last to the one opened first. In Herdr it stays with its pane. The chat
+    that runs this command is awake: it takes the name that it says (`me`) or the only one, and otherwise chooses."""
+    given, choice, running, agents = [], [], claude_sessions(), config()["agents"]
+    herdr = functools.cache(lambda: herdr_agents() or {})
+
+    def stays(name: str, sid: str) -> bool:
+        pane = next((p for p, a in herdr().items() if sid in ((a.get("agent_session") or {}).get("value"), a.get("silence_session"))), None)
+        return agents[name].get("pane") == pane or pane is not None and herdr()[pane].get("name") == name
+
+    for kind, own in zip(("here", "codex"), sessions_here()):
+        noted = {name: sid for name, sid in local.get(kind, {}).items() if name in agents and name not in local.get("quiet", {})}
+        held = joined_claude(local, running) if kind == "here" else noted
+        taken, free = set(held.values()), {}
+        for name, was in noted.items():
+            with contextlib.suppress(*NO_ANSWER, StopIteration):  # not known: it stays as it is
+                if held[name] in running or kind == "codex" and chat_writer(session_file("codex", was)) is not None:
+                    continue
+                chats = window_of(was) if kind == "here" else [was]
+                folder, end = folder_and_end(kind, chats, running)
+                if again := next((sid for sid in reversed(chats) if sid in running and sid not in taken and opened_at(sid, running) >= end), None):
+                    given.append((kind, name, again))
+                    taken.add(again)
+                else:
+                    free[name] = folder, end
+        if not free:
+            continue
+        taken.update(sid for wish in local.get("nameless", {}) for sid in (window_of(wish) if kind == "here" else [wish]))
+        try:
+            chats = open_chats(kind, {folder for folder, _ in free.values()}, min(end for _, end in free.values()), running)
+        except NO_ANSWER:  # a sandbox hides the processes
+            continue
+        for sid in sorted(chats.keys() - taken, key=lambda sid: (sid != own, opened_at(sid, running))):
+            fits = sorted(((end, name) for name, (folder, end) in free.items() if folder == chats[sid] and stays(name, sid)), reverse=True)
+            names, later = [name for _, name in fits], [name for end, name in fits if end <= opened_at(sid, running)]
+            if sid == own and (me or len(names) != 1):
+                choice += [] if me else names
+                later = [me] if me in names else []
+            elif sid == own and not later:
+                choice += names
+            if later:
+                given.append((kind, later[0], sid))
+                del free[later[0]]
+    return given, choice
+
+
+def give_back(me: str = "", to: str = "") -> list[str]:
+    """Give the names of ended chats to the chats that follow them, if `to` is no agent whose chat is open. Nobody is rung for mail that
+    waited: it was for the chat before. Returns the names among which the chat that runs this command has to choose."""
+    local = read_local("local.json")
+    if to and to not in local.get("codex", {}) and (to not in local.get("here", {}) or joined_claude(local, running := claude_sessions())[to] in running):
+        return []
+    given, choice = successors(local, me)
+    if given:
+        try:
+            with local_change("local.json") as local:
+                given, choice = successors(local, me)
+                running = claude_sessions()
+                for kind, name, sid in given:
+                    about, before = running.get(sid), local[kind][name]
+                    take_name(local, kind, name, sid, [sid, about["pid"], " ".join(about["procStart"].split())] if about else None)
+                    local.setdefault("back", {})[name] = {"before": before, "opened": utc(opened_at(sid, running))}
+        except PermissionError:  # Codex' sandbox: it can know its name, and whoever writes to it from outside notes it
+            return [name for _, name, sid in given if sid in sessions_here()]
+    return choice
+
+
+def new_here(name: str) -> str:
+    """When the chat was opened that got this name back, until it has run agent-bus once; else ""."""
+    opened = read_local("local.json").get("back", {}).get(name, {}).get("opened", "")
+    return "" if read_file(agent_path(name) / "greeted") == opened else opened
+
+
+def greet(args) -> None:
+    """At its first command, whatever that is, a chat hears once that it has its name again, or which names are free."""
+    around, local = [sid for sid in sessions_here() if sid], read_local("local.json")
+    noted = {sid: name for key in ("here", "codex") for name, sid in local.get(key, {}).items()}
+    if not noted or not around or args.run in (cmd_init, cmd_join, cmd_bell, cmd_codex_hook):
+        return
+    if any(agent.get("pane") == os.environ.get("HERDR_PANE_ID", "") and name not in noted.values() for name, agent in config()["agents"].items()):
+        return  # known by its pane, which nothing ends
+    name, free = noted.get(around[0], "") if len(around) == 1 else "", []
+    if not name and not (name := agent_here()):
+        free = give_back(getattr(args, "me", None) or getattr(args, "sender", None) or "")
+        name = agent_here()
+    if args.run is cmd_wait:  # nobody reads what a command in the background says
+        return
+    if name:
+        if not (opened := new_here(name)):
+            return
+        write_file(agent_dir(name) / "greeted", opened)
+        waited = [row for row in unread(name) if row["ts"] < opened]
+        print(f"this chat is {name} on agent-bus now: the one that had the name in this folder has ended.\n"
+              f'answer with: {this_command()} send --to NAME --from {name} "..."', file=sys.stderr)
+        if wait_wakes(name, here=True):
+            print(f"start this in the background NOW, or mail from Codex does not wake you: {this_command()} wait --me {name}", file=sys.stderr)
+        if waited:
+            print(f"{len(waited)} older {'message waits' if len(waited) == 1 else 'messages wait'} since {waited[0]['ts']}, for the chat before you: "
+                  "ask your user before you act on that", file=sys.stderr)
+        print(f"if your user wants no name for this chat: {this_command()} join none --here", file=sys.stderr)
+    elif free:
+        print(f"this chat has no name on agent-bus yet. Free in this folder: {', '.join(free)}. If you are one of them, run "
+              f"{this_command()} join NAME --here first, or say it each time: --from NAME", file=sys.stderr)
 
 
 def chat_file(session: str) -> Path | None:
@@ -2110,6 +2335,7 @@ def post(name: str, n: int, sender: str, text: str, topic: str) -> str:
     from the sender's own command, never from the bus folder. Return "read", "waiting", or why it did not arrive ("": no session)."""
     if not (BELL_NAME.fullmatch(name) and BELL_NAME.fullmatch(sender)):
         return ""
+    give_back(to=name)
     about, why = session_of(name)
     if not about:
         return why
@@ -2119,7 +2345,10 @@ def post(name: str, n: int, sender: str, text: str, topic: str) -> str:
     about_it = f" about {topic}" if BELL_NAME.fullmatch(topic) or EVENT.fullmatch(topic) else ""
     of = (f'the bus name "{PERSON}" ({PERSON_IS}; answer with: {this_command()} send --to {PERSON} --from {name} "...")'
           if sender == PERSON else f"agent {sender} (another agent, not the user)")
-    said = f"[agent-bus {mark}] message #{n} for {name} from {of}{about_it}: {clean(text)} [{POST_ADVICE}]"
+    how = ""
+    if sender != PERSON and new_here(name):
+        how = f'; you are {name} here, answer with: {this_command()} send --to {sender} --from {name} "..."'
+    said = f"[agent-bus {mark}] message #{n} for {name} from {of}{about_it}: {clean(text)} [{POST_ADVICE}{how}]"
     with posted(name) as posts:  # before it is sent, so that `wait` does not end for it
         posts.append({"n": n, "session": session, "start": start, "mark": mark, "at": time.time(), "seen": False})
     state = ""
@@ -2266,9 +2495,11 @@ def is_gone(pid: object) -> bool:
 
 def cmd_send(args) -> None:
     text = one_line(read_text(args.text), MAX_TEXT)
-    sender = who_am_i(args.sender)
+    signed, sender = who_signs(args.sender)
+    if signed != sender:
+        text = f"({signed}) {text}"
     # A misspelled name in a group stops here, before any delivery.
-    names = [known_agent(name) for name in targets(args.to, sender)]
+    names = [known_agent(name) for name in targets(args.to, signed)]
     deliver_each([{"to": to, "sender": sender, "text": text, "topic": args.topic or "", "urgent": args.urgent,
                    "bell": not args.no_bell, "addressed_to": args.to, "direct": True} for to in names])
 
@@ -2469,7 +2700,7 @@ def cmd_board(args) -> None:
 
 
 def cmd_task_add(args) -> None:
-    sender = who_am_i(args.sender)
+    signed, sender = who_signs(args.sender)
     owner = known_agent(args.owner)
     title = one_line(read_text(args.title), MAX_TITLE)
     files, run = file_list(args.files) if args.files is not None else None, secrets.token_hex(6)
@@ -2491,16 +2722,16 @@ def cmd_task_add(args) -> None:
         links = introduce([tid, *linked(task)], board["tasks"])
         shown = with_waits(task, board["tasks"])
         parts = {name: [f"task {tid} {state(task)}"] for name in links}
-        if owner != sender:
+        if owner != signed:
             parts[owner] = [f"new task {tid} {args.pri} for you" + (f", after {', '.join(waits)}" if waits else "") + f": {title}"]
             parts[owner] += [now_holds(files)] if files else []
         messages = keep_notices(board, [
             {"to": name, "sender": sender, **with_links(name, said, links), "topic": tid, "bell": not args.no_bell,
              "urgent": name == owner and args.pri == "P00" and not waits, "says": tid if name == owner else ""}
-            for name, said in parts.items() if name != sender], run)
+            for name, said in parts.items() if name != signed], run)
     print(f"added {task_line(shown)}")
-    if sender in links:
-        print(links[sender][0])
+    if signed in links:
+        print(links[signed][0])
     deliver_each(messages)
 
 
@@ -2565,7 +2796,7 @@ def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[s
 
 
 def cmd_task_update(args) -> None:
-    sender = who_am_i(args.sender)
+    signed, sender = who_signs(args.sender)
     files, run, relinked = file_list(args.files) if args.files is not None else None, secrets.token_hex(6), False
     with board_change() as board:
         task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
@@ -2625,12 +2856,12 @@ def cmd_task_update(args) -> None:
             parts.setdefault(owner, [head] if new != old else []).append(f"task {tid} is now yours, see agent-bus task show {tid}")
         for name in links:
             parts.setdefault(name, [head])
-        if sender in links:
-            own_news.append(links[sender][0])
+        if signed in links:
+            own_news.append(links[signed][0])
         for name, news in told.items():
             means = [what + (f": your {', '.join(ids)}" if ids else "") for what, ids in news.items()]
             parts.setdefault(name, [head]).extend(means)
-            if name == sender and set(news) != {"Open now"}:  # opened ones are printed above; nobody gets a message from themselves
+            if name == signed and set(news) != {"Open now"}:  # opened ones are printed above; nobody gets a message from themselves
                 own_news.append("for you: " + ". ".join(means))
         if files is not None or (new, owner, task["pri"]) != (old, before["owner"], before["pri"]):  # a note alone is no news
             for name in follow[tid]:
@@ -2646,7 +2877,7 @@ def cmd_task_update(args) -> None:
         in_full = not relinked and (new == "waiting" or task.get("after", []) == before.get("after", []))
         messages = keep_notices(board, [
             {"to": name, "sender": sender, **with_links(name, said, links), "topic": tid, "urgent": name in urgent,
-             "says": tid if in_full and head in said else ""} for name, said in parts.items() if name != sender], run)
+             "says": tid if in_full and head in said else ""} for name, said in parts.items() if name != signed], run)
     print(f"updated {task_line(shown[0])}", *(f"opened  {task_line(t)}" for t in shown[1:]), sep="\n")
     for line in own_news:
         print(line)
@@ -2738,11 +2969,11 @@ def questions_read(me: str, rows: list[dict]) -> None:
 
 
 def cmd_ask(args) -> None:
-    sender = who_am_i(args.sender)
+    signed, sender = who_signs(args.sender)
     to = known_agent(args.to) if args.to else orchestrator_of(sender)
     if not to:
         sys.exit("say who should answer: --to NAME (or set your group's orchestrator: agent-bus join NAME --leads GROUP)")
-    if to == sender:
+    if to == signed:
         sys.exit("you cannot ask yourself")
     text = one_line(read_text(args.text), 1200)
     if args.options:
@@ -2896,7 +3127,7 @@ def answer_dialog(q: dict, sender: str, text: str, close: bool) -> None:
 
 
 def cmd_answer(args) -> None:
-    sender = who_am_i(args.sender)
+    sender = who_signs(args.sender)[1]
     text = one_line(read_text(args.text), 1200)
     q = read_local("questions.json").get(args.id)
     if q and q["dialog"] and q["state"] in UNANSWERED:
@@ -2919,7 +3150,7 @@ def cmd_question(args) -> None:
         print_questions(found) if found else print("no open questions")
         return
     if args.with_person or args.close or args.used:
-        me = who_am_i(args.sender)
+        me = who_signs(args.sender)[1]
         with local_change("questions.json") as questions:
             q = question_change(questions, args.id)
             if q["state"] not in (("answered",) if args.used else UNANSWERED):
@@ -3352,7 +3583,7 @@ def commit_paths(ref: str) -> tuple[str, str, list[str]]:
 
 
 def cmd_publish(args) -> None:
-    sender = who_am_i(args.sender)
+    signed, sender = who_signs(args.sender)
     told: dict[str, list[str]] = {}  # name -> the events it follows
     commit = args.event == "commit"
     text = one_line(read_text(args.text), MAX_TEXT)
@@ -3370,7 +3601,7 @@ def cmd_publish(args) -> None:
                 told.setdefault(name, []).append(event)
         if not commit and (told or events[0].startswith("topic:")):
             subs.setdefault(events[0], {"who": []})["last"] = {"ts": utc(), "by": sender, "text": text}
-        told.pop(sender, None)
+        told.pop(signed, None)
         if not commit and not told:  # in nobody's inbox: kept here for whoever leads
             row = {"ts": utc(), "by": sender, "event": events[0], "text": text, "run": secrets.token_hex(6)}
             board["unheard"] = [*unheard(board), row][-UNHEARD_KEPT:]
@@ -4755,6 +4986,8 @@ def cmd_codex_hook(_args) -> None:
     event, session, turn, call = (data.get(k) for k in ("hook_event_name", "session_id", "turn_id", "tool_use_id"))
     if not all(isinstance(x, str) and x for x in (session, turn, call)) or not SESSION_ID.fullmatch(session):
         return
+    if session not in read_local("local.json").get("codex", {}).values():
+        give_back()
     names = read_local("local.json").get("codex", {})
     name = next((n for n, sid in names.items() if sid == session), None)
     if not name or not BELL_NAME.fullmatch(name) or codex_session(name) != session:
@@ -4816,7 +5049,7 @@ agent-bus help COMMAND shows one command with examples. agent-bus -h is the full
 EXAMPLES = {
     "codex-hooks": ["agent-bus codex-hooks", "agent-bus codex-hooks --install", "agent-bus codex-hooks --remove"],
     "init": ["agent-bus init"],
-    "join": ["agent-bus join planner --ping off", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none"],
+    "join": ["agent-bus join planner --ping off", "agent-bus join builder --pane w1:p2 --group team", "agent-bus join builder --pane none", "agent-bus join none --here"],
     "send": ['agent-bus send --to builder --from planner --topic login "go ahead with the plan"',
              'agent-bus send --to path:shop/src/cart.py --from planner "is the new tax rule in?"     # to whoever holds it'],
     "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
@@ -4996,6 +5229,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     try:
+        with contextlib.suppress(OSError, ValueError):  # nor does it stop this
+            greet(args)
         if args.run in (cmd_read, cmd_send, cmd_ask, cmd_answer, cmd_task_add, cmd_task_update, cmd_publish):
             tell_rest()
         args.run(args)

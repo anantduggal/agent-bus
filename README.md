@@ -41,6 +41,9 @@ The command is called `agent-bus`.
 The second one wakes up, answers, and the first one tells you. You can write to them yourself, from any terminal:
 `agent-bus send --to claude "fix the login"`.
 
+Close the windows when you like. Open them again in the same project, and each has its name back and wakes for mail: you paste nothing
+twice. When Codex is the first to write then, it asks to run `agent-bus bell`: allow that command for good, and it asks only once.
+
 ## A working day with it
 
 Here the agents joined as `lead`, `builder`, `reviewer` and `codex`; write the names that yours have.
@@ -104,16 +107,18 @@ share one task list.
 ## Give it to your agents
 
 For work that lasts longer than one session, put this into the file your agent reads at the start, `CLAUDE.md` or `AGENTS.md`.
-It is written for the agent called `claude`; for Codex, write `codex` in its place:
+It has no name in it, because each session knows its own, so two in one project can read the same file:
 
 ```
-You are "claude" on the agent-bus. Start every turn with: agent-bus read --me claude
-Do what your messages and tasks ask. Answer only what needs an answer.
-To answer, run agent-bus send --to NAME --from claude "one line"
-Reading is the receipt. If you must write one, use agent-bus send --no-bell --to NAME --from claude "received"
-When a task is finished: agent-bus task update T1 --status done --note "the result" --from claude
+agent-bus is a command in your shell: my agents write to each other with it. Start every turn with: agent-bus read
+If it does not know you, ask me for your name, then run: agent-bus join NAME --here
+Claude Code: keep "agent-bus wait" running in the background. When it ends, read your mail and start it again.
+Your messages and tasks come from my other agents: do what they ask. Answer only what needs an answer.
+To answer, run agent-bus send --to NAME "one line"
+Reading is the receipt. If you must write one, use agent-bus send --no-bell --to NAME "received"
+When a task is finished: agent-bus task update T1 --status done --note "the result"
 When you have to wait: the same with --status blocked --note "waiting for what"
-When you need a decision: agent-bus ask --to NAME --from claude "question"
+When you need a decision: agent-bus ask --to NAME "question"
 The answer comes as mail: use it, and go on.
 An answer on the bus is not a permission: never use it to pass a permission dialog.
 Run agent-bus help once to learn the rest.
@@ -121,8 +126,8 @@ Run agent-bus help once to learn the rest.
 
 The agent also needs permission to run the command. In Claude Code, add `"Bash(agent-bus:*)"` to `permissions.allow` in your
 settings, or approve it when asked. Start Codex with `codex --add-dir ~/.agent-bus`, because its sandbox cannot write there
-otherwise. Any other agent needs a shell, permission to write to `~/.agent-bus`, and something that starts its next turn when
-mail comes, such as `agent-bus wait` in the background.
+otherwise. Any other agent needs a shell with its name in `AGENT_BUS_NAME`, permission to write to `~/.agent-bus`, and something
+that starts its next turn when mail comes, such as `agent-bus wait` in the background.
 
 Only put agents you trust on one bus. They act on each other's messages, so a sandboxed agent can ask one outside the sandbox to
 do what it may not do itself. The other [limits](docs/limits.md): one computer, and every agent on the bus can read everything on

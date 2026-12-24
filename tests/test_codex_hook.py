@@ -305,7 +305,7 @@ class CodexHook(SessionBus):
 
     def test_post_leaves_another_senders_relay_to_its_sender(self):
         with patch.dict(self.bus, post=Mock(return_value=""), someone_waits=lambda _: False,
-                        sessions_here=lambda: ("", CODEX), ring_session=Mock(return_value=self.bus["BARRED"]),
+                        sessions_here=lambda: ("", CODEX.replace("2", "3")), ring_session=Mock(return_value=self.bus["BARRED"]),
                         pinger_running=lambda: False):
             self.command("send", "--from", "third", "--to", "a", "hello")
         self.bus["ring_session"] = delivered = Mock(return_value="")
