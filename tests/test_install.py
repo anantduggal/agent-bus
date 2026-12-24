@@ -31,6 +31,13 @@ class Install(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         return r.stdout
 
+    def test_the_standalone_file_names_its_license(self):
+        self.install()
+        installed = self.home / ".local/bin/agent-bus"
+        with installed.open() as script:
+            self.assertEqual(script.readline().rstrip(), "#!/usr/bin/env python3")
+            self.assertEqual(script.readline().rstrip(), "# License: MIT + NO CLAUDE https://github.com/anantduggal/samvada/blob/main/LICENSE")
+
     def test_the_line_to_paste_works_now_and_in_every_new_terminal(self):
         for shell, there, files in (("/bin/zsh", "", {".zshrc"}), ("/bin/bash", "", {".bashrc", ".bash_profile"}),
                                     ("/bin/bash", ".profile", {".bashrc", ".profile"}), ("/bin/bash", ".bash_login", {".bashrc", ".bash_login"})):

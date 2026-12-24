@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# License: MIT + NO CLAUDE https://github.com/anantduggal/samvada/blob/main/LICENSE
 """agent-bus: agents message each other and share one task board through files, never through each other's chat panes.
 
 Set up
