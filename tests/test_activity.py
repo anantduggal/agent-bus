@@ -302,6 +302,32 @@ class Activity(SessionBus):
             queue.reset_mock()
         self.assertEqual((self.root / "b/bell_wanted").read_text(), "normal 0\nurgent 0\n")
 
+    def hidden_chat(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.use(patch.dict(os.environ, {"CODEX_THREAD_ID": CODEX.replace("2", "4")}))
+        self.bus["writers"] = Mock(side_effect=PermissionError)
+        self.bus["ask_herdr"] = Mock(side_effect=PermissionError)
+        self.bus["defer_bell"] = Mock()
+        self.bus["ring_codex"] = Mock(side_effect=AssertionError("unverified chat"))
+
+    def test_hidden_chat_keeps_the_sandbox_advice(self):
+        self.hidden_chat()
+        for flags in ((), ("--urgent",)):
+            said = self.command("send", "--to", "b", "--from", "a", *flags, "hello")
+            self.assertIn("run this outside the sandbox", said)
+
+    def test_hidden_chat_reaches_the_relay_after_a_read(self):
+        self.hidden_chat()
+        self.bus["pinger_running"] = lambda: True
+        self.command("send", "--to", "b", "--from", "a", "--no-bell", "first")
+        self.command("read", "--me", "b")
+        now = self.bus["time"].time()
+        self.bus["stamp_bell"]("b", 0, "queued")
+        with patch("time.time", return_value=now + 10):
+            self.assertIn("the pinger rings", self.command("send", "--to", "b", "--from", "a", "second"))
+            self.assertIn("bell held", self.command("send", "--to", "b", "--from", "a", "--urgent", "third"))
+        self.assertEqual((self.root / "b/bell_wanted").read_text(), "normal 0\n")
+
     def test_invisible_caller_cannot_confirm_closure(self):
         other = CODEX.replace("2", "4")
         sibling = self.log.with_name(f"rollout-{other}.jsonl")
