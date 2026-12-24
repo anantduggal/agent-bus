@@ -541,7 +541,7 @@ class Direct(Bus):
         self.assertIn("also without Herdr", self.ok("join", "boss", "--here", env={"CLAUDE_CODE_SESSION_ID": ONE}))
         self.assertIn("read by boss", self.ok("send", "--to", "boss", "--from", "b", "x"))
         self.claude.about.unlink()
-        self.assertIn("agent-bus join boss --here again", self.ok("send", "--to", "boss", "--from", "b", "x"))
+        self.assertIn("the next one in that folder gets its name", self.ok("send", "--to", "boss", "--from", "b", "x"))
 
 
 if __name__ == "__main__":

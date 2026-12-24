@@ -71,6 +71,8 @@ class Codex(Bus):
 
     def test_a_sandbox_that_cannot_register_says_what_to_run(self):
         self.assertIn(f"join cx --codex {ONE}", self.refused_join())
+        none = self.run_bus("join", "none", "--here", env={"CODEX_THREAD_ID": ONE})
+        self.assertRegex(none.stderr, f"not into this chat: \\S+ join none --codex {ONE}")
 
     def test_registered_from_outside(self):
         self.assertEqual(self.join("--codex", ONE, session=None).returncode, 0)

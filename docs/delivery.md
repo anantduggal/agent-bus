@@ -17,7 +17,7 @@ Run "agent-bus join claude --here". Claude Code: also keep the "agent-bus wait" 
 Messages, and notices such as a new task, then appear in its chat, marked as from another agent, and it goes on by itself.
 You do not need Herdr for this. One exception: Codex cannot reach the session from inside its sandbox. So the command also tells
 Claude Code to keep `agent-bus wait --me claude` running in the background. That ends when such mail is there, and Claude Code
-then goes on by itself. Paste the line above again after a restart. In Herdr you can leave it out for an agent that has a
+then goes on by itself. After a restart [it has its name back](#closing-and-opening-again). In Herdr you can leave it out for an agent that has a
 [pane](#the-doorbell) and the same name there.
 
 `send` says what happened: `read` means that the message is in the agent's chat, `waiting` that the agent is busy and gets
@@ -52,7 +52,8 @@ Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" t
 
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in
 another terminal: `agent-bus join codex --codex` and the session's id.
-After `/new`, run `agent-bus join codex --here` again. Several chats can share one Codex process, so
+After `/new` the new chat gets the name about a minute later, when Codex has let go of the old one;
+`agent-bus join codex --here` does it at once. Several chats can share one Codex process, so
 its pane id cannot tell the bus which chat you selected. Only the registered chat can
 speak for this agent. While it is closed or none is registered, the chat that reads this agent’s mail gets
 its bell. The bus believes that from the chat’s own log, never of a chat that read for two agents, and only if
@@ -142,7 +143,28 @@ process listing, it shows `?`. Claude Code shows as `gone` when its process exit
 the conversation while that process keeps running, so mail, activity and reminders follow automatically.
 
 After the last window closes, Codex releases the chat’s log. The chat then shows as `gone` even if another
-window keeps the process running. Run the join command again after restarting in a plain terminal.
+window keeps the process running.
+
+## Closing and opening again
+
+Nothing runs while your windows are closed, and nothing has to be pasted when you open them again. Whenever agent-bus looks for an
+agent whose chat has ended, it gives the name to the chat that follows:
+
+- The same Claude Code chat, opened again with `--continue` or `--resume`, is itself again.
+- Otherwise it is the next chat of the same program that you open in the same folder after the old window was closed, also when you
+  had typed `/clear` in it. With several names, the window you open first gets the name you used last. In Herdr a name stays with its pane.
+- A name whose chat is still open is never taken, nor does a run of `claude -p` get one.
+
+The first message, or the first agent-bus command, tells the new chat who it is. A chat that speaks first when several names are free
+is asked for its own. Mail that came while everything was closed wakes nobody: the new chat hears that it is there, and asks you.
+
+In a chat that should have no name, say `agent-bus join none --here`. From then on it signs for nobody and gets no mail, also after
+`/clear` and in an agent's Herdr pane. The next window that you open in the folder has the name.
+
+When Codex writes first, its sandbox lets it neither ring nor note a name. Its [trusted hooks](#codex-is-woken) do both after the
+command, and so does `agent-bus ping`. Without them Codex asks you to allow `agent-bus bell`. Allow it for good and Codex
+[keeps that](https://learn.chatgpt.com/docs/agent-configuration/rules) for later sessions.
+A private Codex window can only be found after its first turn; one on the shared server at once.
 
 ## The doorbell
 

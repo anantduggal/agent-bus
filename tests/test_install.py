@@ -103,7 +103,7 @@ class Install(unittest.TestCase):
         names = set(re.findall(r"agent-bus join (\S+) --here", steps))
         self.assertEqual(names, {"claude", "codex"})
         speaks = r'agent-bus join (\S+) --(?:here|codex)|agent-bus wait --me (\S+?)`?["\s]|You are "([^"]+)"'
-        said = {"".join(found) for found in re.findall(speaks, readme)} - {"NAME"}
+        said = {"".join(found) for found in re.findall(speaks, readme)} - {"NAME", "none"}
         self.assertEqual(said, names)
 
     def test_another_agent_bus_that_comes_first_is_named(self):
