@@ -214,9 +214,52 @@ class Activity(SessionBus):
         self.assertEqual(calls, [CODEX])
         self.assertIn("first", self.command("read", "--me", "b"))
         self.command("join", "b", "--pane", "w1:p2")
+        self.bus["herdr_agents"] = lambda: {"w1:p2": {"name": "b", "agent": "claude"}}
         (self.root / "b/last_bell").write_text("0")
         self.command("send", "--to", "b", "--from", "a", "second")
         self.assertEqual(calls, [CODEX, "w1:p2"])
+
+    def test_closed_chat_keeps_its_bell_when_the_pane_is_gone(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.bus["defer_bell"] = Mock()
+        for row in (None, {"agent": None}, {"name": "c", "agent": "codex"}):
+            self.bus["herdr_agents"] = Mock(return_value={} if row is None else {"w1:p2": row})
+            pane = {"pane_id": "w1:p2", "agent": (row or {}).get("agent")}
+            reply = Mock(returncode=int(row is None), stdout=json.dumps({"result": {"pane": pane}}),
+                         stderr="pane_not_found" if row is None else "")
+            self.bus["ask_herdr"] = Mock(return_value=reply)
+            for flags in ((), ("--urgent",)):
+                with self.subTest(row=row, flags=flags):
+                    self.command("send", "--to", "b", "--from", "a", *flags, "hello")
+                    queue.assert_called_once()
+                    self.assertEqual(queue.call_args.args[:2], ("b", CODEX))
+                    self.assertIn("read --me b", queue.call_args.args[2])
+                    queue.reset_mock()
+                    self.command("read", "--me", "b")
+                    (self.root / "b/last_bell").write_text("0")
+
+    def test_closed_chat_leaves_a_busy_box_with_its_agent(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["herdr_agents"] = lambda: {"w1:p2": {"name": "b", "agent": "codex"}}
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.bus["defer_bell"] = Mock()
+        for reason in ("a dialog is open", "text in its input box"):
+            self.bus["box_problem"] = Mock(return_value=reason)
+            self.assertIn(reason, self.command("send", "--to", "b", "--from", "a", "hello"))
+            queue.assert_not_called()
+
+    def test_unreachable_herdr_does_not_mean_the_pane_is_gone(self):
+        self.command("join", "b", "--pane", "w1:p2")
+        self.bus["writers"] = lambda path: []
+        self.bus["ask_herdr"] = Mock(return_value=Mock(returncode=1, stdout="", stderr="unavailable"))
+        self.bus["ring_codex"] = queue = Mock(return_value="")
+        self.bus["defer_bell"] = Mock()
+        self.command("send", "--to", "b", "--from", "a", "hello")
+        queue.assert_not_called()
+        self.assertTrue((self.root / "b/bell_wanted").exists())
 
     def test_invisible_caller_cannot_confirm_closure(self):
         other = CODEX.replace("2", "4")

@@ -254,6 +254,9 @@ $ agent-bus nonsense
 <usage>
 [exit 2]
 
+== a/bell_cursor
+<ts> typed 5
+
 == a/cursor
 8
 
@@ -267,6 +270,9 @@ $ agent-bus nonsense
 {"ts": "<ts>", "from": "boss", "to": "a", "topic": "T2", "urgent": true, "text": "new task T2 P00 for you: second", "run": "<run>", "says": "T2"}
 {"ts": "<ts>", "from": "b", "to": "a", "topic": "T3", "urgent": false, "text": "task T3 is now yours, see agent-bus task show T3", "run": "<run>"}
 
+
+== b/bell_cursor
+<ts> typed 0
 
 == b/inbox.jsonl
 {"ts": "<ts>", "from": "a", "to": "g", "topic": "", "urgent": false, "text": "to the group", "run": "<run>"}
