@@ -339,6 +339,23 @@ class LiveCodex(SessionBus):
         self.command("read", "--me", "b")
         self.assertFalse(self.queue)
 
+    def test_a_pane_alone_cannot_add_or_withdraw_a_queued_bell(self):
+        self.state = "notLoaded"
+        self.send()
+        self.assertEqual(len(self.queue), 1)
+        self.command("join", "b", "--pane", "w1:p1")
+        with self.bus["local_change"]("local.json") as local:
+            del local["codex"]["b"]
+        row = dict(name="b", pane_id="w1:p1", agent="codex", agent_session={"value": CODEX})
+        self.bus["ask_herdr"] = lambda *args: Mock(stdout=json.dumps({"result": {"agents": [row]}}))
+        self.bus["ring_pane"] = pane = Mock(return_value=("", "bell rung"))
+        before = self.requests
+        self.command("read", "--me", "b")
+        with patch.dict(self.bus, last_bell=lambda name: 0):
+            self.send("--urgent")
+        pane.assert_called_once()
+        self.assertEqual((self.requests, len(self.queue)), (before, 1))
+
     def test_read_in_a_sandbox_then_outside(self):
         self.state = "notLoaded"
         self.send()

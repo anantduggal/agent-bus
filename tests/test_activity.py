@@ -369,6 +369,83 @@ class Activity(SessionBus):
         self.assertEqual(self.bus["board_load"]()["tasks"]["T1"]["owner"], owner)
         self.assertEqual(bool(self.bus["unread"]("lead")), owner == "lead")
 
+    def unregistered_pane(self):
+        row = self.joined_pane()
+        with self.bus["local_change"]("local.json") as local:
+            del local["codex"]["b"]
+        self.bus["writers"] = lambda path: []
+        self.bus["ring_codex"] = lambda *args: self.fail("queued for a chat that never joined")
+        return row
+
+    def check_look(self, expected):
+        with patch("shutil.which", return_value="zoe"), patch("subprocess.run", return_value=Mock(returncode=0)) as run:
+            with self.assertRaises(SystemExit) as exit:
+                self.command("look", "b")
+        if expected:
+            self.assertEqual(exit.exception.code, 0)
+            run.assert_called_once_with(["zoe", "inspect", "--provider", "codex", expected])
+        else:
+            self.assertIn("join b --here", str(exit.exception))
+            run.assert_not_called()
+
+    def test_look_shows_a_pane_only_chat_when_herdr_names_one(self):
+        row = self.unregistered_pane()
+        self.check_look(CODEX)
+        row["agent_session"]["value"] = "invalid"
+        self.check_look(None)
+        row["agent_session"] = None
+        self.check_look(None)
+
+    def test_look_follows_a_restart_only_after_verified_closure(self):
+        self.restarted_pane("working")
+        self.check_look(CODEX)
+        with patch.dict(self.bus, writers=Mock(side_effect=OSError)):
+            self.check_look(CODEX)
+        self.bus["writers"] = lambda path: []
+        self.check_look(CODEX.replace("2", "4"))
+
+    def test_pane_only_hang_goes_to_the_lead(self):
+        row = self.unregistered_pane()
+        self.append("event_msg", {"type": "task_started"})
+        self.check_owner(1700, "b")
+        row["name"] = "someone-else"
+        self.check_owner(1900, "b")
+        row["name"] = "b"
+        self.check_owner(2000, "lead")
+
+    def test_pane_only_failure_goes_to_the_lead(self):
+        row = self.unregistered_pane()
+        row.update(agent_status="idle")
+        self.append("event_msg", {"type": "task_complete", "error": "no"})
+        row["agent_session"]["value"] = CODEX.replace("2", "4")
+        self.check_owner(700, "b")
+        row["agent_session"]["value"] = CODEX
+        self.check_owner(710, "lead")
+
+    def restarted_pane(self, status):
+        row = self.joined_pane()
+        row["agent_status"] = status
+        sid = CODEX.replace("2", "4")
+        row["agent_session"]["value"] = sid
+        self.log = self.log.with_name(f"rollout-{sid}.jsonl")
+        self.append("event_msg", {"type": "task_started"})
+
+    def check_restarted_pane(self):
+        self.check_owner(2000, "b")  # The registered chat is still open.
+        with patch.dict(self.bus, writers=Mock(side_effect=OSError)):
+            self.check_owner(2200, "b")
+        self.bus["writers"] = lambda path: ["22"] if Path(path) == self.log else []
+        self.check_owner(2300, "lead")
+
+    def test_hang_in_a_new_pane_chat_after_the_joined_chat_closes(self):
+        self.restarted_pane("working")
+        self.check_restarted_pane()
+
+    def test_failure_in_a_new_pane_chat_after_the_joined_chat_closes(self):
+        self.restarted_pane("idle")
+        self.append("event_msg", {"type": "task_complete", "error": "no"})
+        self.check_restarted_pane()
+
     def test_a_hang_needs_an_open_turn_in_the_joined_chat(self):
         self.joined_pane()
         self.check_owner(2000, "b")
@@ -378,14 +455,14 @@ class Activity(SessionBus):
         self.check_owner(2200, "lead")
 
     def test_quiet_pane_hang_reaches_only_the_lead(self):
-        self.joined_pane()
+        self.joined_pane()["agent_session"]["value"] = CODEX.replace("2", "4")
         self.command("join", "b", "--quiet-pane", "w1:p1")
         self.assertFalse(self.bus["codex_session"]("b"))
         self.event("task_started", "live")
         self.check_owner(2200, "lead")
 
     def test_quiet_pane_failure_reaches_only_the_lead(self):
-        self.failure(2)
+        self.failure(2)["agent_session"]["value"] = CODEX.replace("2", "4")
         self.command("join", "b", "--quiet-pane", "w1:p1")
         self.assertFalse(self.bus["codex_session"]("b"))
         self.check_owner(700, "lead")
