@@ -63,7 +63,13 @@ class Commands(Bus):
             r = self.run_bus(*args, stdin="from stdin\nsecond line")
             shown = " ".join(x if len(x) < 99 else f"<{len(x)} chars>" for x in args)
             out.append(f"$ agent-bus {shown}\n{mask(r.stdout)}{mask(r.stderr)}[exit {r.returncode}]\n")
-        for name, data in sorted(self.files().items()):
+        files = self.files()
+        for name, data in sorted(files.items()):
+            if name.endswith("/bell_cursor"):
+                stamp, _, record = data.partition(b" ")
+                self.assertEqual(stamp, files[str(Path(name).with_name("last_bell"))])
+                self.assertEqual(float(stamp), self.now)
+                data = b"<ts> " + record
             if not name.endswith(("config.json", "last_bell", "last_notice", "pending_bell", "pending_urgent", "pending_notice", "bell.lock")):
                 out.append(f"== {name}\n{mask(data.decode())}\n")
         out.append("== bells\n" + "".join(mask(" ".join(c)) + "\n" for c in self.bells()))

@@ -137,6 +137,8 @@ MUTANTS = [
     ('activity: invisible caller', 'if own is None or own == path or not writers(str(own)):', 'if False:', ['test_invisible_caller_cannot_confirm_closure']),
     ('activity: queue on resume', 'if codex and pane:  # Without a pane', 'if codex:  # Without a pane', ['test_closed_chat_receives_a_line_on_resume_unless_it_has_a_pane']),
     ('activity: closed with pane', 'if not chat_writer(session_file("codex", codex)):', 'if False:', ['test_closed_chat_receives_a_line_on_resume_unless_it_has_a_pane']),
+    ('activity: vanished pane', 'if agents is not None and (not seen.get("agent") or other_agent(name, seen)):', 'if False:', ['test_closed_chat_keeps_its_bell_when_the_pane_is_gone']),
+    ('activity: unavailable Herdr', 'if agents is not None and (not seen.get("agent") or other_agent(name, seen)):', 'if not seen.get("agent") or other_agent(name, seen):', ['test_unreachable_herdr_does_not_mean_the_pane_is_gone']),
     ('activity: queue by registration', 'sid = local.get("codex", {}).get(name)', 'sid = next((row["agent_session"]["value"] for row in (herdr_agents() or {}).values() if row.get("name") == name), None) or local.get("codex", {}).get(name)', ['test_two_chats_ignore_the_shared_servers_pane']),
     ('activity: read handle', 'if (str(os.getpid()), False) not in users:', 'if False:', ['test_a_reader_proves_the_writer_check_answered']),
     ('activity: chat exit', 'if pid is None:\n        return "gone", []', 'if pid is None:\n        raise ValueError', ['test_verified_exit_and_rejoin']),

@@ -1153,7 +1153,12 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
     if codex and pane:  # Without a pane Codex keeps the queued line until this chat resumes.
         try:
             if not chat_writer(session_file("codex", codex)):
-                codex, problem = "", "the joined chat is closed, its mail waits"
+                agents = herdr_agents()
+                seen = (agents or {}).get(pane, {})
+                if agents is not None and (not seen.get("agent") or other_agent(name, seen)):
+                    pane = None  # same queue and timing as a chat without a configured pane
+                else:
+                    codex, problem = "", "the joined chat is closed, its mail waits"
         except NO_ANSWER:
             codex, problem = "", BARRED if any(sessions_here()) else "cannot verify the joined chat"
     barred = False  # by a sandbox around this shell, whatever the next way then says
