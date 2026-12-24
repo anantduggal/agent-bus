@@ -132,6 +132,27 @@ class MailOfAnother(Bus):
         self.assertIn("a: two", self.read("a", **{CLAUDE: TWO}))
         self.assertIn("no unread", self.read("a", **{CLAUDE: TWO}))
 
+    def test_a_session_that_has_another_name_now_reads_as_that_one(self):
+        """It joined under a wrong name first, or its pane was given to somebody else: the old name's mail is not its own any more."""
+        here, pane = {CLAUDE: ONE}, {CLAUDE: TWO, "HERDR_PANE_ID": "w1:p2"}
+        self.state["agents"][1].update(name=None, agent_session={"agent": "claude", "kind": "id", "value": TWO})
+        self.save()
+        for how, was, now, env in (("by join", "boss", "a", here), ("by its pane", "b", "ann", pane)):
+            with self.subTest(how):
+                if env is here:
+                    self.ok("join", was, "--here", env=env)
+                self.mail(was, "one")
+                self.assertIn("a: one", self.read(was, **env))
+                self.assertIn("no unread", self.read(was, **env))
+                if env is here:
+                    self.ok("join", now, "--here", env=env)
+                else:
+                    self.ok("join", was, "--pane", "none")
+                    self.ok("join", now, "--pane", "w1:p2")
+                self.mail(was, "two")
+                self.assertRegex(self.read(was, **env), f"a: two\nyou are {now} here")
+                self.assertIn("a: two", self.read(was))
+
     def test_names_that_share_a_session_read_their_own_mail(self):
         """Subagents run in the session of the agent that started them. One with a pane of its own reads there."""
         lead = {CLAUDE: ONE}
@@ -171,3 +192,7 @@ class MailOfAnother(Bus):
         self.assertIn("a: two", self.ok("read", env={CLAUDE: ONE, "AGENT_BUS_NAME": "boss"}))
         self.mail("boss", "three")
         self.assertIn("stays unread for boss", self.read("boss", **{CLAUDE: ONE}))
+        only_by_name = {CLAUDE: TWO, "AGENT_BUS_NAME": "b"}  # in the shell of an agent whose session is not registered
+        self.assertIn("a: three", self.read("boss", **{**only_by_name, "AGENT_BUS_NAME": "boss"}))
+        self.mail("boss", "four")
+        self.assertIn("stays unread for boss", self.read("boss", **only_by_name))

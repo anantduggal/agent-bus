@@ -607,11 +607,8 @@ def cmd_join(args) -> None:
             print(f"NOW start this in the background, for mail from Codex, whose sandbox keeps it out of here: {this_command()} wait --me {name}\n"
                   "when it ends: read your mail, do what it asks, start it again")
     alone = not (here or any((args.pane, args.group, args.ping, args.leads, args.quiet_pane)))
-    if has_place(name):
-        if new or here or args.pane:
-            note_reader(name, {})
-    elif (new or alone) and (by := os.environ.get("AGENT_BUS_NAME") or agent_here()):  # one whom nobody knows changes nothing
-        note_reader(name, {"by": by})
+    if (new or alone) and (by := os.environ.get("AGENT_BUS_NAME") or agent_here()):  # one whom nobody knows changes nothing
+        write_file(agent_dir(name) / "brought_by", by)
     if args.quiet_pane:
         row = (herdr_agents() or {}).get(args.quiet_pane, {})
         session = (row.get("agent_session") or {}).get("value") if row.get("agent") != "codex" else None
@@ -683,37 +680,27 @@ def who_am_i(name: str | None) -> str:
     return me
 
 
-def reader_note(name: str) -> dict:
-    """Who moved this agent's mark last, and in which session; before that, who brought the agent in. A damaged note counts as none."""
-    try:
-        note = read_json(agent_path(name) / "reader.json", {})
-    except Unsafe:
-        raise
-    except (ValueError, RecursionError):
-        note = {}
-    return note if isinstance(note, dict) else {}
-
-
 def has_place(name: str) -> bool:
     """Whether the agent has a pane or a session of its own."""
     return bool(config()["agents"].get(name, {}).get("pane")) or registered(name)
 
 
-def note_reader(name: str, note: dict) -> None:
-    if note != reader_note(name) and (any(note.values()) or reader_note(name)):  # nobody known needs no note
-        replace_file(agent_dir(name) / "reader.json", json.dumps(note))
-
-
-def who_reads(name: str) -> tuple[str, dict]:
-    """(the agent that runs this command, if it is known and this mail is not its to mark, else ""; the note for a mark that it moves).
-    To an agent belongs its own mail and that of a name which it brought in and which has no pane or session: a subagent's. One whom
-    nobody knows may be the one it says."""
-    note, said = reader_note(name), os.environ.get("AGENT_BUS_NAME")
-    sessions = [s for s in sessions_here() if s and not said]  # a name that is said for once opens nothing for later
-    if sessions and note.get("sessions") == sessions:
-        return "", note
-    me = said or agent_here()
-    return "" if me in ("", name) or me == note.get("by") else me, {"by": me, "sessions": sessions}
+def stranger_to(name: str) -> str:
+    """The agent that runs this command, if it is known and this mail is not its to mark; else "". To an agent belongs its own mail and
+    that of a name which it brought in and which has no pane or session: a subagent's. One whom nobody knows may be the one it says."""
+    owners = {name}
+    with contextlib.suppress(OSError, ValueError):
+        if not has_place(name):
+            owners.add(read_file(agent_path(name) / "brought_by").strip())
+    me = os.environ.get("AGENT_BUS_NAME", "")
+    if not me:
+        local, sessions, pane = read_local("local.json"), sessions_here(), os.environ.get("HERDR_PANE_ID")
+        noted = ({who for key, own in zip(("here", "codex"), sessions) for who, its in local.get(key, {}).items() if own and its == own}
+                 or {who for who, agent in config()["agents"].items() if pane and agent.get("pane") == pane})
+        if noted and noted <= owners:  # looked up without asking Herdr
+            return ""
+        me = agent_here()
+    return "" if me in ("", *owners) else me
 
 
 def known_agent(name: str) -> str:
@@ -2294,7 +2281,7 @@ def cmd_read(args) -> None:
         sys.exit("--full and --since work only with --group")
     me = reader(args.me)
     marks = not args.keep and not args.all
-    stranger, note = who_reads(me) if marks else ("", {})
+    stranger = stranger_to(me) if marks else ""
     known = {} if stranger else settle(me)
     before = cursor(me)
     new = all_mail(me)[1] if args.all else inbox_after(me, before, mark=not stranger)
@@ -2317,7 +2304,6 @@ def cmd_read(args) -> None:
         set_cursor(me, new[-1][0])
         questions_read(me, [r for _, r in new])
     if marks:
-        note_reader(me, note)
         claude, codex = sessions_here()
         if codex and not claude:
             write_file(agent_dir(me) / "chat", codex)  # only a hint, see hinted_chat()
@@ -3537,7 +3523,7 @@ def cmd_read_group(args) -> None:
               for _, sha, branch, subject in commits[-cut_to:]), sep="\n")
     if args.keep or args.since:
         return
-    if stranger := who_reads(me)[0]:
+    if stranger := stranger_to(me):
         print(f"you are {stranger} here, so {me} sees all this at its next look, too")
     else:
         looked[args.group] = {"seen": counts, "commits": {**places, clone: sorted(set(tips))} if repo else places}
