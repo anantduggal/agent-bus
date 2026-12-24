@@ -70,7 +70,7 @@ def codex(args, state, here):
             text = json.dumps({"UserInput": {"content": [{"type": "text", "text": args[4]}]}}, separators=(",", ":"))
             db.execute("insert into queued_items values (?, ?)", (args[2], text))
         db.commit()
-    return 0, "", ""
+    return 0, f"Queued message 00000000-0000-7000-8000-000000000001 for thread {args[2]}.\n", ""
 
 
 def swarm(args, state, here):
