@@ -133,7 +133,10 @@ class Codex(Bus):
         if due <= self.now + 60:
             return False
         sleepers = self.sleepers()
-        return len(sleepers) == 1 and sleepers[0].split()[-2:] == ["--mark", str(due)]
+        if len(sleepers) != 1:
+            return False
+        parts = sleepers[0].split()
+        return ("--mark", str(due)) in zip(parts, parts[1:])
 
     def test_one_late_bell_sleeps_however_much_mail_comes(self):
         """Every line that is queued leaves a look after ten minutes, and mail in between a short wait: each of them a process."""
