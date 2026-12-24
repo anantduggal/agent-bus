@@ -1380,7 +1380,7 @@ def observe_later(name: str, note: dict, urgent: bool) -> str:
         note["pid"] = defer_bell(name, 1, urgent=urgent, follow=note["observer"])  # it starts to look when this lock is free
         remember_bell(name, note)
     return CheckingBell("bell queued in Codex" if "client" in note else
-                        f"its Codex window may have closed just now: the bell waits up to {LEFT_S} s, or until the chat is open again" if "held" in note else
+                        f"its Codex window may have closed just now: the bell waits up to {LEFT_S} s" if "held" in note else
                         "Codex unavailable, checking again in 1 s")
 
 
@@ -1591,8 +1591,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
                 else:
                     codex, problem = "", "the joined chat is closed, its mail waits"
         except NO_ANSWER:
-            if any(sessions_here()):
-                codex, problem = "", BARRED
+            codex, problem = "", BARRED if any(sessions_here()) else "cannot verify the joined chat"
     barred = problem == BARRED  # a hidden writer does not remove the registration
     # Without a serving daemon, keep urgent typing and its pause.
     typed_first = bool(pane) and (urgent or reads or not (codex or barred))
@@ -1620,9 +1619,11 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
     busy = False
     if window_first:
         problem, said = ring_pane(name, pane, text)
-        if said:
+        if said.startswith("bell failed"):
+            problem = said
+        elif said:
             return said
-        if problem in NOT_FREE:
+        if said or problem in NOT_FREE:
             busy = bool(active_turn(codex))  # a line in the queue of a private window comes at the end of the turn: the box may be free before
         else:
             codex = ""
@@ -1834,7 +1835,7 @@ def names_read(command: list) -> set[str]:
     found, parts = set(), [[]]
     for word in command:
         if word and not word.strip("();<>|&\n"):
-            parts.append([])
+            parts.append(["||"] if "||" in word else [])  # what stands behind "or" may never have run
         else:
             parts[-1].append(word)
     for part in parts:

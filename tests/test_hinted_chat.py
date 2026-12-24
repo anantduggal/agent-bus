@@ -3,6 +3,7 @@ one; what makes the bus believe it is the chat's own log."""
 import contextlib
 import json
 import os
+import subprocess
 import time
 from unittest.mock import Mock, patch
 
@@ -63,6 +64,18 @@ class HintedChat(SessionBus):
         self.reads(NEW)
         self.assertEqual(self.mail(), [NEW])
 
+    def test_when_typing_fails_its_chat_is_rung(self):
+        self.pane_only()
+        self.bus["ring_pane"] = lambda *args: ("", "bell failed (exit 4)")
+        self.assertEqual(self.write(), [NEW])
+
+    def test_when_nobody_can_say_who_writes_the_joined_chat_its_pane_is_rung(self):
+        """After /new the pane may show another chat, and the joined one may be closed: a line in its queue would lie there."""
+        self.command("join", "b", "--pane", "w1:p2")
+        self.herdr = {"w1:p2": {"pane_id": "w1:p2", "agent": "codex", "name": "b", "agent_status": "idle"}}
+        self.bus["writers"] = Mock(side_effect=subprocess.TimeoutExpired("lsof", 1))
+        self.assertEqual(self.mail(), ["typed"])
+
     def test_the_forms_in_which_an_agent_reads(self):
         for n, command in enumerate(("agent-bus read --me b 2>&1 | head -40", "cd ~/shop && agent-bus read --me b", "/opt/x/agent-bus read --me=b",
                                      "agent-bus read --me b; agent-bus board", "git status\nagent-bus read --me b", "X=1 agent-bus read --me b")):
@@ -76,7 +89,7 @@ class HintedChat(SessionBus):
             self.command("read", "--me", "b")
         self.chat(NEW)
         for command in ('agent-bus send --to b "run agent-bus read --me b now"', "echo agent-bus read --me b", "ls # agent-bus read --me b",
-                        "cat <<X\nagent-bus read --me b\nX", "echo 'agent-bus read --me b", "agent-bus send read --me b"):
+                        "cat <<X\nagent-bus read --me b\nX", "echo 'agent-bus read --me b", "agent-bus send read --me b", "true || agent-bus read --me b"):
             self.ran(NEW, command)
         self.ran(NEW, "agent-bus read --me b", code=1)
         self.ran(NEW, "agent-bus read --me b", kind="item_started")
@@ -206,7 +219,7 @@ class HintedChat(SessionBus):
         self.assertEqual(self.mail("b", "--urgent"), [NEW])
 
     def test_an_unanswered_look_keeps_the_chat_that_joined(self):
-        self.command("join", "b", "--pane", "w1:p2")
+        self.reads(NEW)
         self.bus["writers"] = Mock(side_effect=OSError)
         self.assertEqual(self.mail(), [OLD])
 
