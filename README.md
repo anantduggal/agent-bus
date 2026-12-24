@@ -43,15 +43,18 @@ The second one wakes up, answers, and the first one tells you. You can write to 
 
 ## A working day with it
 
+Here the agents joined as `lead`, `builder`, `reviewer` and `codex`; write the names that yours have.
+
 The reviewer finds something and tells the builder, not you:
 
 ```sh
 agent-bus send --to builder "the retry never stops: see notes/review.md"
 ```
 
-You hand out the next step before the first one is done. It opens by itself when T1 is finished:
+You hand out two steps at once. The second one opens by itself when the first, T1, is finished:
 
 ```sh
+agent-bus task add --owner builder --pri P0 "retry login on an expired token"
 agent-bus task add --owner reviewer --pri P1 --after T1 "review the retry change"
 ```
 
