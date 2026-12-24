@@ -3301,10 +3301,18 @@ def failing_since(program: str | None, session: str | None) -> str:
     return first
 
 
+def turn_rows(program: str | None, session: str | None):
+    """A late background summary is neither fresh input nor the end of a running command."""
+    for row in rows_back(session_file(program, session)):
+        if row.get("isCompactSummary"):
+            continue
+        yield row
+
+
 def last_sign(program: str | None, session: str | None) -> str:
     """When the model, a tool or a user last added something to this session. A program that asks a silent model again and again adds
     only notes of its own."""
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             kind = row.get("type")
             if kind in ("user", "response_item") or kind == "assistant" and is_answer(row) or row["payload"].get("type") == "task_started":
@@ -3315,7 +3323,7 @@ def last_sign(program: str | None, session: str | None) -> str:
 def command_runs(program: str | None, session: str | None) -> bool:
     """Is a tool of the turn at work: a call without its result? Then the model is not asked, and a command may take hours."""
     done: set[str] = set()
-    for row in rows_back(session_file(program, session)):
+    for row in turn_rows(program, session):
         with contextlib.suppress(ValueError, AttributeError, KeyError, TypeError):
             if row.get("type") in ("user", "assistant"):
                 parts = tool_parts(row)

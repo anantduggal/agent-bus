@@ -509,6 +509,8 @@ MUTANTS = [
     ('a command may take long', 'or command_runs(seen["agent"], session) and not stands_still(seen["agent"], session):', ':', ['test_a_long_command_is_no_hang_claude', 'test_a_long_command_is_no_hang_codex']),
     ('a turn that is over runs nothing', 'in ("task_started", "task_complete", "turn_aborted"):', '== "task_started":', ['test_a_command_does_not_hold_up_an_ended_turn']),
     ('stopped in a command', ' and not stands_still(seen["agent"], session):', ':', ['test_a_stopped_program_hangs_also_in_a_command_claude', 'test_a_stopped_program_hangs_also_in_a_command_codex']),
+    ('summary timestamp', 'if row.get("isCompactSummary"):', 'if False:', ['test_an_old_compaction_summary_does_not_take_recent_work_away']),
+    ('bell: build across summary', 'if row.get("isCompactSummary"):', 'if False:', ['test_late_summary_during_a_build_keeps_the_task']),
     ('asking again is no life', 'if kind in ("user", "response_item") or kind == "assistant" and is_answer(row) or row["payload"].get("type") == "task_started":', 'if True:', ['test_a_hung_agent_gives_its_work_away_claude', 'test_a_hung_agent_gives_its_work_away_codex']),
     ('a note of its own is no life', 'kind == "assistant" and is_answer(row) or', 'kind == "assistant" or', ['test_a_hung_agent_gives_its_work_away_claude']),
     ('who only reads the file', 'if writing)', 'if True)', ['test_a_stopped_program_hangs_also_in_a_command_codex']),
