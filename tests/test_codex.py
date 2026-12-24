@@ -4,8 +4,10 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import Mock, patch
 
 from harness import Bus, box, plant_mail
+from test_activity import SessionBus
 
 ONE, TWO = ("-".join(str(n) * k for k in (8, 4, 4, 4, 12)) for n in (1, 2))  # built, so that no scan takes them for real ids
 BARRED = "Error: failed to start embedded app server: Operation not permitted (os error 1)"
@@ -447,3 +449,54 @@ class Codex(Bus):
         self.state["screens"]["w1:p2"] = "text\n\n› a half typed thought\n\n  model\n"
         self.save()
         self.assertIn("checks the box again in 10 s", self.send(to="b"))
+
+
+class QueuedBell(SessionBus):
+    def test_a_second_send_does_not_type_over_an_unread_queue_line(self):
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"].update(pane="w1:p2", bell_s=4)
+        self.bus.update(codex_link=Mock(side_effect=FileNotFoundError), box_problem=Mock(return_value=""),
+                        herdr_agents=lambda: {"w1:p2": {"agent": "codex"}}, defer_bell=Mock(),
+                        ring_codex=Mock(side_effect=["", self.bus["STILL_QUEUED"]]))
+        send = ("send", "--to", "b", "--from", "a")
+        with patch("time.time", return_value=self.bus["seconds"]("2026-12-09T12:00:00Z")) as clock, \
+                patch("subprocess.run", return_value=Mock(returncode=0)) as prompt:
+            self.command(*send, "first")
+            clock.return_value += 10
+            self.command(*send, "second")
+        prompt.assert_not_called()
+
+    def test_a_read_ends_the_queued_pause_in_a_private_window(self):
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"].update(pane="w1:p2", bell_s=120)
+        self.bus.update(codex_link=Mock(side_effect=FileNotFoundError), box_problem=Mock(return_value=""),
+                        herdr_agents=lambda: {"w1:p2": {"agent": "codex"}}, defer_bell=Mock(), ring_codex=Mock(return_value=""))
+        self.event("task_started", "busy")
+        send = ("send", "--to", "b", "--from", "a")
+        with patch("time.time", return_value=self.bus["seconds"]("2026-12-09T12:00:00Z")) as clock:
+            self.command(*send, "first")
+            self.assertEqual(self.bus["ring_codex"].call_count, 1)
+            self.event("task_complete", "busy")
+            self.command("read", "--me", "b")
+            clock.return_value += 10
+            self.command(*send, "second")
+        self.assertEqual(self.bus["ring_codex"].call_count, 2)
+
+    def test_short_typed_pause_does_not_shorten_the_queued_followup(self):
+        with self.bus["config_change"]() as cfg:
+            cfg["agents"]["b"].update(pane="w1:p2", bell_s=4)
+        self.bus.update(codex_link=Mock(side_effect=FileNotFoundError), box_problem=Mock(return_value=""),
+                        herdr_agents=lambda: {"w1:p2": {"agent": "codex"}},
+                        ring_codex=Mock(side_effect=["", self.bus["STILL_QUEUED"]]))
+        start = self.bus["seconds"]("2026-12-09T12:00:00Z")
+        now = start
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+        with patch("time.time", lambda: now), patch("time.monotonic", lambda: now), patch("time.sleep", sleep), \
+                patch("subprocess.Popen") as child, patch("subprocess.run", return_value=Mock(returncode=0)) as prompt:
+            self.command("send", "--to", "b", "--from", "a", "first")
+            self.assertEqual(self.bus["ring_codex"].call_count, 1)
+            self.command(*child.call_args.args[0][2:])
+        self.assertGreaterEqual(now - start, 600)
+        self.assertEqual(prompt.call_count, 1)
