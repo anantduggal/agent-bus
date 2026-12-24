@@ -1452,7 +1452,7 @@ def ring_locked(name: str, agent: dict, urgent: bool, held: int, defer: bool, re
         try:
             if not chat_writer(session_file("codex", codex)):
                 seen = (herdr_agents() or {}).get(pane, {})
-                if not seen.get("agent") or other_agent(name, seen):
+                if not seen.get("agent") or (other_agent(name, seen) if urgent else seen.get("name") != name):
                     pane = None  # same queue and timing as a chat without a configured pane
                 else:
                     codex, problem = "", "the joined chat is closed, its mail waits"
