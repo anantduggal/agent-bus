@@ -319,10 +319,16 @@ Without a pinger, it shows you the command to run outside the sandbox.
 The bus checks its own view of open files before reporting a closure. If a Codex command cannot see
 its own chat’s writer, missing writers tell it nothing about other chats.
 
-After a switch, Herdr may still name the old chat. A busy pane can only be reported as hung if the
-registered chat itself has an unfinished turn. To report repeated failures the watcher waits for two
+With a registered chat, the watcher reports a hang only if that chat has an unfinished turn.
+To report repeated failures the watcher waits for two
 uninterrupted idle minutes and checks that Codex still has the registered chat’s log open for writing.
 This gives Codex time to close the previous chat’s log after `/new`.
+
+Without a registration, or when the registered chat has closed and Herdr shows a different one,
+the watcher checks the chat shown in the pane for hangs and failed requests. The lead’s
+`agent-bus look` command uses the same rule to open the session in Zoetrope. Herdr can name the wrong
+chat on a shared server, so the lead may get another agent’s tasks and unread mail by mistake.
+Run `agent-bus join codex --here` in each new chat to keep the watcher on that chat.
 
 If `send` says `queued`, Codex has saved the bell. Only a read advances the inbox.
 
