@@ -1,4 +1,4 @@
-"""Codex is woken by its own command, `codex queue`; a typed line in its Herdr pane is the second way."""
+"""Without a shared daemon, Codex is woken by its own queue command or a typed bell in a Herdr pane."""
 import fcntl
 import signal
 import subprocess
@@ -47,7 +47,7 @@ class Codex(Bus):
         self.state["herdr_exit"] = 1
         self.save()
         out = self.join().stdout
-        self.assertIn("bells are queued in its Codex session", out)
+        self.assertIn("bells go to its Codex session", out)
         self.assertIn("bell queued in its Codex session", self.send())
         (call,) = self.queued()
         self.assertEqual(call[:5], ["codex", "queue", "--thread", ONE, "--message"])
@@ -181,7 +181,7 @@ class Codex(Bus):
 
     def test_join_says_what_a_quiet_pane_means(self):
         out = self.join("--here", "--quiet-pane", "w1:p2").stdout
-        self.assertNotIn("bells are queued", out)
+        self.assertNotIn("bells go to its Codex session", out)
         self.assertNotRegex(out, "mail wakes this|mail may not wake it")
         self.assertIn("nothing is put into its session", out)
         self.send()

@@ -294,12 +294,22 @@ Run "agent-bus join codex --here". Claude Code: also keep the "agent-bus wait" t
 Codex' sandbox does not let it note its session, so it asks you to allow the command, or shows you a line to run in
 another terminal: `agent-bus join codex --codex` and the session's id.
 After `/new`, run `agent-bus join codex --here` again. Several chats can share one Codex process, so
-its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a queued
+its pane id cannot tell the bus which chat you selected. Only the registered chat can receive a direct
 bell or speak for this agent. A pane you set stays in place until you change it or run `agent-bus join codex --pane none`.
 
-New mail then puts one line into that session with Codex' own command, `codex queue`: how many messages wait, and to run
-`agent-bus read`. The message itself is not in it, because Codex would take it for your words. The line leaves alone what
-you have typed. When Codex is busy, it comes at the end of the turn.
+On the shared Codex server, new mail reaches a running chat at its next model request. The bell tells
+Codex how many messages wait and asks it to run `agent-bus read`. The message stays in the inbox
+because Codex treats the bell as your words. Your draft and any open permission question stay untouched.
+One bell covers the mail waiting for that read. Mail that arrives after the read can ring immediately.
+
+The bus uses the local socket that Codex already provides. An idle window takes the line from its
+queue. One background process watches for up to ten minutes. If you start a task first, the bus can
+move its own waiting line into that turn. When the observer exits, a pending line stays on the queue.
+Codex accepts mail during automatic compaction. The separate `/review` and `/compact` commands can
+refuse new input, so the line waits until they finish.
+Reading the mail outside the sandbox removes a waiting line the bus put there through the server.
+For a private Codex process, urgent mail tries the explicit pane first. A queued line waits until
+the current turn ends.
 
 An explicit [pane](#the-doorbell) tells the bus where to type a bell and where to check activity.
 When the registered chat closes, the bell still rings in the pane if Herdr shows the agent there.
@@ -320,9 +330,7 @@ the watcher checks the chat shown in the pane for hangs and failed requests. The
 chat on a shared server, so the lead may get another agent’s tasks and unread mail by mistake.
 Run `agent-bus join codex --here` in each new chat to keep the watcher on that chat.
 
-Good to know: `send` says `queued`, which is not `read`: Codex also takes a line for a session that is closed, and runs it
-when you open that again. agent-bus looks into Codex' own list of waiting lines, so it never adds a second one while the
-first still waits.
+If `send` says `queued`, Codex has saved the bell. Only a read advances the inbox.
 
 **What works without Herdr:** all of this page but three things: waking agents other than Claude Code and Codex, reminders to
 idle agents (and word to the lead when one stays silent), and reading the screen to show or answer a dialog.
@@ -353,9 +361,10 @@ New mail then rings the bell: a short prompt that says how many messages are wai
 not ring for a message that is on its way into a Claude Code session, unless that takes more than ten minutes. It rings
 at most once every ten minutes. In Claude Code and Codex panes a read lets the next ordinary prompt through
 right away. Where the bus cannot read the input box, the usual interval still applies after a read or a change of focus.
-Urgent prompts (`send --urgent`) keep their one-minute interval. For a registered Codex chat the bell is the
-[line in its session](#codex-is-woken), at most every five seconds; it is typed in the pane when that fails, when an earlier
-line still waits there after ten minutes, and when the mail is urgent.
+Urgent typed prompts (`send --urgent`) keep their one-minute interval.
+An unread Codex queue entry still gets ten minutes before the bus tries typing a reminder.
+On the shared Codex server, [the prompt goes straight to the registered chat](#codex-is-woken).
+For a private Codex window with a pane, urgent mail tries the pane before the queue.
 
 <details>
 <summary>Names, timing and reminders</summary>
@@ -364,9 +373,9 @@ If the agent has a name in Herdr, it must be the same as its name here: the bell
 belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names,
 at most 40 characters.
 
-To ring more or less often, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`. For
-Claude Code and Codex the bell reads the input box first. If a draft or dialog is in the way, it checks every ten
-seconds for an empty box. It keeps trying for up to 30 bell intervals. The message is already in the inbox.
+To space out typed bells, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`.
+Before typing in a Claude Code or Codex pane, the bus reads the input box. If a draft or dialog is in the way,
+it checks every ten seconds for an empty box. It keeps trying for up to 30 bell intervals. The message is already in the inbox.
 
 If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-pane w1:p1`. Then agent-bus never types
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
