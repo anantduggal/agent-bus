@@ -472,9 +472,11 @@ def quiet_panes() -> list[dict]:
     return [q for part in read_all_local("local.json").values() for q in part.get("quiet", {}).values()]
 
 
-def person_chats_in(quiet: list[dict], pane: str, session: str | None) -> bool:
-    """True for a pane where a person chats with an agent, by the pane's id or by the session in it."""
-    return any(pane == q.get("pane") or (session and session == q.get("session")) for q in quiet)
+def person_chats_in(quiet: list[dict], pane: str, session: str | None, shown: str | None = None) -> bool:
+    """True for a pane where a person chats with an agent, by the pane's id or by the session in it. `shown` is the Codex chat
+    that Herdr names there. It can be wrong on a shared server, so it only counts for that pane, never for a registered chat."""
+    return any(pane == q.get("pane") or (session and session == q.get("session")) or
+               (shown and shown in (q.get("session"), q.get("shown"))) for q in quiet)
 
 
 def cmd_init(_args) -> None:
@@ -591,11 +593,11 @@ def cmd_join(args) -> None:
             quiet = local.setdefault("quiet", {})
             quiet.pop(name, None)
             if args.quiet_pane != "none":
-                quiet[name] = {"pane": args.quiet_pane, "session": session}
+                quiet[name] = {"pane": args.quiet_pane, "session": session, "shown": row.get("silence_session")}
         if args.quiet_pane == "none":
             print(f"{name} has no quiet pane any more")
         else:
-            print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session else
+            print(f"nothing is typed in pane {args.quiet_pane}" + (", nor where its session moves" if session or row.get("silence_session") else
                   ". CHECK the pane id: Herdr shows no agent session there"))
     quiet = name in read_local("local.json").get("quiet", {})
     bells = ("bells are queued in its Codex session" if codex_session(name) else
@@ -909,7 +911,7 @@ def herdr_agents() -> dict[str, dict] | None:
     """Herdr's agents by pane id, or None when Herdr cannot be asked."""
     try:
         rows = json.loads(ask_herdr("agent", "list").stdout)["result"]["agents"]
-        # A shared Codex server can report another chat in this pane. Only the watcher and its look command use this hint.
+        # A shared Codex server can report another chat in this pane. Keep this hint for quiet panes, the watcher and look.
         for row in rows:
             session = row.get("agent_session") or {}
             if row.get("agent") == "codex" or session.get("agent") == "codex":
@@ -955,7 +957,8 @@ def box_problem(name: str, pane: str) -> str:
         info = json.loads(got.stdout)["result"]["pane"]
         if info.get("pane_id") != pane:  # Herdr also takes other words for a pane; the name check below needs the id
             return "its pane in config.json is not a pane id"
-        if person_chats_in(quiet, pane, (info.get("agent_session") or {}).get("value")):  # config.json may say otherwise
+        shown = (info.get("agent_session") or {}).get("value")
+        if person_chats_in(quiet, pane, shown, shown):  # config.json may say otherwise
             return "a person chats in that pane: nothing is ever typed there"
         agents = herdr_agents()  # `pane get` does not tell the agent's name
         if agents is None:
@@ -2327,7 +2330,7 @@ class StuckWatch:
                 pane = agents.get(name, {}).get("pane")
                 seen, mine = herdr.get(pane) or {}, [q for q in raised if q["from"] == name]
                 session, dialog, text, short = (seen.get("agent_session") or {}).get("value"), None, "", ""
-                if seen.get("agent_status") == "blocked" and not other_agent(name, seen) and not person_chats_in(quiet, pane, session):
+                if seen.get("agent_status") == "blocked" and not other_agent(name, seen) and not person_chats_in(quiet, pane, session, seen.get("silence_session")):
                     text, short, asks = dialog_text(ask_herdr("pane", "read", pane, "--source", "visible", "--format", "ansi").stdout)
                     dialog = [pane, session, seen.get("state_change_seq")]  # this stays the same when one dialog follows another
                     dialog.append(asks or next((q["dialog"][3] for q in mine if q["dialog"][:3] == dialog), ""))
