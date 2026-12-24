@@ -2058,8 +2058,9 @@ def urgent_on_its_way(name: str, pane: str | None) -> bool:
 
 
 def to_ring_for(name: str, urgent: bool, pane: str | None) -> list[dict]:
-    """The mail a bell is for: what the agent's session neither has nor is about to get, and urgent mail from the start."""
-    return news(name, "read", "coming") or (news(name, "read") if urgent and urgent_on_its_way(name, pane) else [])
+    """The mail a bell is for: what the agent's session neither has nor is about to get. Where the bell is for urgent mail on its
+    way: all that is unread."""
+    return news(name, "read") if urgent and urgent_on_its_way(name, pane) else news(name, "read", "coming")
 
 
 def put_line(about: dict, said: str) -> None:

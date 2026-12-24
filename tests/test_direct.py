@@ -141,7 +141,8 @@ class Direct(Bus):
         plant_mail(self.root, "a", ["t"])
         self.assertIn("gets it at its next step\n", self.ok("send", "--to", "a", "--from", "b", "later"))
         self.assertEqual(self.bells(), [])
-        self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "b", "--urgent", "stop"))
+        self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "boss", "--urgent", "stop"))
+        self.assertIn("bus: 3 unread for a from b, boss, t. Run: ", str(self.bells()), "the line names all, the urgent one too")
 
     def test_an_urgent_bell_is_for_urgent_mail_that_wants_one(self):
         self.claude.state = "busy"
