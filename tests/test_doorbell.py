@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -111,7 +110,7 @@ class Doorbell(Bus):
             self.assertTrue(self.wait_for(lambda: "gave up after 30" in self.ping_log.read_text()))
 
     def test_one_shot_ping_does_not_pass_for_a_dead_pinger(self):
-        (self.root / "pinger.json").write_text(f'{{"at": {time.time()}, "every": 60, "to": "g", "pid": 1}}')
+        (self.root / "pinger.json").write_text(f'{{"at": {self.now}, "every": 60, "to": "g", "pid": 1}}')
         with open(self.root / "ping.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertIn("NOT RUNNING", self.ok("now"))
@@ -122,7 +121,6 @@ class Doorbell(Bus):
         self.assertTrue(self.wait_for(lambda: self.bell_due(path) > self.now), f"no retry of {path.name}")
 
     def test_waiting_bells_do_not_pile_up(self):
-        self.hold_clock()
         self.cfg["agents"]["a"].update(bell_s=20, urgent_s=1)
         self.state["screen"] = box("draft")
         self.save()
@@ -164,13 +162,13 @@ class Doorbell(Bus):
         self.assertEqual((len(self.inbox("a")), len(self.inbox("b"))), (1, 1))
 
     def test_two_senders_at_once_ring_once(self):
-        ps = [subprocess.Popen([sys.executable, str(self.tool), "send", "--to", "a", "--from", f"t{i}", "hi"], env=self.env,
+        self.state["takes"] = {"agent prompt": 1}
+        ps = [self.world.popen([sys.executable, str(self.tool), "send", "--to", "a", "--from", f"t{i}", "hi"], env=self.env,
                                stdout=subprocess.DEVNULL) for i in range(6)]
         self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 6)
         self.assertEqual((len(self.bells()), len(self.inbox("a"))), (1, 6))
 
     def test_urgent_retry_stays_urgent(self):
-        self.hold_clock()
         self.cfg["agents"]["a"]["urgent_s"] = 1
         self.state["screen"] = box("draft")
         self.save()
@@ -184,7 +182,7 @@ class Doorbell(Bus):
     def test_dead_pinger_is_not_trusted_and_a_new_one_rings(self):
         env = {"PATH": "/usr/bin:/bin"}
         (self.root / "ping.lock").write_text("1")  # what a killed pinger leaves behind
-        (self.root / "pinger.json").write_text(f'{{"at": {time.time()}, "every": 60, "to": "g", "pid": 1}}')
+        (self.root / "pinger.json").write_text(f'{{"at": {self.now}, "every": 60, "to": "g", "pid": 1}}')
         self.assertIn("no pinger is running", self.ok("send", "--to", "a", "--from", "b", "--urgent", "hi", env=env))
         self.ok("send", "--to", "a", "--from", "b", "later", env=env)
         self.assertEqual((self.root / "a/bell_wanted").read_text(), "urgent 0\nnormal 0\n", "a normal send must not undo an urgent one")
@@ -194,7 +192,6 @@ class Doorbell(Bus):
 
     def test_pinger_started_late_takes_over_a_retried_bell(self):
         """A sandboxed sender keeps retrying without Herdr; the pinger starts while the box is busy; then the box clears."""
-        self.hold_clock()
         self.cfg["agents"]["a"]["bell_s"] = 1
         self.state["screen"] = box("draft")
         self.save()
@@ -213,7 +210,6 @@ class Doorbell(Bus):
             self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_urgent_does_not_wait_for_a_normal_bell(self):
-        self.hold_clock()
         self.cfg["agents"]["a"]["urgent_s"] = 2
         self.save()
         (self.root / "a").mkdir()
@@ -228,7 +224,6 @@ class Doorbell(Bus):
         self.assertEqual(len(self.wait_for(self.bells)), 1)
 
     def test_urgent_that_cannot_ring_does_not_cancel_a_normal_bell(self):
-        self.hold_clock()
         self.cfg["agents"]["a"].update(bell_s=5, urgent_s=2)
         self.save()
         (self.root / "a").mkdir()
@@ -242,7 +237,7 @@ class Doorbell(Bus):
 
     def test_a_damaged_or_future_stamp_does_not_stop_the_bells(self):
         (self.root / "a").mkdir()
-        for i, stamp in enumerate(("junk", "inf", "nan", str(time.time() + 9e6))):
+        for i, stamp in enumerate(("junk", "inf", "nan", str(self.now + 9e6))):
             with self.subTest(stamp=stamp):
                 (self.root / "a/last_bell").write_text(stamp)
                 self.assertIn("bell rung", self.ok("send", "--to", "a", "--from", "b", "hi"))
@@ -259,7 +254,7 @@ class Doorbell(Bus):
 
     def test_pinger_rings_for_a_bell_whose_process_is_gone(self):
         plant_mail(self.root, "a", ["t"])
-        (self.root / "a/pending_urgent").write_text(str(time.time() - 31))
+        (self.root / "a/pending_urgent").write_text(str(self.now - 31))
         with self.watch():
             self.assertEqual(len(self.wait_for(self.bells)), 1)
             self.assertFalse((self.root / "a/pending_urgent").exists())
@@ -278,7 +273,6 @@ class Doorbell(Bus):
             self.assertFalse((self.root / "a/bell_wanted").exists())
 
     def test_deferred_bell_rings_once_box_clears(self):
-        self.hold_clock()
         self.cfg["agents"]["a"]["bell_s"] = 1
         self.state["screen"] = box("draft")
         self.save()

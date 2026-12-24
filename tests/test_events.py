@@ -275,7 +275,6 @@ class Follow(Events):
         self.assertEqual(self.news(), {"a": ["task T1 done. Open now: your T2"]})
 
     def test_ten_changes_ring_once_now_and_once_later(self):
-        self.hold_clock()
         self.add("lead")
         self.follow("a", "T1")
         for i in range(5):
@@ -295,7 +294,6 @@ class Follow(Events):
         self.tool.write_text(source.replace("JOIN_S = 20 ", f"JOIN_S = {join_s} "))
 
     def test_notices_close_together_are_one_bell(self):
-        self.hold_clock()
         self.quick(3)
         self.follow("a", "topic:x")
         for i in range(4):
@@ -315,7 +313,6 @@ class Follow(Events):
         self.assertEqual(len(self.bells()), 2, "read in the meantime: no bell")
 
     def test_a_joined_bell_keeps_to_the_bell_interval(self):
-        self.hold_clock()
         self.quick(1)
         self.cfg["agents"]["a"]["bell_s"] = 600
         self.save()
@@ -346,28 +343,21 @@ class Follow(Events):
             self.assertIn("no pane configured", self.ok("publish", "topic:x", "--from", "b", "x"))
         self.assertFalse((self.root / "c/pending_notice").exists())
 
-    def test_two_notices_at_once_ring_once(self):
-        self.quick(60)
-        self.follow("a", "topic:x")
-        ps = [subprocess.Popen([sys.executable, str(self.tool), "publish", "topic:x", "--from", "b", str(i)], env=self.env, stdout=subprocess.DEVNULL) for i in range(4)]
-        self.assertEqual([p.wait(WAIT_S) for p in ps], [0] * 4)
-        self.assertEqual((len(self.bells()), len(self.inbox("a"))), (1, 4))
-
     def test_two_notices_at_the_same_moment_do_not_both_ring(self):
         code = """if 1:
-            import importlib.machinery, importlib.util, sys, time
+            import importlib.machinery, importlib.util, sys
             loader = importlib.machinery.SourceFileLoader("bus", sys.argv[1])
             bus = importlib.util.module_from_spec(importlib.util.spec_from_loader("bus", loader))
             loader.exec_module(bus)
             real = bus.read_file
             def slow(path, *args):
                 text = real(path, *args)
-                time.sleep(0.8 if path.name == "last_notice" else 0)
+                bus.time.sleep(0.8 if path.name == "last_notice" else 0)
                 return text
             bus.read_file = slow
             print(bus.join_notice("a"))
         """
-        ps = [subprocess.Popen([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        ps = [self.world.popen([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
         waits = sorted(int(p.communicate(timeout=WAIT_S)[0]) for p in ps)
         self.assertEqual(waits[0], 0)
         self.assertGreater(waits[1], 0)
@@ -413,7 +403,7 @@ class Follow(Events):
         subprocess.run(["git", "-C", str(repo), *names, *args], check=True, capture_output=True, env=env)
 
     def publish_commit(self, folder, *args):
-        return subprocess.run([sys.executable, str(self.tool), "publish", "--from", "lead", "commit", *args], cwd=folder, capture_output=True, text=True,
+        return self.world.run([sys.executable, str(self.tool), "publish", "--from", "lead", "commit", *args], cwd=folder, capture_output=True, text=True,
                               env={**self.env, "PATH": self.env["PATH"] + ":" + os.environ["PATH"]}, timeout=WAIT_S)
 
     def test_a_commit_tells_whoever_follows_what_it_changed(self):

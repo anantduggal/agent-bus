@@ -3,81 +3,36 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 
+import stand_in
+from world import World
+
 REPO = Path(__file__).resolve().parent.parent
 TOOL = Path(os.environ.get("AGENT_BUS_TOOL", REPO / "agent-bus")).resolve()
 RULE = "─" * 40
 HERE_SCREENS = Path(__file__).resolve().parent / "screens"
-WAIT_S = 60  # A ceiling on waiting for a process, independent of the tool's clock.
+WAIT_S = 60  # on the world's clock
 
-FAKE = r'''#!%s
-import json, os, sys
-here = os.environ["FAKE_DIR"]
-me = os.path.basename(sys.argv[0])
-args = sys.argv[1:]
-with open(os.path.join(here, "calls.jsonl"), "a") as f:
-    f.write(json.dumps([me] + args) + "\n")
-state = json.load(open(os.path.join(here, "state.json")))
-if me == "herdr":
-    if state.get("herdr_exit"):
-        sys.exit(state["herdr_exit"])
-    if args[:2] == ["agent", "list"]:
-        print(json.dumps({"result": {"agents": state["agents"]}}))
-    elif args[:2] == ["pane", "get"]:
-        if state.get("read_exit"):
-            sys.exit(state["read_exit"])
-        found = next((a for a in state["agents"] if a["pane_id"] == args[2] or args[2] == "--current"), None)
-        if not found:
-            print(json.dumps({"error": {"code": "pane_not_found"}}))
-            sys.exit(1)
-        # as the real one: no name and no state_change_seq here, only in `agent list`
-        print(json.dumps({"result": {"pane": {k: v for k, v in found.items() if k not in ("name", "state_change_seq")}}}))
-    elif args[:2] in (["pane", "read"], ["agent", "read"]):
-        if state.get("read_exit"):
-            sys.exit(state["read_exit"])
-        if state.get("read_hangs"):
-            import time
-            time.sleep(state["read_hangs"])
-        sys.stdout.write(state["screens"].get(args[2], state["screen"]))
-    elif args[:2] == ["pane", "send-keys"] and args[3:] == ["esc"] and state.get("esc", "closes") != "closes":
-        sys.exit(state["esc"])
-    elif args[:2] == ["pane", "send-keys"]:  # Esc closes the dialog
-        next(a for a in state["agents"] if a["pane_id"] == args[2])["agent_status"] = "idle"
-        state.update(state.get("after_esc", {}))
-        for row in state.get("chat_rows", []):  # what Claude Code notes then
-            with open(state["chat"], "a") as chat:
-                chat.write((row if isinstance(row, str) else json.dumps(row)) + "\n")
-        json.dump(state, open(os.path.join(here, "state.json"), "w"))
-    elif args[:2] == ["agent", "prompt"]:
-        sys.exit(state.get("prompt_exit", 0))
-    elif args[:2] == ["tab", "create"]:
-        print(json.dumps({"result": {"root_pane": {"pane_id": "w9:p9"}}}))
-elif me == "codex":  # as Codex 0.179.0: a queued line stays in its database until the session's turn ends
-    if state.get("codex_exit"):
-        sys.exit(state.get("codex_says", "Error") if state["codex_exit"] == 1 else state["codex_exit"])
-    import sqlite3, time
-    os.makedirs(os.environ["HOME"] + "/.codex", exist_ok=True)
-    with sqlite3.connect(os.environ["HOME"] + "/.codex/queue_1.sqlite") as db:
-        db.execute("create table if not exists queued_items (thread_id text, payload_json text)")
-        if state.get("codex_busy"):
-            text = json.dumps({"UserInput": {"content": [{"type": "text", "text": args[4]}]}}, separators=(",", ":"))
-            db.execute("insert into queued_items values (?, ?)", (args[2], text))
-elif me == "swarm":
-    if state.get("swarm_exit"):
-        sys.exit(state["swarm_exit"])
-    print(state["swarm_text"] if "swarm_text" in state else json.dumps(state["swarm"]))
-elif me == "zoe":
-    print("session tree for " + args[-1])
-''' % sys.executable
+FAKE = f"""#!{sys.executable}
+import sys, time
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+import stand_in
+try:
+    code, out, err = stand_in.answer(sys.argv)
+except stand_in.Hangs as e:
+    time.sleep(e.args[0])
+    raise SystemExit
+sys.stdout.write(out)
+sys.stderr.write(err)
+raise SystemExit(code)
+"""
 
 
 def box(text=""):
@@ -112,7 +67,8 @@ class Bus(unittest.TestCase):
         self.root.mkdir()
         self.tool = self.dir / "agent-bus"
         shutil.copy(TOOL, self.tool)
-        self.addCleanup(self.stop_deferred)
+        self.world = World({name: self.stand_in for name in ("herdr", "zoe", "codex", str(self.dir / "bin/swarm"))})
+        self.addCleanup(self.world.close)
         bins = self.dir / "bin"
         bins.mkdir()
         (self.dir / "home").mkdir()
@@ -130,19 +86,30 @@ class Bus(unittest.TestCase):
         (self.dir / "state.json").write_text(json.dumps(self.state))
         (self.root / "config.json").write_text(json.dumps(self.cfg))
 
-    def hold_clock(self):
-        """Only the tool and its children see this clock. Test deadlines still use real time."""
-        shutil.copy(Path(__file__).with_name("bell_clock.py"), self.dir)
-        source = self.tool.read_text()
-        self.assertEqual(source.count("\nimport time\n"), 1)
-        self.tool.write_text(source.replace("\nimport time\n", "\nimport bell_clock as time\n"))
-        self.set_clock(time.time())
+    def stand_in(self, args, path, timeout):
+        if path is None:
+            raise FileNotFoundError(2, "No such file or directory", args[0])
+        if Path(path).read_text() != FAKE:
+            return None  # the test has put a program of its own there
+        self.world.sleep(self.state.get("takes", {}).get(" ".join(args[1:3]), 0))
+        try:
+            return stand_in.answer(args)
+        except stand_in.Hangs as e:
+            self.world.sleep(min(e.args[0], timeout or e.args[0]))
+            if timeout and timeout < e.args[0]:
+                raise subprocess.TimeoutExpired(args, timeout) from None
+            return 0, "", ""
+
+    @property
+    def now(self):
+        return self.world.now
 
     def set_clock(self, now):
-        self.now = now
-        temp = self.dir / "next"
-        temp.write_text(str(now))
-        temp.replace(self.dir / "now")
+        self.world.advance(now)
+
+    def advance_to_bell(self, due):
+        self.assertGreater(due, self.now)
+        self.world.advance(due + 0.01)
 
     @staticmethod
     def bell_due(path):
@@ -151,44 +118,33 @@ class Bus(unittest.TestCase):
         except FileNotFoundError:
             return 0
 
-    def advance_to_bell(self, due):
-        self.assertGreater(due, self.now)
-        self.assertTrue(self.wait_for((self.dir / f"started-{due}").exists), f"bell due at {due} did not start")
-        self.set_clock(due)
-
     def sleepers(self):
-        out = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, timeout=WAIT_S, check=True).stdout
-        return [x for x in out.splitlines() if f"{self.tool.parent.name}/agent-bus bell" in x]
+        """The command lines of the deferred bells that still wait."""
+        return [" ".join(map(str, p.args)) for p in self.deferred()]
+
+    def deferred(self):
+        return [p for p in self.world.processes if p.returncode is None and "bell" in p.args]
 
     def stop_deferred(self):
-        """Deferred bells sleep in their own process; stop only this test's, found by its unique folder."""
-        for line in self.sleepers():
-            try:
-                os.kill(int(line.split()[0]), signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        for p in self.deferred():
+            p.terminate()
+
+    def begin(self, *args, env=None, **kw):
+        """The command as a process that goes on beside the test."""
+        return self.world.popen([sys.executable, self.tool, *args], env={**self.env, **(env or {})}, **kw)
 
     @contextmanager
     def watch(self, to="g", every=30):
-        """Keep the pinger's flushed log readable while the test waits for a pass."""
         self.ping_log = self.dir / "ping.log"
         with self.ping_log.open("w") as log:
-            p = subprocess.Popen([sys.executable, str(self.tool), "ping", "--to", to, "--watch", str(every)],
-                                 env=self.env, stdout=log, stderr=subprocess.STDOUT)
-        try:
-            yield p
-        finally:
-            p.terminate()
+            p = self.begin("ping", "--to", to, "--watch", str(every), stdout=log, stderr=subprocess.STDOUT)
             try:
-                p.wait(WAIT_S)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait(WAIT_S)
-                raise
+                yield p
+            finally:
+                p.terminate()
 
     def run_bus(self, *args, stdin=None, env=None, timeout=WAIT_S, cwd=None):
-        return subprocess.run([sys.executable, str(self.tool), *args], capture_output=True, text=True, input=stdin,
-                              env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
+        return self.world.run([sys.executable, self.tool, *args], input=stdin, env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
 
     def ok(self, *args, **kw):
         r = self.run_bus(*args, **kw)
@@ -211,12 +167,7 @@ class Bus(unittest.TestCase):
         return [json.loads(x) for x in p.read_text().splitlines() if x[:1] not in ("", "#")] if p.exists() else []
 
     def wait_for(self, what, seconds=WAIT_S):
-        end = time.monotonic() + seconds
-        while True:
-            seen = what()
-            if seen or time.monotonic() >= end:
-                return seen
-            time.sleep(0.1)
+        return self.world.until(what, seconds)
 
     def files(self):
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}

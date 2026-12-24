@@ -44,7 +44,7 @@ class Asking(Bus):
     def python(self, code):
         load = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); ")
-        r = subprocess.run([sys.executable, "-B", "-c", load + code, str(self.tool)], capture_output=True, text=True, env=self.env, timeout=WAIT_S)
+        r = self.world.run([sys.executable, "-B", "-c", load + code, str(self.tool)], capture_output=True, text=True, env=self.env, timeout=WAIT_S)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -357,7 +357,7 @@ class Questions(Asking):
         self.assertNotIn("nobody waits", self.ok("board"))
 
     def test_wait_ends_with_new_mail(self):
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.PIPE, text=True)
+        p = self.world.popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
@@ -378,7 +378,7 @@ class Questions(Asking):
             self.ok("wait", "--me", name)
         self.assertIn("wait --me boss", self.ok("read", "--me", "boss").splitlines()[-1])
         self.assertNotIn("nobody waits", self.ok("read", "--me", "a"), "a has a pane, where bells ring")
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.DEVNULL)
+        p = self.world.popen([sys.executable, str(self.tool), "wait", "--me", "boss"], env=self.env, stdout=subprocess.DEVNULL)
         self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
         self.assertTrue(self.wait_for(lambda: "True" in self.python("print(m.someone_waits('boss'))")))

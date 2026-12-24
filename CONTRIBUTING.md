@@ -16,6 +16,9 @@ python3 tests/run.py
 The tests build a throwaway bus for each case and use stand-ins for Herdr and the other optional tools. They need none of
 them installed, and they cannot reach your own bus.
 
+They do not wait. `tests/world.py` runs each command, late bell and watcher in turns on a clock of its own, so ten minutes pass
+at once. `tests/test_real.py` starts the real program for the few things that only it can show.
+
 To try a change by hand, use a throwaway bus too:
 
 ```bash

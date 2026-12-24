@@ -1,5 +1,5 @@
-"""Run every test, each in its own process and throwaway bus, a few at a time. `--mutants` then removes each ping and
-doorbell condition in turn and checks that a test notices. Usage: python3 tests/run.py [--mutants] [--workers N]"""
+"""Run every test, one process for each file, on a bus of its own. `--mutants` then removes each safety condition in turn and
+checks that a test notices. Usage: python3 tests/run.py [--mutants] [--workers N]"""
 import argparse
 import os
 import subprocess
@@ -617,27 +617,30 @@ def names(suite):
         yield from names(t) if isinstance(t, unittest.TestSuite) else [t.id()]
 
 
-def run(test, tool=None):
+def run(tests, tool=None):
     env = {**os.environ, **({"AGENT_BUS_TOOL": str(tool)} if tool else {})}
     t0 = time.time()
-    r = subprocess.run([sys.executable, "-B", "-m", "unittest", test], cwd=HERE, env=env, capture_output=True, text=True, timeout=120)
-    return test, r.returncode, r.stderr, time.time() - t0
+    r = subprocess.run([sys.executable, "-B", "-m", "unittest", *tests], cwd=HERE, env=env, capture_output=True, text=True, timeout=300)
+    return tests, r.returncode, r.stderr, time.time() - t0
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mutants", action="store_true")
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=os.cpu_count())
     a = ap.parse_args()
     tests = sorted(names(unittest.defaultTestLoader.discover(str(HERE))))
+    files = {}
+    for t in tests:
+        files.setdefault(t.split(".")[0], []).append(t)
     bad, t0 = 0, time.time()
     with ThreadPoolExecutor(a.workers) as pool:
-        for test, code, err, secs in pool.map(run, tests):
-            print(f"{'ok  ' if code == 0 else 'FAIL'} {secs:5.1f} s {test}")
+        for of_file, code, err, secs in pool.map(run, files.values()):
+            print(f"{'ok  ' if code == 0 else 'FAIL'} {secs:5.1f} s {len(of_file):4} tests {of_file[0].split('.')[0]}")
             if code:
                 bad += 1
                 print(err)
-        print(f"{len(tests)} tests, {bad} failed, {time.time() - t0:.0f} s")
+        print(f"{len(tests)} tests in {len(files)} files, {bad} files failed, {time.time() - t0:.0f} s")
         if a.mutants:
             with tempfile.TemporaryDirectory(prefix="agent-bus-mutants-") as d:
                 jobs = []
@@ -647,7 +650,7 @@ def main():
                     tool.write_text(SOURCE.replace(old, new))
                     for t in must:
                         full = next(x for x in tests if x.endswith("." + t))
-                        jobs.append((what, t, pool.submit(run, full, tool)))
+                        jobs.append((what, t, pool.submit(run, [full], tool)))
                 missed = 0
                 for what, t, job in jobs:
                     _, code, err, _ = job.result()

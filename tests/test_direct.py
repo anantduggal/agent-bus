@@ -1,13 +1,9 @@
 """Direct delivery: a message goes into the recipient's Claude session, and the bus knows whether it was read."""
 import json
-import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -29,25 +25,15 @@ class Session:
         self.about, self.chat = home / f"sessions/{session[0]}.json", home / f"projects/p/{session}.jsonl"
         self.chat.write_text("")
         self.about.write_text(json.dumps({"sessionId": session, "messagingSocketPath": str(short / "s"), "status": "idle"}))
-        self.server = socket.socket(socket.AF_UNIX)
-        self.server.bind(str(short / "s"))
-        self.server.listen()
-        test.addCleanup(self.server.close)
-        threading.Thread(target=self.serve, daemon=True).start()
+        test.world.sockets[str(short / "s")] = self.take
 
-    def serve(self):
-        while True:
-            try:
-                line, _ = self.server.accept()
-            except OSError:
-                return
-            with line:
-                text = json.loads(line.makefile().readline())["message"]["content"]
-            self.got.append(text)
-            if self.state != "silent":
-                self.add({"type": "queue-operation", "operation": "enqueue", **({} if self.state == "bare" else {"content": text})})
-            if self.state == "idle":
-                self.read(text)
+    def take(self, line):
+        text = json.loads(line)["message"]["content"]
+        self.got.append(text)
+        if self.state != "silent":
+            self.add({"type": "queue-operation", "operation": "enqueue", **({} if self.state == "bare" else {"content": text})})
+        if self.state == "idle":
+            self.read(text)
 
     def read(self, text):
         self.add({"type": "user", "message": {"role": "user", "content": f"Another Claude session sent a message: {text}"}})
@@ -96,7 +82,7 @@ class Direct(Bus):
         self.claude.state = "busy"
         self.ok("send", "--to", "a", "--from", "b", "x")
         late = self.root / "a/pending_bell"
-        self.assertGreater(float(late.read_text()), time.time() + 590)
+        self.assertGreater(float(late.read_text()), self.now + 590)
         self.assertIn("nothing unread", self.ok("bell", "--to", "a"))
         self.assertEqual(self.bells(), [])
         path = self.root / "a/posted.json"
@@ -109,11 +95,11 @@ class Direct(Bus):
         self.ok("send", "--to", "a", "--from", "b", "x")
         self.state["agents"][0]["agent_session"] = {"value": "gone"}  # such as mail from a sandboxed Codex: only the bell is left
         self.save()
-        (self.root / "a/last_bell").write_text(str(time.time()))
+        (self.root / "a/last_bell").write_text(str(self.now))
         self.cfg["agents"]["a"]["bell_s"] = 100
         self.save()
         self.assertIn("rings in", self.ok("send", "--to", "a", "--from", "b", "y"))
-        self.assertLess(float((self.root / "a/pending_bell").read_text()), time.time() + 101)
+        self.assertLessEqual(float((self.root / "a/pending_bell").read_text()), self.now + 101)
 
     def test_queue_rows_without_their_text(self):
         """The real ones have it in some sessions and not in others."""
@@ -134,15 +120,14 @@ class Direct(Bus):
     def test_falls_back_to_the_bell_and_says_so(self):
         self.claude.state = "silent"
         self.assertIn("does not show it, so: bell rung", self.ok("send", "--to", "a", "--from", "b", "x"))
-        self.claude.server.close()
-        os.unlink(json.loads(self.claude.about.read_text())["messagingSocketPath"])
+        self.world.sockets.clear()
         self.assertIn("cannot be reached", self.ok("send", "--to", "a", "--from", "b", "x"))
         self.assertEqual(self.cursor(), 0)
 
     def test_wait_does_not_end_for_what_the_session_gets_anyway(self):
         self.claude.state = "busy"
         self.ok("send", "--to", "a", "--from", "b", "x")
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
+        p = self.world.popen([sys.executable, str(self.tool), "wait", "--me", "a"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait, WAIT_S)
         self.addCleanup(p.kill)
@@ -166,7 +151,7 @@ class Direct(Bus):
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); row = {'from': 'b'}; "
                 "looks = [[row], [], [row], [row]]; m.news = lambda me, *but: looks.pop(0); slept = []; m.time.sleep = slept.append; "
                 "m.cmd_wait(argparse.Namespace(me='a')); print(len(looks), slept == [m.QUEUE_LOOK_S, 1, m.QUEUE_LOOK_S])")
-        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
+        r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertEqual(r.stdout.splitlines()[-1:], ["0 True"], r.stderr)
 
     def test_a_damaged_record_of_posts_is_forgotten(self):
@@ -292,7 +277,7 @@ class Direct(Bus):
         self.assertNotIn("PLANTED", "".join(self.claude.got))
 
     def test_a_notice_that_comes_from_the_board_goes_into_no_session(self):
-        notice = {"to": "a", "sender": "b", "text": "PLANTED", "topic": "", "says": "", "run": "", "direct": True, "once": "0" * 12, "at": time.time() - 100}
+        notice = {"to": "a", "sender": "b", "text": "PLANTED", "topic": "", "says": "", "run": "", "direct": True, "once": "0" * 12, "at": self.now - 100}
         (self.root / "board.json").write_text(json.dumps({"next": 1, "tasks": {}, "to_tell": [notice]}))
         self.ok("read", "--me", "b")
         self.assertEqual([r["text"] for r in self.inbox("a")], ["PLANTED"])
@@ -355,7 +340,7 @@ class Direct(Bus):
         """Such as the pinger, which repeats what it finds in files: its messages ring."""
         code = ("import importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); print(m.deliver('a', 'b', 'x'))")
-        r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
+        r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertIn("bell rung", r.stdout, r.stderr)
         self.assertEqual(self.claude.got, [])
 
@@ -404,7 +389,7 @@ class Direct(Bus):
                 "m.cursor = cursor; p = {'n': 2, 'seen': False}; m.mark_seen('a', [p], p)")
         for moved in (2, 3):
             (self.root / "a/cursor").write_text("1")
-            r = subprocess.run([sys.executable, "-B", "-c", code, str(self.tool), str(moved)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
+            r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool), str(moved)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
             self.assertEqual((r.stderr, self.cursor()), ("", moved))
 
     def test_a_session_renamed_in_herdr_gets_no_mail_for_its_old_name(self):
@@ -425,7 +410,7 @@ class Direct(Bus):
         self.assertIn("waiting", self.ok("send", "--to", "boss", "--from", "b", "--urgent", "x"))
         late = self.root / "boss/pending_urgent"
         self.assertTrue(late.exists())
-        self.assertGreater(float(late.read_text()), time.time() + 590)
+        self.assertGreater(float(late.read_text()), self.now + 590)
     def test_a_sandboxed_sender_leaves_the_line_to_the_pinger(self):
         """Codex's sandbox refuses the connection to the session; without a pane there is no bell in Herdr either."""
         self.state["agents"][0]["name"] = None
@@ -434,7 +419,7 @@ class Direct(Bus):
         refused = ("import socket, sys, runpy\ndef no(*a): raise PermissionError(1, 'Operation not permitted')\n"
                    "socket.socket = type('S', (socket.socket,), {'connect': no})\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')")
         send = [sys.executable, "-B", "-c", refused, str(self.tool), "send", "--to", "boss", "--from", "b"]
-        r = subprocess.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
+        r = self.world.run([*send, "no pinger"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertIn("no pinger is running", r.stdout, r.stderr)
         with self.watch("boss"):
             self.assertTrue(self.wait_for((self.root / "pinger.json").exists))
@@ -442,7 +427,7 @@ class Direct(Bus):
             self.assertTrue(self.wait_for(lambda: self.claude.got))
             self.assertRegex(self.claude.got[0], r"^bus: 1 unread for boss from b\. Run: ")
             (self.root / "boss/last_bell").unlink()
-            r = subprocess.run([*send, "hi"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
+            r = self.world.run([*send, "hi"], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
             self.assertIn("cannot reach its session: the pinger rings the bell", r.stdout, r.stderr)
             self.assertTrue(self.wait_for(lambda: len(self.claude.got) >= 2))
             self.assertRegex(self.claude.got[1], r"^bus: 2 unread for boss from b\.")
@@ -456,7 +441,7 @@ class Direct(Bus):
         late = self.root / "boss/pending_bell"
         self.assertIn("nothing unread", self.ok("bell", "--to", "boss"), "it is still on its way")
         self.assertTrue(late.exists())
-        self.assertGreater(float(late.read_text()), time.time() + 590, "but the next bell is planned")
+        self.assertGreater(float(late.read_text()), self.now + 590, "but the next bell is planned")
         self.claude.read(self.claude.got[0])
         self.ok("bell", "--to", "boss")
         self.assertFalse(late.exists(), "it was read, so nothing is left to ring for")

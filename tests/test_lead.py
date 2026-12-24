@@ -26,7 +26,7 @@ class Lead(Events):
 
     def test_messages_in_order_one_line_each_and_only_what_is_new(self):
         self.say("a", "b", "first", "--topic", "login")
-        time.sleep(1.1)  # times are whole seconds
+        self.world.sleep(1.1)  # times are whole seconds
         self.say("b", "g", "to both")
         self.say("a", "lead", "for the lead itself")
         self.say("lead", "a", "from the lead")
@@ -63,7 +63,7 @@ class Lead(Events):
         self.say("a", "b", "old")
         box = self.root / "b/inbox.jsonl"
         row = json.loads(box.read_text())
-        row["ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 3600))
+        row["ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - 2 * 3600))
         box.write_text(json.dumps(row) + "\n")
         self.assertIn("--since goes further", self.look())
         self.assertIn(": old", self.look("--since", "3"))
@@ -75,7 +75,7 @@ class Lead(Events):
         self.say("a", "b", "and one more")
         self.add("c", by="c", title="a new task")
         self.ok("publish", "topic:release", "--from", "a", "2.1 is out")
-        long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5 * 3600))
+        long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - 5 * 3600))
         for path in (self.root / "b/inbox.jsonl", self.root / "board.json"):
             path.write_text(re.sub(r"\d{4}-\d\d-\d\dT[\d:]{8}Z", long_ago, path.read_text()))
         out = self.look()

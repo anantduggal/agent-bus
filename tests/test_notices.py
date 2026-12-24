@@ -5,7 +5,6 @@ import runpy
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -15,9 +14,9 @@ from harness import TOOL, Bus
 LOAD = ("import importlib.machinery, importlib.util, os, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
         "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); sys.argv = sys.argv[1:]; ")
 STOPPED = {
-    "before the first": "m.deliver = lambda *a, **k: os._exit(9); ",
-    "between two": "real, n = m.deliver, []; m.deliver = lambda *a, **k: os._exit(9) if n else (n.append(1), real(*a, **k))[1]; ",
-    "after the last": "m.strike_out = lambda told: told and os._exit(9); ",
+    "before the first": "m.deliver = lambda *a, **k: m.os._exit(9); ",
+    "between two": "real, n = m.deliver, []; m.deliver = lambda *a, **k: m.os._exit(9) if n else (n.append(1), real(*a, **k))[1]; ",
+    "after the last": "m.strike_out = lambda told: told and m.os._exit(9); ",
 }
 
 
@@ -119,7 +118,7 @@ class Notices(Bus):
         self.before = {name: len(self.inbox(name)) for name in ("boss", "c")}
 
     def stop(self, how, *args):
-        r = subprocess.run([sys.executable, "-B", "-c", LOAD + how + "m.main()", str(self.tool), *args], capture_output=True, text=True, env=self.env)
+        r = self.world.run([sys.executable, "-B", "-c", LOAD + how + "m.main()", str(self.tool), *args], capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 9, r.stderr)
 
     def left(self, **changes):
@@ -162,7 +161,7 @@ class Notices(Bus):
     def test_and_so_does_a_wait_that_is_running(self):
         """An agent that only waits runs no other command."""
         self.ok("read", "--me", "c")
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", "c"], env=self.env, stdout=subprocess.PIPE, text=True)
+        p = self.world.popen([sys.executable, str(self.tool), "wait", "--me", "c"], env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
@@ -188,7 +187,7 @@ class Notices(Bus):
 
     def test_stopped_before_the_bell_it_rings_later(self):
         self.ok("task", "add", "--owner", "boss", "--from", "a", "--pri", "P1", "--no-bell", "z")
-        self.stop("m.ring = lambda *a, **k: os._exit(9); ", "task", "update", "T3", "--from", "boss", "--status", "done")
+        self.stop("m.ring = lambda *a, **k: m.os._exit(9); ", "task", "update", "T3", "--from", "boss", "--status", "done")
         self.assertEqual((len(self.inbox("a")), self.bells()), (2, []))
         (self.root / "a/last_notice").unlink()
         for _ in range(2):
@@ -213,12 +212,12 @@ class Notices(Bus):
             self.left(pid=process)
             self.ok("read", "--me", "b")
             self.assertEqual(self.told(), {"boss": [], "c": []})
-        self.left(at=time.time() - 100)
+        self.left(at=self.now - 100)
         self.ok("read", "--me", "b")
         self.assertEqual([len(x) for x in self.told().values()], [1, 1], "after a minute it counts as stopped")
 
     def test_a_slow_command_does_not_repeat_what_another_told_for_it(self):
-        self.stop("real = m.deliver\ndef slow(*a, **k):\n    real(*a, **k); real(*a, **k)\nm.deliver = slow\nm.strike_out = lambda told: told and os._exit(9)\n",
+        self.stop("real = m.deliver\ndef slow(*a, **k):\n    real(*a, **k); real(*a, **k)\nm.deliver = slow\nm.strike_out = lambda told: told and m.os._exit(9)\n",
                   "task", "update", "T1", "--from", "a", "--status", "done")
         self.assertEqual([len(x) for x in self.told().values()], [1, 1])
 
@@ -242,7 +241,7 @@ class Notices(Bus):
                 inbox = self.root / "boss/inbox.jsonl"
 
     def test_planted_notices_stop_nothing(self):
-        good = {"to": "c", "sender": "x", "text": "planted", "topic": "", "says": "", "run": "", "urgent": False, "bell": False, "once": "0" * 12, "at": time.time() - 100}
+        good = {"to": "c", "sender": "x", "text": "planted", "topic": "", "says": "", "run": "", "urgent": False, "bell": False, "once": "0" * 12, "at": self.now - 100}
         path = self.root / "board.json"
         clean = json.loads(path.read_text())
         rows = [7, None, {}, {"to": []}, {**good, "at": "x"}, {**good, "at": 1e999}, {**good, "at": 10**400}, {**good, "to": "../out"},

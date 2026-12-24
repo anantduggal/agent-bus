@@ -3,7 +3,6 @@ import fcntl
 import signal
 import subprocess
 import sys
-import time
 from unittest.mock import Mock, patch
 
 from harness import Bus, box, plant_mail
@@ -140,7 +139,6 @@ class Codex(Bus):
 
     def test_one_late_bell_sleeps_however_much_mail_comes(self):
         """Every line that is queued leaves a look after ten minutes, and mail in between a short wait: each of them a process."""
-        self.hold_clock()
         self.join()
         for busy in (False, True):
             with self.subTest(busy=busy):
@@ -165,7 +163,7 @@ class Codex(Bus):
             with self.subTest(how[0]):
                 (self.root / "cx/pending_bell").unlink(missing_ok=True)
                 self.assertIn("a deferred bell tries again", self.ok(*how))
-                self.assertGreater(self.due(), time.time() + 60)
+                self.assertGreater(self.due(), self.now + 60)
         self.state["codex_exit"] = 0
         self.save()
         self.assertIn("bell queued", self.ring_again())
@@ -182,7 +180,7 @@ class Codex(Bus):
     def test_join_says_what_a_quiet_pane_means(self):
         out = self.join("--here", "--quiet-pane", "w1:p2").stdout
         self.assertNotIn("bells go to its Codex session", out)
-        self.assertNotRegex(out, "mail wakes this|mail may not wake it")
+        self.assertNotRegex(out, "Mail follows this chat|mail may not wake it")
         self.assertIn("nothing is put into its session", out)
         self.send()
         self.assertEqual(self.queued(), [])
@@ -283,7 +281,7 @@ class Codex(Bus):
         self.assertRegex(said, r"Herdr cannot be reached .* a deferred bell tries again in \d+ s if still unread")
 
     def waiter(self, name, env=None):
-        p = subprocess.Popen([sys.executable, str(self.tool), "wait", "--me", name], env={**self.env, **(env or {})}, stdout=subprocess.PIPE, text=True)
+        p = self.world.popen([sys.executable, str(self.tool), "wait", "--me", name], env={**self.env, **(env or {})}, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
@@ -406,7 +404,6 @@ class Codex(Bus):
         (self.root / name / "last_bell").write_text(str(self.now - ago))
 
     def test_the_next_message_does_not_wait_ten_minutes(self):
-        self.hold_clock()
         self.join()
         self.send()
         self.assertIn("bell held (last", self.send(), "messages of one moment share a line")
@@ -415,7 +412,6 @@ class Codex(Bus):
         self.assertEqual(len(self.queued()), 2)
 
     def test_a_pause_that_was_set_counts(self):
-        self.hold_clock()
         self.join()
         self.cfg["agents"]["cx"]["bell_s"] = 100
         self.save()
@@ -424,7 +420,6 @@ class Codex(Bus):
         self.assertIn("bell held (last 9", self.send())
 
     def test_nothing_is_typed_before_its_time_when_a_line_still_waits(self):
-        self.hold_clock()
         self.in_pane(joined=True)
         del self.cfg["agents"]["b"]["bell_s"]
         self.state["codex_busy"] = True
@@ -435,7 +430,6 @@ class Codex(Bus):
         self.assertEqual((len(self.queued()), self.bells()), (1, []))
 
     def test_a_sandboxed_sender_hands_over_at_once_also_after_a_bell(self):
-        self.hold_clock()
         self.in_pane(joined=True)
         del self.cfg["agents"]["b"]["bell_s"]
         self.state.update(codex_exit=1, codex_says=BARRED)
