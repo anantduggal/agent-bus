@@ -206,4 +206,143 @@ class Find(Projects):
         self.assertEqual(opened.count("inbox-2026-10.jsonl"), 2)
 
 
+class FindAfterAMove(Projects):
+    """An agent went to the bus of another project. What was said before lies on its old bus, where nobody is any more."""
+
+    def setUp(self):
+        super().setUp()
+        self.lead = self.claude(2, self.blog, "lead")
+        self.lead.run("join", "lead", "--here", "--leads", "all")
+        self.mover = self.claude(1, self.shop, "mover")
+        self.typed("send", "--to", "mover", "--no-bell", "the harbour shall be blue", cwd=self.shop)
+        self.mover.run("send", "--to", "you", "the harbour is blue then")
+        self.mover.run("send", "--to", "lead@blog", "our harbour is blue")
+        self.mover.run("task", "add", "--owner", "mover", "--pri", "P1", "paint it")
+        self.mover.run("task", "update", "T1", "--status", "done", "--note", "agreed, a blue harbour")
+        self.typed("read", cwd=self.shop)
+        self.mover.run("read")
+        self.old, = self.bus.glob("@shop-*")
+
+    def move(self, place, *gone):
+        """`gone`: those whom somebody took out of the config by hand, for only the last agent of a project may go."""
+        for name in gone:
+            for path in self.bus.glob("@*/config.json"):
+                cfg = json.loads(path.read_text())
+                cfg["agents"].pop(name, None)
+                path.write_text(json.dumps(cfg))
+        out, err = self.mover.run("join", "mover", "--here", "--bus", place)
+        self.assertIn("mover joined", out, err)
+
+    @staticmethod
+    def found(out):
+        return sorted(re.sub(r" \S+Z", "", line, count=1) for line in out.splitlines() if re.match(r"\S+#\d+ |T\d+\S* ", line))
+
+    def test_the_same_as_before(self):
+        """The letters that it got and wrote, and the tasks, called so that nothing of the new project is meant. Not whoever leads it now."""
+        self.assertEqual(self.found(self.mover.run("find", "harbour")[0]), [
+            "T1 mover: open -> done; agreed, a blue harbour", "mover#1 you -> mover: the harbour shall be blue", "mover/sent#1 mover -> lead@blog: our harbour is blue",
+            "you#1 mover -> you: the harbour is blue then"])
+        self.lead.run("task", "add", "--owner", "lead", "--pri", "P1", "a harbour for blog")
+        self.move("blog")
+        old = ["T1@shop mover@shop: open -> done; agreed, a blue harbour", "mover@shop#1 you@shop -> mover@shop: the harbour shall be blue",
+               "you@shop#1 mover@shop -> you@shop: the harbour is blue then"]
+        sent, new, got = "mover@shop/sent#1 mover@shop -> lead@blog: our harbour is blue", "T1 lead: a harbour for blog", "lead#1 mover@shop -> lead: our harbour is blue"
+        for _ in range(2):
+            self.assertEqual(self.found(self.mover.run("find", "harbour")[0]), sorted([*old, sent, new]))
+            self.mover.run("join", "mover", "--here")
+        self.assertRegex(self.mover.run("find", "--letter", "mover@shop#1")[0],
+                         r"^> \S+ you@shop -> mover@shop: the harbour shall be blue\n  \S+ mover@shop -> you@shop: the harbour is blue then\n$")
+        self.assertIn("mover@shop/sent#1", self.mover.run("find", "our")[0].splitlines()[-1])
+        self.assertEqual(self.found(self.lead.run("find", "harbour")[0]), sorted([new, got]))
+        self.lead.run("join", "lead", "--here", "--group", "team")
+        self.mover.run("join", "mover", "--here", "--group", "team")
+        self.lead.run("send", "--to", "mover", "--no-bell", "welcome")
+        self.mover.run("send", "--to", "you", "their colour is green")
+        said = self.lead.run("read", "--group", "team", "--since", "48")[0]
+        self.assertEqual(re.findall(r"^\S+Z (.* -> .*)$", said, re.M), ["mover -> you: their colour is green"], said)
+        self.assertEqual(self.found(self.lead.run("find", "--me", "mover", "harbour")[0]), [new])
+        for folder in self.shop, self.blog:
+            self.assertEqual(self.found(self.typed("find", "harbour", cwd=folder)), sorted([*old, new, got]))  # each letter once
+
+    def test_the_whole_task(self):
+        """The hit shows a piece of one note. All of them can be read, by the same ones."""
+        for note in "the first word", "x " * 300 + "the retry goes out", "and the last":
+            self.mover.run("task", "update", "T1", "--note", note)
+        self.move("blog")
+        self.assertEqual([hit.split(":")[0] for hit in self.found(self.mover.run("find", "T1@shop")[0])], ["T1@shop mover@shop"])
+        self.assertIn("nothing found", self.mover.run("find", "shop")[0])  # that is no word of the task
+        for said in (self.mover.run("task", "show", "T1@shop")[0], self.ok("task", "show", "T1@shop", "--me", "mover", cwd=self.blog), *(self.typed("task", "show", "T1@shop", cwd=folder) for folder in (self.shop, self.blog))):
+            self.assertRegex(said, "(?s)^T1@shop P1 .*paint it.*blue harbour\n.*the first word\n.*" + "x " * 300 + "the retry goes out\n.*and the last\n")
+        self.assertEqual([window.run("task", "show", tid) for window, tid in ((self.lead, "T1@shop"), (self.mover, "T1@lab"), (self.mover, "T9@shop"))],
+                         [("", f"no task {tid}; see agent-bus task list --all\n") for tid in ("T1@shop", "T1@lab", "T9@shop")])
+
+    def test_two_that_have_the_same_name(self):
+        """The project had two buses one after the other; and a project can be called like the file of what was sent."""
+        self.move("blog")
+        self.mover.run("join", "mover", "--here", "--bus", "own")
+        self.lead.run("send", "--to", "mover@shop", "--no-bell", "a second harbour")
+        self.mover.run("read")
+        self.mover.run("task", "add", "--owner", "mover", "--pri", "P1", "the second harbour")
+        self.mover.run("task", "update", "T1", "--status", "done")
+        self.move("blog")
+        found = self.found(self.mover.run("find", "harbour")[0])
+        self.assertEqual([hit.split()[0] for hit in found], ["T1@shop", "T1@shop+2", "mover@shop#1", "mover@shop+2#1", "mover@shop/sent#1", "you@shop#1"])
+        for name, text in ("mover@shop#1", "the harbour shall be blue"), ("mover@shop+2#1", "a second harbour"):
+            self.assertRegex(self.mover.run("find", "--letter", name)[0], f"(?m)^> .*{text}$")
+        for tid, text in ("T1@shop", "paint it"), ("T1@shop+2", "the second harbour"):
+            self.assertIn(text, self.mover.run("task", "show", tid)[0])
+        bob, _ = self.claude(5, self.folder("code/work/sent"), "bob"), self.claude(6, self.folder("code/oss/sent"), "tim")
+        self.lead.run("send", "--to", "bob@work/sent", "--no-bell", "a third one")
+        bob.run("read")
+        bob.run("join", "bob", "--here", "--bus", "blog")
+        self.assertEqual(self.found(self.typed("find", "third", cwd=self.blog)), ["bob@work/sent#1 lead@blog -> bob@work/sent: a third one"])
+        self.claude(3, self.folder("code/lab"), "rob")
+        self.move("lab", "lead", "bob")
+        self.assertEqual(self.found(self.mover.run("find", "harbour")[0]), found)  # somebody may have written the names down
+
+    def test_a_board_that_is_damaged_there(self):
+        self.move("blog")
+        for damage in "{", "[]", "null", "[" * 100000:
+            (self.old / "board.json").write_text(damage)
+            out, err = self.mover.run("find", "harbour")
+            self.assertEqual(len(self.found(out)), 3)
+            self.assertRegex(err, "^left out: the tasks o.*\n$")
+        note, = self.bus.glob("@blog-*/mover/before.json")
+        for damage in "{", "[" * 100000, "[5]":
+            note.write_text(damage)
+            self.assertEqual(self.mover.run("find", "harbour")[1], "left out: what mover wrote and got before it came here, its before.json is damaged\n")
+
+    def test_nothing_of_whoever_has_that_name_there_later(self):
+        self.move("blog")
+        self.later(60)
+        late = self.world.time.strftime("%Y-%m-%dT%H:%M:%SZ", self.world.time.gmtime(self.now))
+        with open(self.old / "mover/inbox.jsonl", "a") as f:
+            f.write(json.dumps({"ts": late, "from": "kim", "to": "mover", "topic": "", "text": "a purple harbour"}) + "\n")
+        board = json.loads((self.old / "board.json").read_text())
+        board["tasks"]["T1"]["notes"].append({"ts": late, "by": "kim", "text": "now the harbour is purple"})
+        board["tasks"]["T2"] = {**board["tasks"]["T1"], "id": "T2", "title": "a harbour", "created": late, "notes": []}
+        (self.old / "board.json").write_text(json.dumps(board))
+        self.assertEqual(len(self.found(self.mover.run("find", "blue", "harbour")[0])), 4)
+        for word in "purple", "T2":
+            self.assertIn("nothing found", self.mover.run("find", word)[0])
+            self.assertIn("nothing found", self.typed("find", word, cwd=self.blog))
+        self.assertNotIn("purple", self.mover.run("task", "show", "T1@shop")[0])
+        self.assertIn("no task T2@shop", self.mover.run("task", "show", "T2@shop")[1])
+
+    def test_on_to_a_third_project_and_back(self):
+        self.move("blog")
+        self.lead.run("send", "--to", "mover", "--no-bell", "their harbour is green")
+        self.mover.run("read")
+        self.claude(3, self.folder("code/lab"), "rob")
+        old = ["T1@shop mover@shop: open -> done; agreed, a blue harbour", "mover@shop#1 you@shop -> mover@shop: the harbour shall be blue",
+               "mover@shop/sent#1 mover@shop -> lead@blog: our harbour is blue", "you@shop#1 mover@shop -> you@shop: the harbour is blue then"]
+        green = "mover@blog#1 lead@blog -> mover@blog: their harbour is green"
+        self.move("lab", "lead")
+        self.assertEqual(self.found(self.mover.run("find", "harbour")[0]), sorted([*old, green]))
+        self.assertEqual([*self.bus.glob("@blog-*/*/before.json")], [])  # whoever has the name in blog now has not come from shop
+        self.lead.run("join", "lead", "--here")
+        self.move("blog", "rob")
+        self.assertEqual(self.found(self.mover.run("find", "harbour")[0]), sorted([*old, green.replace("@blog", "")]))
+
+
 del Projects
