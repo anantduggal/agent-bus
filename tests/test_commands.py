@@ -257,7 +257,7 @@ class Commands(Bus):
                     self.save()
                     (self.root / name).symlink_to(target)
                     before = sorted((str(p), p.read_text() if p.is_file() else "") for p in outside.rglob("*"))
-                    self.run_bus(*command)
+                    self.run_bus(*command, may_fail=True)
                     self.assertEqual(sorted((str(p), p.read_text() if p.is_file() else "") for p in outside.rglob("*")), before)
         for name in ("../outside/x", str(outside / "x"), "..", ".", "-x", "x\ny"):
             with self.subTest(name=name):

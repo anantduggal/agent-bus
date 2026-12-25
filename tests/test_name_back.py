@@ -111,7 +111,8 @@ class Shop(Bus):
         made = f"{int(self.now * 1000):012x}"
         chat = f"{made[:8]}-{made[8:]}-7{str(n) * 3}-8{str(n) * 3}-{str(n) * 12}"
         log = day / f"rollout-x-{chat}.jsonl"
-        log.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
+        stamp = self.world.time.strftime("%Y-%m-%dT%H:%M:%S.000Z", self.world.time.gmtime(self.now))
+        log.write_text(json.dumps({"timestamp": stamp, "type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
         for path in (log, day):
             os.utime(path, (self.now,) * 2)
         self.world.held.append(Held(self.world, log, True))
@@ -344,7 +345,7 @@ class NameBack(Shop):
                             ["task", "add", "--owner", "helper", "--pri", "P1", "cure it"], ["task", "update", task, "--status", "done"]):
                 with self.subTest(sender=sender, command=command):
                     before = len(self.inbox("helper"))
-                    self.run_bus(*command, env={"CLAUDE_CODE_SESSION_ID": sid(1), "AGENT_BUS_NAME": sender})
+                    self.run_bus(*command, env={"CLAUDE_CODE_SESSION_ID": sid(1), "AGENT_BUS_NAME": sender}, may_fail=True)
                     self.assertEqual(["(ci) " in m["text"] for m in self.inbox("helper")[before:]], [True] * heard)
 
 

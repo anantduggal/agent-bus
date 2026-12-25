@@ -195,6 +195,23 @@ class TwoProjects(Projects):
         self.mail("claude", "a question", "you", cwd=self.shop)
         self.assertEqual(len(second.got), 1)
 
+    def test_a_window_that_joins_as_the_lead(self):
+        """It is told the rest, too: for the first one, for one in its place, and for a window that takes the name of the lead along."""
+        self.claude(1, self.shop, "coder").run("join", "coder", "--group", "team")
+        for n, name, said in (2, "lead", "lead leads team\n"), (3, "boss", "boss leads team, in place of lead\n"), (4, "boss", "boss leads team\n"):
+            out, err = Window(self, n, str(self.shop)).run("join", name, "--here", "--leads", "team", "--take")
+            self.assertEqual(err, "")
+            self.assertIn(said, out)
+            self.assertIn(f"tell {name}: every turn", out)
+
+    def test_an_entry_that_was_written_by_hand(self):
+        """It says nothing of a pane. The window that joins with the name gets it."""
+        self.claude(1, self.shop, "lead")
+        config, = self.bus.glob("@shop-*/config.json")
+        config.write_text(json.dumps({"agents": {**json.loads(config.read_text())["agents"], "coder": {"bell_s": 120}}, "groups": {}}))
+        self.claude(2, self.shop, "coder")
+        self.assertRegex(self.ok("who", cwd=self.shop), "(?m)^coder +pane=none +bell_s=120 ")
+
     def test_two_windows_that_join_at_the_same_moment(self):
         """One gets the name. The other hears that and nothing else, and leaves nothing behind, also if it began first."""
         for before in ("nobody", "a closed window"):
@@ -429,7 +446,7 @@ class TwoProjects(Projects):
         self.claude(1, self.shop)
         settings = self.home / ".config/agent-bus/local.json"
         settings.chmod(0)
-        self.run_bus("send", "--from", "claude", "--to", "claude", "saved", cwd=self.shop)
+        self.run_bus("send", "--from", "claude", "--to", "claude", "saved", cwd=self.shop, may_fail=True)
         settings.chmod(0o600)
         self.assertIn("saved", self.ok("read", "--me", "claude", cwd=self.shop))
 
@@ -479,19 +496,17 @@ class BusOfToday(Projects):
         self.assertRegex(blog.run("read", "--me", "bot")[1], "blog has no bot yet")
 
     def test_with_several_projects(self):
-        """Nobody knows whether they work together or got mixed. For them it stays as it is, and a new one begins its own."""
+        """Nobody knows whether they work together or got mixed, see test_mixed_projects.py. A new one begins its own."""
         lead, builder = Window(self, 1, str(self.shop)), Window(self, 2, str(self.blog))
         for window in (lead, builder):
             window.says("hello")
         self.today("lead", "builder")
         self.noted(here={"lead": sid(1), "builder": sid(2)}, process={name: [sid(n), w.process.pid, STARTED] for n, name, w in ((1, "lead", lead), (2, "builder", builder))})
-        builder.run("send", "--to", "lead", "hello")
-        self.assertEqual(len(lead.got), 1)
         self.assertIn("lead is taken", builder.run("join", "lead", "--here")[1])
         lead.close()
         self.assertIn("lead is taken: it belongs to shop", builder.run("join", "lead", "--here")[1])
         third = self.claude(3, self.folder("code/third"), "lead")
-        builder.run("send", "--to", "lead", "one more")
+        self.assertIn("lead is shop's, so nothing was done", builder.run("send", "--to", "lead", "one more")[1])
         self.assertEqual(third.got, [])
 
     def test_with_a_team_on_it(self):
