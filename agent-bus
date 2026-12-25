@@ -633,6 +633,8 @@ def cmd_join(args) -> None:
                         before = holder(local, name)
                     else:
                         ask_before_taking(local, name, kind, here)
+                    if holder(local, name)[1] != here:  # what was said under this name until now may be another project's
+                        local.setdefault("since", {})[name] = utc()
                     take_name(local, kind, name, here, identity)
                     local.get("back", {}).pop(name, None)
                     local.get("nameless", {}).pop(nameless(local).get(here), None)
@@ -772,6 +774,7 @@ def give_up(local: dict, here: str, but: str = "") -> None:
                     local[key][name] = before
                 else:
                     del local[key][name]
+                    local.get("since", {}).pop(name, None)
 
 
 def take_name(local: dict, kind: str, name: str, here: str, identity: list | None) -> None:
@@ -1344,6 +1347,11 @@ def registered(name: str) -> bool:
     return name in local.get("here", {}) or name in local.get("codex", {})
 
 
+def in_a_chat(name: str) -> bool:
+    """True also for an open Codex chat that only reads this agent's mail."""
+    return registered(name) or bool(hinted_chat(name))
+
+
 class SentBell(str):
     """A fresh session delivery. Saved receipts keep only the words for the sender."""
 
@@ -1353,7 +1361,7 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
     cannot reach Herdr (Codex's sandbox) leaves the bell to the pinger, unless `relay` is False."""
     agent = config()["agents"].get(name)
     give_back(to=name)
-    if not agent or not (agent.get("pane") or registered(name) or hinted_chat(name)):
+    if not agent or not (agent.get("pane") or in_a_chat(name)):
         return f"nobody has the name {name} yet. {paste_it(name)}" if agent and agent.get("no_window") else "no pane configured: no bell"
     if not BELL_NAME.fullmatch(name):
         return "no bell: that needs a name of at most 40 letters, digits, '.', '_' and '-'"
@@ -2209,6 +2217,11 @@ def codex_session(name: str, *, for_bell: bool = True) -> str:
 
 # ---- a chat that is opened again -------------------------------------------------------------------------------------
 
+def came_from(row: dict) -> str:
+    """The chat that one of Claude Code goes on from after /clear."""
+    return next(x["id"] for x in row["sessions"] if x["via"] in ("clear", "compact"))
+
+
 def window_of(session: str) -> list[str]:
     """The chats that a Claude Code window had from this one on, in turn: on /clear it begins a new one, whose log says at its top
     which one it comes from."""
@@ -2224,7 +2237,7 @@ def window_of(session: str) -> list[str]:
             for row in top:
                 if b'"derived-from"' in row:
                     with contextlib.suppress(ValueError, LookupError, TypeError, AttributeError, StopIteration):
-                        came[path.stem] = next(x["id"] for x in json.loads(row)["sessions"] if x["via"] in ("clear", "compact"))
+                        came[path.stem] = came_from(json.loads(row))
     for at in line:
         line += [sid for sid, before in came.items() if before == at and sid not in line]
     return line
@@ -2342,6 +2355,8 @@ def give_back(me: str = "", to: str = "") -> list[str]:
                 running = claude_sessions()
                 for kind, name, sid in given:
                     about, before = running.get(sid), local[kind][name]
+                    if name not in local.setdefault("since", {}):  # only the last chat before is remembered, the one that joined may be older
+                        local["since"][name] = utc(since_when({name}).get(name) or opened_at(sid, running))
                     take_name(local, kind, name, sid, [sid, about["pid"], " ".join(about["procStart"].split())] if about else None)
                     local.setdefault("back", {})[name] = {"before": before, "opened": utc(opened_at(sid, running))}
         except PermissionError:  # Codex' sandbox: it can know its name, and whoever writes to it from outside notes it
@@ -5794,44 +5809,49 @@ def nobody_at_work():
 
 
 def since_when(names: set[str]) -> dict[str, float]:
-    """From when on what stands under a name is surely of the agent that has it now: since its chat joined with it. Before that the name may
-    have been another project's. Who has no chat, but a pane or a script, always was the one."""
+    """From when on what stands under a name is surely of the agent that has it now: since its chat has the name. Before that it may have been
+    another project's. Who has no chat, but a pane or a script, always was the one."""
     local, found = noted(), dict.fromkeys(names, 0.0)
-    for kind in "here", "codex":
+    for kind, program in ("here", "claude"), ("codex", "codex"):
         for name in names & local.get(kind, {}).keys():
-            sid = local.get("back", {}).get(name, {}).get("before") or local[kind][name]  # who got it back by itself has it from the chat before
-            found[name] = joined_at(session_file("claude" if kind == "here" else "codex", sid), name)
+            if name in local.get("since", {}):
+                found[name] = seconds(local["since"][name])
+            else:  # it joined with a version that did not note that; who got it back by itself has it from the chat before
+                found[name] = joined_at(program, local.get("back", {}).get(name, {}).get("before") or local[kind][name], name)
     return {name: at for name, at in found.items() if at is not None}
 
 
-def joined_at(log: Path | None, name: str) -> float | None:
-    """When this chat was last told to join with that name, or ran the command, in whatever order its words stand; where neither is in its log,
-    when it began. Too late is safe, since what is older stays and is listed; too early would give it to the wrong project."""
-    first, last = None, None
-    word = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])")
-    with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            with contextlib.suppress(*NO_ANSWER, AttributeError):
-                if first is None or "join" in line:
+def joined_at(program: str, session: str, name: str) -> float | None:
+    """When a join with that name last ended well in this chat, by its log, or in the one that it goes on from after /clear. None where they show
+    none: then nobody can tell. A command that only speaks of joining counts, too, for too late is safe: what is older stays and is listed. Too
+    early would give it to the wrong project."""
+    word, seen, last = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])"), set(), None
+
+    def joins(command: str) -> bool:
+        return "agent-bus" in command and "join" in command and bool(word.search(command))
+
+    while last is None and session and session not in seen:
+        seen.add(session)
+        log, session, asked = session_file(program, session), "", set()
+        with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not ("join" in line or '"derived-from"' in line or any(call in line for call in asked)):
+                    continue
+                with contextlib.suppress(*NO_ANSWER, AttributeError, StopIteration):
                     row = json.loads(line)
-                    at = seconds(f"{row['timestamp'][:19]}Z")
-                    first = at if first is None else first
-                    text = asked_or_run(row)
-                    for command in re.split(r"(?<!\\)\n|[;|&]", text if "agent-bus" in text else ""):
-                        _, *said = re.split(r"\bjoin\s", command, maxsplit=1)
-                        if said and word.search(said[0]) and not (last and re.search(r"--bus[\s=]+(own|shared)", said[0])):  # the word is no new beginning
-                            last = at
-    return last or first
-
-
-def asked_or_run(row: dict) -> str:
-    """What a person says in this row of a chat's log, or the command that its agent runs; not what a tool printed."""
-    if item := (row.get("payload") or {}).get("item"):
-        parts = item.get("content") if item["type"] == "UserMessage" else []
-        return " ".join([*(item["command"] if item["type"] == "CommandExecution" else []), *(str(part.get("text")) for part in parts)])
-    if row.get("type") == "assistant":
-        return " ".join(str(part["input"].get("command")) for part in tool_parts(row))
-    return shown_text(row)
+                    if row["type"] == "derived-from":
+                        session = came_from(row)
+                    item = (row.get("payload") or {}).get("item") or {}
+                    ended = item.get("type") == "CommandExecution" and item["exit_code"] == 0 and joins(" ".join(item["command"]))
+                    for part in tool_parts(row):
+                        if part["type"] == "tool_use" and joins(str(part["input"].get("command"))):
+                            asked.add(part["id"])
+                        elif part.get("tool_use_id") in asked:
+                            asked.remove(part["tool_use_id"])
+                            ended = ended or not part.get("is_error")
+                    if ended:
+                        last = seconds(f"{row['timestamp'][:19]}Z")
+    return last
 
 
 def finish_leaving() -> None:
@@ -5847,7 +5867,7 @@ def finish_leaving() -> None:
             pass
         new, agents, ours, theirs = HOME_BUS / plan["to"], cfg["agents"], {*plan["ours"]}, {*plan["theirs"]}
         new.mkdir(parents=True, exist_ok=True)
-        windows = {name for name in ours | theirs if agents.get(name, {}).get("pane") or registered(name) or at_bus(new, registered, name)}
+        windows = {name for name in ours | theirs if agents.get(name, {}).get("pane") or any(at_bus(bus, in_a_chat, name) for bus in (ROOT, new))}
 
         def sure(name: str, at: str) -> bool:
             with contextlib.suppress(*NO_ANSWER):
