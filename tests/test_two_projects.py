@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import subprocess
+from unittest.mock import ANY
 
 from harness import agent
 from test_name_back import STARTED, Shop, Window, sid
@@ -318,6 +319,47 @@ class TwoProjects(Projects):
         third.run("task", "add", "--owner", "claude", "--pri", "P1", "a task")
         self.assertIn("read and finish them first", third.run("join", "claude", "--here", "--bus", "blog")[1])
         self.assertRegex(third.run("join", "claude", "--here", "--bus", "nowhere")[1], "nowhere is no project with agents. There are: blog, shop")
+
+    def test_the_last_one_leaves_nothing_open_behind(self):
+        """No command looks on that bus again. So what lies there for the person holds the move, too, and it is named."""
+        self.claude(1, self.blog)
+        third = self.folder("code/third")
+        mover = self.claude(4, third, "mover")
+        move = "join", "mover", "--here", "--bus", "blog"
+
+        def held(*named, whose="ask your user"):
+            before = {path: path.read_bytes() for path in self.bus.rglob("*") if path.name in ("config.json", "board.json", "inbox.jsonl")}
+            out, err = mover.run(*move)
+            self.assertEqual((out, {path: path.read_bytes() for path in before}), ("", before))
+            self.assertRegex(err, f"(?s)^Nothing was changed.*bus of third.*{whose}.*add it again")
+            self.assertEqual([line.strip() for line in err.splitlines() if line.startswith("    ")], [*named])
+
+        mover.run("send", "--to", "you", "which colour?")
+        held("letter of mover")  # not what it says
+        self.typed("read", cwd=third)
+        mover.run("ask", "--to", "you", "--options", "keep it|drop it", "the page?")
+        self.typed("read", cwd=third)
+        held("Q1 the page? [keep it | drop it]")
+        self.typed("answer", "Q1", "keep it", cwd=third)
+        cursor, = self.bus.glob("@third-*/mover/cursor")
+        cursor.write_text(str(int(cursor.read_text()) - 1))  # as if the chat had been busy
+        held(ANY, whose="Yours, read and finish them first:\n    letter of you: answer to your question Q1: keep it")
+        self.typed("ask", "--to", "mover", "--options", "today|later", "when?", cwd=third)
+        mover.run("read")
+        held("Q2 when? [today | later]", whose="Yours, read and finish")
+        mover.run("answer", "Q2", "today")
+        held("letter of mover")
+        self.typed("read", cwd=third)
+        self.typed("task", "add", "--owner", "you", "--pri", "P1", "a page", cwd=third)
+        held("T1 a page")
+        self.typed("task", "update", "T1", "--status", "parked", "--until", "3d", "--note", "later", cwd=third)
+        held("T1 a page (parked)")
+        self.typed("task", "update", "T1", "--status", "dropped", cwd=third)
+        self.typed("task", "add", "--owner", "you", "--pri", "P1", "a logo", cwd=third)
+        mover.run("task", "update", "T2", "--status", "dropped", "--note", "not needed")  # without a word of the user
+        held("letter of mover")
+        self.typed("read", cwd=third)
+        self.assertIn("mover joined", mover.run(*move)[0])
 
     def test_a_name_that_is_added_in_a_terminal(self):
         """A script has no chat. The home folder is nobody's project, another folder is one."""
