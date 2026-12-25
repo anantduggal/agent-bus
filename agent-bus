@@ -5384,10 +5384,11 @@ def only_elsewhere(name: str) -> None:
     if "@" in name:
         sys.exit(f"mail, tasks and questions stay in their project. To write to another one: {this_command()} send --to {name} \"...\"")
     if there := " or ".join(sorted(whole for root, whole in addresses(name).items() if root != ROOT)):
-        home, what = bus_home(), f'. Ask your user to open it{{}} and to paste there: Run "{this_command()} join {name} --here"'
+        home = bus_home()
+        what = f'Ask your user to open it{f" in {home}" if home else ""} and to paste there: Run "{this_command()} join {name} --here"'
         if not any(name in agents for agents in buses().values()):
-            what = "{}: there it is a group"
-        sys.exit(f"{bus_name()} has no {name} yet, so nothing was done{what.format(f' in {home}' if home else '')}\n"
+            what = "Another project has a group of that name."
+        sys.exit(f"{bus_name()} has no {name} yet, so nothing was done. {what}\n"
                  f"Only if your user wants you to write to another project: {this_command()} send --to {there}")
 
 

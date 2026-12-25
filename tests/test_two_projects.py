@@ -111,7 +111,7 @@ class TwoProjects(Projects):
             self.ok("join", name, "--group", "team", cwd=self.blog)
         shop = self.claude(3, self.shop)
         said = shop.run("send", "--to", "team", "hello")[1]
-        self.assertRegex(said, "(?s)^shop has no team yet.*Only if your user wants .* send --to team@blog")
+        self.assertRegex(said, r"^shop has no team yet, so nothing was done\. Another project has a group of that name\.\nOnly if your user wants .* send --to team@blog")
         self.assertNotIn("join team", said)
         self.assertRegex(shop.run("send", "--to", "team@blog", "we are done")[0], "(?s)to claude; read.*to codex")
         self.assertIn("from agent claude@shop", blog.got[-1])
