@@ -108,10 +108,10 @@ class MixedProjects(Projects):
         (self.home / ".config/agent-bus/questions.json").write_text(json.dumps({str(self.bus): questions}))
         return w, old
 
-    def apart(self, w, old):
+    def apart(self, w, old, letters=("shops letter",)):
         """Each has what is its own, once; shop's old window has its name back with the next plain join."""
         self.assertRegex(old.run("join", "claude", "--here")[0], "claude (joined|is updated)")
-        self.assertEqual((self.letters("claude", self.shop), self.letters("codex", self.shop)), (["shops letter"], ["to codex", "from before"]))
+        self.assertEqual((self.letters("claude", self.shop), self.letters("codex", self.shop)), ([*letters], ["to codex", "from before"]))
         self.assertEqual((self.letters("claude", self.blog), self.letters("codex", self.blog)), (["blogs letter", "whose letter"], ["blogs reply"]))
         self.assertEqual(self.tasks(self.shop), [("claude", "shops"), ("codex", "before"), ("codex", "begun"), ("codex", "own")])
         self.assertEqual(self.tasks(self.blog), [("claude", "blogs"), ("claude", "whose"), ("codex", "reply")])
@@ -120,7 +120,7 @@ class MixedProjects(Projects):
             self.assertEqual(re.findall(r"Q\d (\w+) -> claude", self.ok("question", cwd=folder)), [asker])
             self.assertNotRegex(self.ok("board", cwd=folder), ASKED)
             self.assertIn("topic:x", (next(self.bus.glob("@shop-*")) if folder == self.shop else self.bus).joinpath("board.json").read_text())
-        self.by(w["codex"], "send", "--to", "claude,team", "ours")
+        self.assertNotIn("nobody has the name", self.by(w["codex"], "send", "--to", "claude,team", "ours"))
         self.assertEqual((len(old.got), w["claude"].got), (1, []))
         w["claude"].run("send", "--to", "codex", "theirs")
         self.assertNotIn("theirs", self.letters("codex", self.shop))
@@ -139,12 +139,19 @@ class MixedProjects(Projects):
                     self.assertIn("claude is taken", refused)
                     said = "".join(old.run(*self.words(refused)["own"]))
                 self.assertRegex(said, r"Nobody can tell whose claude is meant in these, so they stay with the one who has them: letter of bot: whose letter; T3 whose\n")
-                self.assertRegex(said, r"Nobody can tell whose builder is meant in these, .*: letter of codex: to builder before\n")
-                waits = "In shop nobody has the name claude yet, and these wait for it: letter of codex: shops letter; T1 shops; Q1 codex\n"
+                self.assertRegex(said, r"Nobody can tell which project wrote these to builder, .*: letter of codex: to builder before\n")
+                paste = r'Ask your user to paste this into its window in \S+/code/%s, or into a new one there: Run "\S*agent-bus join %s --here"'
+                waits = "In shop nobody has the name claude yet, and these wait for it: letter of codex: shops letter; T1 shops; Q1 codex. "
                 self.assertEqual(waits in said, said_by == "codex", "where it is said by that window, it has the name now")
-                self.assertIn("On the bus from before nobody has the name codex yet, and these wait for it: letter of claude: blogs reply; T5 reply\n", said)
+                self.assertRegex(said, "On the bus from before nobody has the name codex yet, and these wait for it: letter of claude: blogs reply; T5 reply. "
+                                 + paste % ("blog", "codex"))
+                if said_by == "codex":
+                    self.assertRegex(said, waits + paste % ("shop", "claude"))
+                    self.assertRegex(self.by(w["codex"], "send", "--to", "claude", "shops letter"), "sent #.*nobody has the name claude yet. " + paste % ("shop", "claude"))
                 self.assertIn("bot stays", said)
-                self.apart(w, old)
+                self.apart(w, old, ["shops letter"] * (2 if said_by == "codex" else 1))
+                self.ok("join", "codex", cwd=self.blog)  # a script's name: it has no window, and wants none
+                self.assertIn("no pane configured", w["claude"].run("send", "--to", "codex", "to a script")[0])
 
     def test_one_team_said_in_the_window_that_is_refused(self):
         """The word counts, though the name stays with the one who has it."""

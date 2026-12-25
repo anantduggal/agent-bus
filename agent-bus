@@ -606,6 +606,7 @@ def cmd_join(args) -> None:
             if pane != "none" and not PANE_ID.fullmatch(pane):
                 sys.exit(f"{pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
         agent = agents.setdefault(name, {"pane": None})
+        agent.pop("no_window", None)
         if args.pane:
             pane = None if args.pane == "none" else args.pane
             other = next((n for n, a in agents.items() if pane and n != name and a.get("pane") == pane), None)
@@ -1353,7 +1354,7 @@ def ring(name: str, urgent: bool, held: int = 0, defer: bool = True, relay: bool
     agent = config()["agents"].get(name)
     give_back(to=name)
     if not agent or not (agent.get("pane") or registered(name) or hinted_chat(name)):
-        return "no pane configured: no bell"
+        return f"nobody has the name {name} yet. {paste_it(name)}" if agent and agent.get("no_window") else "no pane configured: no bell"
     if not BELL_NAME.fullmatch(name):
         return "no bell: that needs a name of at most 40 letters, digits, '.', '_' and '-'"
     with locked(agent_dir(name) / "bell.lock"):  # two senders at once must not both ring
@@ -5477,6 +5478,12 @@ def commands(start: str, choices: list[str], end: str = "") -> str:
     return " " + rows[0] if len(rows) == 1 else "".join(f"\n{row}" for row in rows)
 
 
+def paste_it(name: str, home: str = "") -> str:
+    """What only the user can do: an agent tells them, since it says so."""
+    home = home or homes_here().get(name, "")
+    return f"Ask your user to paste this into its window{f' in {home}' if home else ''}, or into a new one there: Run \"{this_command()} join {name} --here\""
+
+
 def only_elsewhere(name: str, sender: str = "") -> None:
     """End here if this name is another project's. An agent runs what it is shown, so first it reads what is missing here."""
     if one_bus():
@@ -5484,8 +5491,7 @@ def only_elsewhere(name: str, sender: str = "") -> None:
     if "@" in name:
         sys.exit(f"mail, tasks and questions stay in their project. To write to another one: {this_command()} send --to {name} \"...\"")
     if there := sorted(whole for root, whole in addresses(name).items() if root != ROOT):
-        home = bus_home()
-        what = f'Ask your user to open it{f" in {home}" if home else ""} and to paste there: Run "{this_command()} join {name} --here"'
+        what = paste_it(name, bus_home())
         if not any(name in agents for agents in buses().values()):
             what = "Another project has a group of that name."
         by = f" --from {shlex.quote(sender)}" if sender not in ("", PERSON, agent_here()) else ""  # who has said it by hand has to say it there, too
@@ -5869,7 +5875,7 @@ def finish_leaving() -> None:
 
         def nobody_yet(root: Path) -> dict[str, dict]:
             """For whom something lies there, without a window that has the name: of the project of whoever made it."""
-            return {name: {"pane": None, **next((record[author] for author, _, _ in found if author in record), {})} for its, name, found in alone if its == root}
+            return {name: {"pane": None, "no_window": True, **next((record[author] for author, _, _ in found if author in record), {})} for its, name, found in alone if its == root}
 
         with on_bus(new), config_change() as cfg_there:
             cfg_there["folder"] = plan["home"]
@@ -5885,15 +5891,17 @@ def finish_leaving() -> None:
         del cfg["leaving"]
         said = [f"{short(plan['home'])} has a bus of its own now, with {', '.join(sorted(ours))}, their mail, open tasks and questions."]
         said += [f"{name} stays: nobody knows whose it is." for name in sorted(agents.keys() - theirs - ours - {PERSON})]
-        twice = {name for _, name, _ in alone} | {plan.get("by")}
+        twice = {name for _, name, _ in alone} | {plan.get("by")} & theirs
         for name in sorted(there.keys() | here.keys()):  # a name on both sides, or one that the other project wrote to
             if found := [text for things, side in ((here, ours), (there, theirs)) for author, at, text in things.get(name, [])
                          if not sure(author, at) and (name in twice or author in side)]:
-                said.append(f"Nobody can tell whose {'project' if name == PERSON else name} is meant in these, so they stay with the one who has them: {some_of(found)}")
+                what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {name}"
+                said.append(f"Nobody can tell {what}, so they stay with the one who has them: {some_of(found)}")
         for root, name, found in alone:
             if (found := [text for author, at, text in found if sure(author, at)]) and name not in (PERSON, plan.get("by") if root == new else ""):
                 where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
-                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}")
+                main = plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")
+                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}. {paste_it(name, main)}")
         for name in ours:
             wake_after_move(name, new)
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
