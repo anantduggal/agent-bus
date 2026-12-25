@@ -111,7 +111,8 @@ class Shop(Bus):
         made = f"{int(self.now * 1000):012x}"
         chat = f"{made[:8]}-{made[8:]}-7{str(n) * 3}-8{str(n) * 3}-{str(n) * 12}"
         log = day / f"rollout-x-{chat}.jsonl"
-        log.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
+        stamp = self.world.time.strftime("%Y-%m-%dT%H:%M:%S.000Z", self.world.time.gmtime(self.now))
+        log.write_text(json.dumps({"timestamp": stamp, "type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
         for path in (log, day):
             os.utime(path, (self.now,) * 2)
         self.world.held.append(Held(self.world, log, True))

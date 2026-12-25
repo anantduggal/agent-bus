@@ -5415,6 +5415,11 @@ def neighbours() -> dict[str, tuple[str, str]]:
     return {short(home, homes): (", ".join(names), home) for home, names in homes.items()}
 
 
+def everybody() -> dict[str, tuple[str, str]]:
+    """The same for whoever stands outside of them all."""
+    return at_bus(HOME_BUS / "nobody", neighbours)
+
+
 def homes_of(name: str) -> dict[Path, str]:
     """The buses on which an agent or a group has this name, and the main folder of its project."""
     found = {}
@@ -5583,7 +5588,8 @@ def run_in_project(args) -> object:
     every = every or outside(args, found, "" if person else said, bool(claude or codex))
     if args.run in (cmd_wait, cmd_now, cmd_ping):  # they look at several by themselves
         args.buses, every = every, every[:1]
-    if args.run in (cmd_wait, cmd_now, cmd_ping, cmd_bell, cmd_codex_hook, cmd_look, cmd_graph):  # they may go on for long
+    if args.run in (cmd_wait, cmd_ping, cmd_bell, cmd_codex_hook, cmd_look, cmd_graph, cmd_now, cmd_who, cmd_board, cmd_task_list, cmd_task_show):
+        # they may go on for long, those that only show something in a pager
         return functools.partial(run_on, every, args)
     run_on(every, args)
 
@@ -5628,7 +5634,7 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
     if args.bus == "shared":
         if not root or not at_bus(root, mixed) and not at_bus(root, config).get("shared"):
             sys.exit("--bus shared is for several projects on one bus from before, and this is none. Nothing was changed. To work with another project, "
-                     f"say which: {', '.join(at_bus(root or HOME_BUS, neighbours)) or 'there is none'}")
+                     f"say which: {', '.join(at_bus(root, neighbours) if root else everybody()) or 'there is none'}")
         with on_bus(root), config_change() as cfg:  # the word counts, whoever has the name
             cfg["shared"] = True
         args.project = project_of(args.folder)[1]
@@ -5711,7 +5717,7 @@ def join_own(args, root: Path | None, claude: str, codex: str) -> None:
         if not ours:
             if not here or is_nobodys(args.folder):
                 sys.exit(f"nobody is known to work in {args.folder}, so there is nothing to take apart. Nothing was changed. Run this in the folder of one of "
-                         f"your projects: {', '.join(neighbours()) or 'there is none'}")
+                         f"your projects: {', '.join(everybody()) or 'there is none'}")
             root, (marks, home, mark) = None, project_of(args.folder)
         args.project, to, more = home, f"@{path_end(home, 1)[:40]}-{mark}", itertools.count(2)
         while (HOME_BUS / to).exists():
@@ -5731,11 +5737,15 @@ def leave(args, to: str, ours: set[str], theirs: set[str], kind: str, here: str)
     except PermissionError:
         sys.exit(f"this sandbox may not move the agents of this project, so nothing was changed. {OUTSIDE} {this_command()} join {shlex.quote(args.name)}"
                  + (f" --codex {here}" if here else "") + " --bus own")
+    try:
+        open_things({PERSON, *ours, *theirs}, lambda t: ("", "", ""))
+    except NO_ANSWER as e:
+        sys.exit(f"Nothing was changed, for not all of it can be read: {plain(e)}")
     with config_change() as cfg:
         for name, folder in folders_of(cfg["agents"]).items():
             if "project" not in cfg["agents"][name]:
                 note_project(cfg["agents"][name], folder)
-        cfg["leaving"] = {"to": to, "home": args.project, "ours": sorted(ours), "theirs": sorted(theirs), "since": since_when(ours | theirs)}
+        cfg["leaving"] = {"to": to, "home": args.project, "ours": sorted(ours), "theirs": sorted(theirs), "since": since_when(ours | theirs), "by": args.name}
     finish_leaving()
 
 
@@ -5764,26 +5774,53 @@ def nobody_at_work():
     with at_work():
         for f in AT_WORK:
             fcntl.flock(f, fcntl.LOCK_UN)  # two that want to move must not wait for each other
-            fcntl.flock(f, fcntl.LOCK_EX)
+            for _ in range(40):
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                time.sleep(0.05)
+            else:
+                print("this waits until other agent-bus commands that are open have ended", file=sys.stderr, flush=True)
+                fcntl.flock(f, fcntl.LOCK_EX)
         yield
         for f in AT_WORK:
             fcntl.flock(f, fcntl.LOCK_SH)
 
 
 def since_when(names: set[str]) -> dict[str, float]:
-    """From when on what stands under a name is surely of the agent that has it now: when its chat was opened. Before that the name may have
-    been another project's. Who has no chat, but a pane or a script, always was the one."""
-    found, local, running = dict.fromkeys(names, 0.0), noted(), claude_sessions()
+    """From when on what stands under a name is surely of the agent that has it now: since its chat joined with it. Before that the name may
+    have been another project's. Who has no chat, but a pane or a script, always was the one."""
+    local, found = noted(), dict.fromkeys(names, 0.0)
     for kind in "here", "codex":
         for name in names & local.get(kind, {}).keys():
-            sid = local.get("back", {}).get(name, {}).get("before") or local[kind][name]
-            found.pop(name)
-            with contextlib.suppress(*NO_ANSWER):
-                found[name] = opened_at(sid, running) if kind == "codex" or sid in running else float("inf")
-            if kind == "here" and (log := chat_file(sid)):  # opened once more, it is the same chat all the same
-                with contextlib.suppress(StopIteration, *NO_ANSWER), open(log, encoding="utf-8", errors="replace") as f:
-                    found[name] = next(seconds(f"{row['timestamp'][:19]}Z") for row in map(json.loads, f) if "timestamp" in row)
-    return {name: at for name, at in found.items() if at < float("inf")}
+            sid = local.get("back", {}).get(name, {}).get("before") or local[kind][name]  # who got it back by itself has it from the chat before
+            found[name] = joined_at(session_file("claude" if kind == "here" else "codex", sid), name)
+    return {name: at for name, at in found.items() if at is not None}
+
+
+def joined_at(log: Path | None, name: str) -> float | None:
+    """When this chat was last told to join with that name, or ran the command; where neither stands in its log, when it began."""
+    first, last = None, None
+    word = re.compile(rf"agent-bus\S*\s+join\s+{re.escape(name)}(?![A-Za-z0-9._-])(?!.*--bus\s+(own|shared))")
+    with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            with contextlib.suppress(*NO_ANSWER, AttributeError):
+                if first is None or "join" in line:
+                    row = json.loads(line)
+                    at = seconds(f"{row['timestamp'][:19]}Z")
+                    first = at if first is None else first
+                    last = at if word.search(asked_or_run(row)) else last
+    return last or first
+
+
+def asked_or_run(row: dict) -> str:
+    """What a person says in this row of a chat's log, or the command that its agent runs; not what a tool printed."""
+    if item := (row.get("payload") or {}).get("item"):
+        parts = item.get("content") if item["type"] == "UserMessage" else []
+        return " ".join([*(item["command"] if item["type"] == "CommandExecution" else []), *(str(part.get("text")) for part in parts)])
+    if row.get("type") == "assistant":
+        return " ".join(str(part["input"].get("command")) for part in tool_parts(row))
+    return shown_text(row)
 
 
 def finish_leaving() -> None:
@@ -5801,7 +5838,7 @@ def finish_leaving() -> None:
         new.mkdir(parents=True, exist_ok=True)
 
         def sure(name: str, at: str) -> bool:
-            with contextlib.suppress(ValueError, TypeError):
+            with contextlib.suppress(*NO_ANSWER):
                 return plan["since"].get(name, float("inf")) <= seconds(at)
             return False
 
@@ -5809,8 +5846,8 @@ def finish_leaving() -> None:
             return has_it in {PERSON, *ours, *theirs} and (author if sure(author, at) else has_it) in ours
 
         def of_task(t: dict) -> tuple[str, str, str]:
-            at_it = t["status"] == "doing" and sure(t["owner"], t["updated"])
-            return (t["owner"], t["owner"], t["updated"]) if at_it else (t["owner"], t["by"], t["created"])
+            owner, changed = t.get("owner"), t.get("updated")
+            return (owner, owner, changed) if t.get("status") == "doing" and sure(owner, changed) else (owner, t.get("by"), t.get("created"))
 
         for name in ours:
             if agent_path(name).is_dir() and not at_bus(new, agent_path, name).exists():
@@ -5823,10 +5860,10 @@ def finish_leaving() -> None:
             with on_bus(new), board_change() as there:
                 divide_board(board, there, lambda t: goes(*of_task(t)), ours)
             open_what_waited(board["tasks"])
-        divide_local("questions.json", new, lambda mine: {i: q.copy() for i, q in mine.items() if goes(q["to"], q["from"], q["created"])})
+        divide_questions(new, lambda q: goes(q["to"], q["from"], q["created"]))
         divide_local("bells.json", new, lambda mine: {name: note for name, note in mine.items() if name in ours})
 
-        there, here = at_bus(new, open_things, of_task), open_things(of_task)
+        there, here = (at_bus(root, open_things, {PERSON, *ours, *theirs}, of_task) for root in (new, ROOT))
         alone = [(new, name, there[name]) for name in sorted(there.keys() & {PERSON, *theirs})] + [(ROOT, name, here[name]) for name in sorted(here.keys() & ours)]
         record = {name: {key: agent[key] for key in ("folder", "project") if key in agent} for name, agent in agents.items()}
 
@@ -5848,14 +5885,15 @@ def finish_leaving() -> None:
         del cfg["leaving"]
         said = [f"{short(plan['home'])} has a bus of its own now, with {', '.join(sorted(ours))}, their mail, open tasks and questions."]
         said += [f"{name} stays: nobody knows whose it is." for name in sorted(agents.keys() - theirs - ours - {PERSON})]
-        alone = [row for row in alone if row[1] != PERSON]
-        for name in sorted({name for _, name, _ in alone}):
-            if found := [text for author, at, text in here.get(name, []) + there.get(name, []) if not sure(author, at)]:
-                said.append(f"Nobody can tell whose {name} is meant in these, so they stay with the one who has them: {some_of(found)}")
+        twice = {name for _, name, _ in alone} | {plan.get("by")}
+        for name in sorted(there.keys() | here.keys()):  # a name on both sides, or one that the other project wrote to
+            if found := [text for things, side in ((here, ours), (there, theirs)) for author, at, text in things.get(name, [])
+                         if not sure(author, at) and (name in twice or author in side)]:
+                said.append(f"Nobody can tell whose {'project' if name == PERSON else name} is meant in these, so they stay with the one who has them: {some_of(found)}")
         for root, name, found in alone:
-            if found := [text for author, at, text in found if sure(author, at)]:
-                whose = short(plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")) or "this bus"
-                said.append(f"No window of {whose} has the name {name} yet, and these wait for it: {some_of(found)}")
+            if (found := [text for author, at, text in found if sure(author, at)]) and name not in (PERSON, plan.get("by") if root == new else ""):
+                where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
+                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}")
         for name in ours:
             wake_after_move(name, new)
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
@@ -5947,27 +5985,38 @@ def divide_local(file: str, to: Path, goes) -> None:
         for key, x in part.items():
             if file == "local.json" and key != "nameless":
                 mine[key] = {who: its for who, its in mine[key].items() if who not in x}
-            elif file == "questions.json":
-                mine[key].update(state="closed", updated=utc(), dialog=None)  # its number is in letters: no other question gets it here
             elif file != "local.json":
                 del mine[key]
 
 
-def open_things(of_task) -> dict[str, list[tuple[str, str, str]]]:
-    """What lies open on this bus for each name: (who made it, when, what it is)."""
+def divide_questions(to: Path, goes) -> None:
+    """Letters name a question by its number. So on the side where it is not, it is closed, and no other one gets its number there."""
+    def closed(q: dict) -> dict:
+        return {**q, "state": "closed", "updated": utc(), "dialog": None}
+
+    with local_change("questions.json") as mine:
+        went = {i for i, q in mine.items() if goes(q)}
+        with on_bus(to):
+            save_local("questions.json", {**{i: q if i in went else closed(q) for i, q in mine.items()}, **read_local("questions.json")})
+        mine.update({i: closed(mine[i]) for i in went})
+
+
+def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, str]]]:
+    """What lies open on this bus for these names: (who made it, when, what it is)."""
     found: dict[str, list] = {}
-    for name in sorted(path.parent.name for path in ROOT.glob("*/inbox.jsonl")):
+    asked = {q["id"] for q in open_questions()}  # its letter is told by the question
+    for name in sorted(name for name in names if (agent_path(name) / "inbox.jsonl").exists()):
         with locked_inbox(name) as f:
             lines = [line for _, line in rows_after(name, f, cursor(name))]
         for line in lines:
             with contextlib.suppress(ValueError, TypeError, LookupError):  # a broken row is nobody's
                 row = clean(json.loads(line))
-                if "went" not in row and row["from"] != "agent-bus":
+                if "went" not in row and row["from"] != "agent-bus" and row.get("topic") not in asked:
                     found.setdefault(name, []).append((row["from"], row["ts"], f"letter of {row['from']}: {clip(row['text'], 80)}"))
-    for t in board_tasks():
-        if t["status"] in LIVE:
-            found.setdefault(t["owner"], []).append((*of_task(t)[1:], f"{t['id']} {clip(t['title'], 80)}"))
-    for q in open_questions():
+    for t in filter(is_live, board_load()["tasks"].values()):
+        if t["owner"] in names:
+            found.setdefault(t["owner"], []).append((*of_task(t)[1:], f"{t['id']} {clip(str(t.get('title')), 80)}"))
+    for q in (q for q in open_questions() if q["to"] in names):
         found.setdefault(q["to"], []).append((q["from"], q["created"], f"{q['id']} {clip(q['text'], 80)}"))
     return found
 
