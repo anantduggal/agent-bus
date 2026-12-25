@@ -276,6 +276,30 @@ class FindAfterAMove(Projects):
         self.assertEqual([window.run("task", "show", tid) for window, tid in ((self.lead, "T1@shop"), (self.mover, "T1@lab"), (self.mover, "T9@shop"))],
                          [("", f"no task {tid}; see agent-bus task list --all\n") for tid in ("T1@shop", "T1@lab", "T9@shop")])
 
+    def test_whose_names_stand_in_an_old_task(self):
+        """Another kim is in the new project: who reads the old task must not write to that one."""
+        kim = self.claude(4, self.shop, "kim")
+        kim.run("task", "add", "--owner", "kim", "--pri", "P1", "the door")
+        self.mover.run("task", "update", "T1", "--status", "open")
+        kim.run("task", "update", "T1", "--with", "T2", "--note", "kim has looked")
+        self.mover.run("task", "update", "T2", "--note", "mover has looked")
+        for tid in "T1", "T2":
+            self.mover.run("task", "update", tid, "--status", "done")
+        self.mover.run("read")
+        self.move("blog", "kim")
+        self.claude(5, self.blog, "kim")
+        for file, change in ("board.json", lambda board: board["tasks"]["T2"].update(status="open")), ("config.json", lambda cfg: cfg["agents"].update(kim={"pane": None})):
+            there = json.loads((self.old / file).read_text())
+            change(there)  # somebody goes on there
+            (self.old / file).write_text(json.dumps(there))
+        for tid, other, owner, its in ("T1", "T2", "mover", "kim"), ("T2", "T1", "kim", "mover"):
+            said, err = self.mover.run("task", "show", f"{tid}@shop")
+            self.assertEqual((re.findall(r"\b(?:kim|mover)\b(?!@shop| has looked)", said), err), ([], ""), said)
+            self.assertRegex(said, rf"(?s)^{tid}@shop P1 +{owner}@shop .*\nadded by {owner}@shop at .* {its}@shop: (with T2; )?{its} has looked\n")
+        self.assertIn("one problem with:\n  kim@shop: T2@shop open the door\n", self.mover.run("task", "show", "T1@shop")[0])
+        self.assertRegex(self.ok("task", "add", "--owner", "kim", "--pri", "P1", "--from", "kim", "here", cwd=self.blog)
+                         + self.ok("task", "show", "T1", cwd=self.blog), r"(?s)T1 P1 +kim .*\nadded by kim at ")
+
     def test_two_that_have_the_same_name(self):
         """The project had two buses one after the other; and a project can be called like the file of what was sent."""
         self.move("blog")

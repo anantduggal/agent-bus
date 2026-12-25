@@ -3338,24 +3338,24 @@ def cmd_task_show(args) -> None:
     me = reader(args.me) if at else ""
     places = places_before(me, not args.me and is_the_person(me)) if at else ()
     bus, until = next(((bus, until) for bus, place, _, until in places if place == at + project), (ROOT, "" if at else "~"))
-    at_bus(bus, show_task, tid, args.id, until)
+    at_bus(bus, show_task, tid, at + project, until)
 
 
-def show_task(tid: str, called_so: str, until: str) -> None:
+def show_task(tid: str, place: str, until: str) -> None:
     tasks = board_load()["tasks"]
     task = tasks.get(tid)
     if not task or task["created"] > until:
-        sys.exit(f"no task {called_so}; see agent-bus task list --all")
+        sys.exit(f"no task {tid}{place}; see agent-bus task list --all")
     notes = [n for n in task["notes"] if n["ts"] <= until]
-    print(task_line({**task, "id": called_so, "notes": notes}))
-    print(f"added by {task['by']} at {task['created']}; updated {task['updated']}")
+    print(task_line({**task, "id": called(tid, place), "owner": called(task["owner"], place), "notes": notes}))
+    print(f"added by {called(task['by'], place)} at {task['created']}; updated {task['updated']}")
     if files_of(task):
         print(f"files: {', '.join(files_of(task))}")
     together = [t for t in partners(task, tasks) if str(t.get("created")) <= until]
     if together:
-        print("one problem with:", *(f"  {t['owner']}: {map_line(t)}" for t in together), sep="\n")
+        print("one problem with:", *(f"  {called(t['owner'], place)}: {map_line({**t, 'id': called(t['id'], place)})}" for t in together), sep="\n")
     for n in notes:
-        print(f"  {n['ts']} {n['by']}: {n['text']}")
+        print(f"  {n['ts']} {called(n['by'], place)}: {n['text']}")
 
 
 # ---- questions -------------------------------------------------------------------------------------------------------
