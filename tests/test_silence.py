@@ -204,6 +204,17 @@ class Silence(Bus):
         self.assertRegex(text, "^a still does not answer. Yours now, .*: task T1 and 1 unread message, here in your mail$")
         self.assertEqual(self.task("T1")["owner"], "boss")
 
+    def test_a_damaged_line_holds_up_no_mail(self):
+        self.turn(5, fails=True)
+        self.look(700)
+        with open(self.root / "a/inbox.jsonl", "a") as f:
+            f.write("{\n")
+        self.ok("send", "--to", "a", "--from", "b", "which port?")
+        self.stop_deferred()
+        self.look(1400, 1460)
+        self.assertEqual(len(self.handed()), 1)
+        self.assertIn("which port?", self.ok("read", "--me", "boss"))
+
     def test_mail_that_the_lead_has_does_not_come_twice(self):
         self.ok("send", "--to", "a", "--from", "b", "which port?")
         self.stop_deferred()

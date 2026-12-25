@@ -171,6 +171,7 @@ import argparse
 import base64
 import calendar
 import contextlib
+import datetime
 import errno
 import fcntl
 import functools
@@ -1055,6 +1056,36 @@ def rows_after(name: str, f, start: int, mark: bool = False) -> list[tuple[int, 
     return list(enumerate((line for line in f if line.strip()), n + 1))
 
 
+def letters_in(lines: list[tuple[int, bytes]], at: str) -> list[tuple[int, dict]]:
+    """The letters in these lines, with their numbers. A line that is damaged comes back as a letter that says so, and every command goes on: a
+    command that was stopped while it wrote leaves one, or somebody who changes the file by hand. What has no time that can be read is as
+    old as the letter behind it, and at the end as `at`."""
+    found = []
+    for n, line in reversed(lines):
+        row = {}
+        with contextlib.suppress(ValueError, TypeError, RecursionError):
+            row = {**clean(json.loads(line))}
+        if "text" in row:
+            row = {**row, "from": str(row.get("from") or "?"), "text": str(row["text"]), "topic": str(row.get("topic") or "")}
+        elif "went" not in row:
+            row = {"ts": row.get("ts"), "from": "agent-bus", "text": "this letter is damaged, so it cannot be read", "topic": "", "damaged": line.decode(errors="replace").strip()}
+        with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            time_of = datetime.datetime.fromisoformat(row["ts"].replace("Z", "+00:00"))  # another program may write it in another form
+            at = utc((time_of if time_of.tzinfo else time_of.replace(tzinfo=datetime.timezone.utc)).timestamp())
+        found.append((n, {**row, "ts": at}))
+    return found[::-1]
+
+
+def changed(f) -> str:
+    return utc(os.fstat(f.fileno()).st_mtime)
+
+
+def add_line(f, row: dict) -> None:
+    """Behind a line that was stopped in the middle a new one begins."""
+    f.seek(max(f.seek(0, os.SEEK_END) - 1, 0))
+    f.write((b"" if f.read(1) in (b"", b"\n") else b"\n") + json.dumps(row, ensure_ascii=False).encode() + b"\n")
+
+
 def has_mark(f, mark: str, position: object) -> bool:
     # A handover or an older notice has no position. Tidying can also move a notice earlier.
     if not at_row(f, position, os.fstat(f.fileno())):
@@ -1074,7 +1105,7 @@ def append_message(name: str, row: dict, once: str = "", position: object = None
         if before >= n:  # the inbox was deleted or cut: without this the new message would count as read
             set_cursor(name, n - 1)
             remove_file(agent_path(name) / "place.json")
-        f.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
+        add_line(f, row)
         return n
 
 
@@ -1082,7 +1113,7 @@ def inbox_after(name: str, start: int, mark: bool = False) -> list[tuple[int, di
     """(number, message) of what the inbox holds after number `start`."""
     try:
         with locked_inbox(name) as f:
-            return here_still((n, clean(json.loads(line))) for n, line in rows_after(name, f, start, mark))
+            return here_still(letters_in(rows_after(name, f, start, mark), changed(f)))
     except FileNotFoundError:
         return []
 
@@ -1101,8 +1132,10 @@ def archived(path: Path, last: int) -> list[dict]:
     """The messages of one archive file up to number `last`. When a tidying was stopped halfway, the ones after that are still in the
     inbox, and the file may end in the middle of a row, or of a letter."""
     with locked(path, "r", fcntl.LOCK_SH) as f:
-        rows = [clean(json.loads(line)) for line in f.buffer if line.endswith(b"\n")]
-    return [r for r in rows if r["n"] <= last]
+        rows, n = letters_in([(0, line) for line in f.buffer if line.endswith(b"\n")], changed(f)), 0
+    for _, row in rows:
+        n = row["n"] = row["n"] if type(row.get("n")) is int else n + 1
+    return [row for _, row in rows if row["n"] <= last]
 
 
 def all_mail(name: str, start: int = 0, since: str = "") -> tuple[int, list[tuple[int, dict]]]:
@@ -1117,7 +1150,7 @@ def all_mail(name: str, start: int = 0, since: str = "") -> tuple[int, list[tupl
             for path in archives(name, since) if start < gone else ():
                 old += archived(path, gone)
             return (rows[-1][0] if rows else max(start, gone)), here_still(
-                [(r.pop("n"), r) for r in old if r["n"] > start] + [(n, clean(json.loads(line))) for n, line in rows])
+                [(r.pop("n"), r) for r in old if r["n"] > start] + letters_in(rows, changed(f)))
     except FileNotFoundError:
         return 0, []
 
@@ -1129,26 +1162,22 @@ def tidy(name: str) -> None:
     with locked_inbox(name, fcntl.LOCK_EX) as f:
         gone = go_to(name, f, 0)
         first = f.readline()
-        if not first.strip() or str(json.loads(first).get("ts")) >= due:
+        if not first.strip() or letters_in([(0, first)], "")[0][1]["ts"] >= due:
             return
-        months, read, last = {}, cursor(name), gone
-        for n, line in rows_after(name, f, gone):
-            row = json.loads(line)
-            if n > read or not isinstance(row, dict) or str(row.get("ts")) >= old:
+        months, read, last, lines = {}, cursor(name), gone, rows_after(name, f, gone)
+        for (n, line), (_, row) in zip(lines, letters_in(lines, changed(f))):
+            if n > read or row["ts"] >= old:
                 break
-            month = str(row.get("ts"))[:7]
-            month = month if re.fullmatch(r"\d{4}-\d\d", month) else old[:7]
-            months.setdefault(month, []).append(json.dumps({"n": n, **row}, ensure_ascii=False) + "\n")
+            months.setdefault(row["ts"][:7], []).append(json.dumps({"n": n, **(row if "damaged" in row else json.loads(line))}, ensure_ascii=False) + "\n")
             last = n
         if last == gone:
             return
-        for month, lines in months.items():
-            add_to_archive(agent_path(name) / f"inbox-{month}.jsonl", lines)
+        for month, kept in months.items():
+            add_to_archive(agent_path(name) / f"inbox-{month}.jsonl", kept)
         # An agent-bus from before this counts lines and reads each as JSON: with an empty line for each message that left it still
         # numbers new ones rightly, and at the first line it stops with an error, where it would else overlook mail.
         note = f"# the first {last} messages are in inbox-YEAR-MONTH.jsonl; an older agent-bus cannot read this file\n" + "\n" * (last - 1)
-        rest = b"".join(line for _, line in rows_after(name, f, last))
-        replace_file(agent_path(name) / "inbox.jsonl", note + rest.decode())
+        replace_file(agent_path(name) / "inbox.jsonl", note.encode() + b"".join(line for n, line in lines if n > last))
 
 
 def add_to_archive(path: Path, lines: list[str]) -> None:
@@ -2620,10 +2649,8 @@ def note_sent(home: Path, name: str, to: str, row: dict) -> None:
     """A letter to another project lies there, and there only a name says who sent it. So a line stays with the sender, for `find`."""
     with on_bus(home):
         try:
-            line = json.dumps({**row, "from": name, "to": to, **written_in(name)}, ensure_ascii=False) + "\n"
             with locked_inbox(name, fcntl.LOCK_EX, SENT) as f:
-                f.seek(max(f.seek(0, os.SEEK_END) - 1, 0))
-                f.write((line if f.read(1) in (b"", b"\n") else "\n" + line).encode())  # one before was stopped in the middle of its line
+                add_line(f, {**row, "from": name, "to": to, **written_in(name)})
         except Exception as e:  # the letter has arrived all the same
             print(f"`find` will not show this letter: {plain(e)}", file=sys.stderr)
 
@@ -4084,8 +4111,10 @@ def group_mail(new, seen: dict, since: str) -> list[dict]:
         name = clean(path.parent.name)
         try:
             last, mail = all_mail(path.parent.name, seen.get(f"mail {name}", 0), since)
-            rows = [{"ts": utc(seconds(r["ts"])), "from": str(r["from"]), "topic": str(r.get("topic") or ""), "text": str(r["text"]),
-                     "run": str(r.get("run") or ""), "says": str(r.get("says") or ""), "n": n} for n, r in mail]
+            rows = [{"ts": r["ts"], "from": r["from"], "topic": r["topic"], "text": r["text"],
+                     "run": str(r.get("run") or ""), "says": str(r.get("says") or ""), "n": n} for n, r in mail if "damaged" not in r]
+            if damaged := len(mail) - len(rows):
+                print(f"left out: {damaged} damaged line{'s' if damaged > 1 else ''} in the inbox of {name}", file=sys.stderr)
         except (ValueError, KeyError, TypeError, AttributeError):
             print(f"left out: the inbox of {name} is damaged", file=sys.stderr)
             new(f"mail {name}", None)
@@ -4209,14 +4238,14 @@ def cmd_find(args) -> None:
     hits, tasks = [], set()
     for tid, at, by, text in in_tasks(words):
         tasks.add(tid)
-        hits.append((at, 0, f"{tid} {at} {by}: {passage(text, words)}"))
+        hits.append((at, 0, f"{tid} {at} {by}: ", text))
     for m in letters:
         if has_all(f"{m['topic']} {m['text']}", words) and not (m["says"] - {""} and m["says"] - {""} <= tasks):  # the task itself says it
             name = me if me in m["at"] else min(m["at"])
             hits.append((m["ts"], m["at"][name], f"{name}#{m['at'][name]} {m['ts']} {m['from']} -> {', '.join(sorted(m['to']))}"
-                         + (f" [{m['topic']}]" if m["topic"] else "") + f": {passage(m['text'], words)}"))
+                         + (f" [{m['topic']}]" if m["topic"] else "") + ": ", m["text"]))
     hits.sort(reverse=True)
-    shown = [line for *_, line in hits[args.skip:args.skip + HITS_SHOWN]]
+    shown = [whose + passage(text, words) for *_, whose, text in hits[args.skip:args.skip + HITS_SHOWN]]
     print(*shown or [f"{len(hits)} found, no more after these" if hits else f"nothing found in {len(letters)} letters and all tasks"], sep="\n")
     if letter := next((line.split()[0] for line in shown if "#" in line.split()[0]), ""):
         print(f"one letter whole, with the one before and after it: {again} --letter {shlex.quote(letter)}")
@@ -4276,7 +4305,8 @@ def in_tasks(words: list[str]):
 def passage(text: str, words: list[str]) -> str:
     """The text round the first of these words that it has."""
     text, low = unicodedata.normalize("NFC", text), folded(text)
-    at = max(min((low.find(word) for word in words if word in low), default=0) - 60, 0)
+    at = min((low.find(word) for word in words if word in low), default=0)
+    at = max(sum(n <= at for n in itertools.accumulate(len(c.casefold()) for c in text)) - 60, 0)  # folded, one letter can be two
     return ("…" if at else "") + clip(text[at:], 200)
 
 
@@ -6338,16 +6368,14 @@ def pass_letters(name: str, to: Path, goes, files: tuple = ("inbox.jsonl", SENT)
         with locked_inbox(name, fcntl.LOCK_EX, file) as f:
             f.seek(0)
             lines, letters = f.readlines(), []
+            rows = letters_in([*enumerate(lines)], changed(f))
             n, read = left_before(lines[0]) if lines else 0, 0 if file == SENT else cursor(name)
-            for at, line in enumerate(lines):
-                if not line.strip() or not at and n:
+            for at, row in rows:
+                if not lines[at].strip() or not at and n:
                     continue
                 n += 1
-                with contextlib.suppress(ValueError, TypeError, LookupError):
-                    row = json.loads(line) if n > read else {"went": ""}
-                    if "went" in row or row["from"] == "agent-bus" or not goes(name, row["from"], row["ts"], row.get("project")):
-                        continue
-                    letters.append({**row, "came": digest(f"{ROOT} {name} {n}")})
+                if n > read and "went" not in row and row["from"] != "agent-bus" and goes(name, row["from"], row["ts"], row.get("project")):
+                    letters.append({**json.loads(lines[at]), "came": digest(f"{ROOT} {name} {n}")})
                     lines[at] = (json.dumps({"ts": row["ts"], "from": row["from"], "went": to.name}) + "\n").encode()
             if letters:
                 at_bus(to, take_letters, name, letters, file)
@@ -6436,13 +6464,9 @@ def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, obje
     found: dict[str, list] = {}
     asked = {q["id"]: q for q in open_questions() if q["state"] in UNANSWERED}  # its letter is told by the question; an answer is a letter
     for name in sorted(name for name in names if (agent_path(name) / "inbox.jsonl").exists()):
-        with locked_inbox(name) as f:
-            lines = [line for _, line in rows_after(name, f, cursor(name))]
-        for line in lines:
-            with contextlib.suppress(ValueError, TypeError, LookupError):  # a broken row is nobody's
-                row = clean(json.loads(line))
-                if "went" not in row and row["from"] not in ("agent-bus", PINGER) and row.get("topic") not in asked:
-                    found.setdefault(name, []).append((row["from"], row["ts"], row.get("project"), f"letter of {row['from']}: {clip(row['text'], 80)}"))
+        for row in unread(name):
+            if row["from"] not in ("agent-bus", PINGER) and row.get("topic") not in asked:
+                found.setdefault(name, []).append((row["from"], row["ts"], row.get("project"), f"letter of {row['from']}: {clip(row['text'], 80)}"))
     for t in board_load()["tasks"].values():
         if is_live(t, (*LIVE, "parked")) and t["owner"] in names:
             found.setdefault(t["owner"], []).append((*of_task(t)[1:], f"{t['id']} {clip(str(t.get('title')), 80)}"))
@@ -6526,6 +6550,12 @@ EXAMPLES = {
 }
 
 
+def from_zero(text: str) -> int:
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError("give a number from 0 on")
+    return int(text)
+
+
 def positive(text: str) -> float:
     value = float(text)
     if not 0 < value < 1e6:
@@ -6587,7 +6617,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("words", nargs="*", help="each of them has to be there, in any order; upper and lower case count as the same")
     p.add_argument("--me")
     p.add_argument("--letter", metavar="NAME#N", help="show this letter whole, with the one before and after it between the same two")
-    p.add_argument("--skip", type=int, default=0, metavar="N", help="leave out the newest N hits")
+    p.add_argument("--skip", type=from_zero, default=0, metavar="N", help="leave out the newest N hits")
     p = command("peek", cmd_peek)
     p.add_argument("--me")
     p = command("who", cmd_who)

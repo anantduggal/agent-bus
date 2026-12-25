@@ -184,6 +184,21 @@ class MixedProjects(Projects):
                 self.ok("join", "codex", cwd=self.blog)  # a script's name: it has no window, and wants none
                 self.assertIn("no pane configured", w["claude"].run("send", "--to", "codex", "to a script")[0])
 
+    def test_a_strange_line_does_not_stop_it(self):
+        """A damaged one stays where it is, and a letter that another program wrote goes with its project like any other."""
+        strange = {"ts": "soon", "from": "codex", "to": "claude", "text": "strange", "topic": ["a"]}
+        for line, kept in ("[" * 100000,) * 2, ("{\"ts",) * 2, (json.dumps(strange), '"strange"'):
+            with self.subTest(line[:40]):
+                self.setUp()
+                w, old = self.half_mixed()
+                with open(self.bus / "claude/inbox.jsonl", "a") as f:
+                    f.write(line + "\n")
+                self.by(w["codex"], "join", "codex", "--here", "--bus", "own")
+                self.assertNotIn("leaving", (self.bus / "config.json").read_text())
+                self.assertIn(kept, "".join(path.read_text() for path in self.bus.rglob("claude/inbox.jsonl")))
+                for folder in self.shop, self.blog:
+                    self.ok("board", cwd=folder)
+
     def test_one_team_said_in_the_window_that_is_refused(self):
         """The word counts, though the name stays with the one who has it."""
         w, old = self.half_mixed()

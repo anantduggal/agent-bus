@@ -101,15 +101,27 @@ class Lead(Events):
         self.say("a", "c", "y")
         box = self.root / "b/inbox.jsonl"
         row = box.read_text()
-        for damage in ("{", "[]", "{}", json.dumps({**json.loads(row), "ts": "soon"})):
+        for damage in ("{", "[]", "{}"):
             with self.subTest(damage=damage):
                 box.write_text(row + damage + "\n")
                 r = self.run_bus("read", "--group", "g", "--me", "lead", "--keep", cwd=self.dir)
-                self.assertEqual((r.returncode, r.stderr), (0, "left out: the inbox of b is damaged\n"))
+                self.assertEqual((r.returncode, r.stderr), (0, "left out: 1 damaged line in the inbox of b\n"))
                 self.assertIn(": y", r.stdout)
         self.look()
-        box.write_text(row)
-        self.assertNotIn(": x", self.look(), "its place was kept")
+        box.write_text(row * 2)
+        self.assertNotIn(": x", self.look(), "its place goes on behind the damaged line")
+        with open(box, "a") as f:
+            f.write("{\n")
+        self.say("a", "b", "behind the damaged line")
+        self.assertIn("behind the damaged line", self.look())
+        self.assertEqual(self.look(), "nothing new in g\n")
+        kept = box.rename(self.root / "kept.jsonl")
+        box.symlink_to(kept)
+        r = self.run_bus("read", "--group", "g", "--me", "lead", cwd=self.dir)
+        self.assertEqual((r.returncode, r.stderr), (0, "left out: the inbox of b is damaged\n"))
+        box.unlink()
+        kept.rename(box)
+        self.assertEqual(self.look(), "nothing new in g\n", "its place was kept")
 
     def test_long_texts_are_cut_unless_asked_for(self):
         self.say("a", "b", "word " * 200 + "end")

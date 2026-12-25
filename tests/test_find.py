@@ -82,6 +82,7 @@ class Find(Projects):
             out = self.coder.run(*more[2].split())[0] if more else ""
         self.assertEqual((seen, more), ([str(n) for n in reversed(range(23))], None))
         self.assertIn("23 found, no more after these", self.coder.run("find", "--skip", "50", "plan")[0])
+        self.assertIn("give a number from 0 on", self.coder.run("find", "--skip", "-3", "plan")[1])
 
     def test_the_commands_that_are_shown_run_as_they_stand(self):
         """Also for whoever says a name by hand, and with a word that looks like an option."""
@@ -154,6 +155,8 @@ class Find(Projects):
         self.lead.run("send", "--to", "coder", "--no-bell", "die Größe der U\u0308bersicht (a+b)*")
         for words in "GRÖSSE", "übersicht", "(a+b)*":
             self.assertEqual(len(self.hits(self.coder, words)), 1, words)
+        self.lead.run("send", "--to", "coder", "--no-bell", "ß" * 200 + " a street")  # each of them counts as two letters when case does not
+        self.assertIn(" a street", self.hits(self.coder, "street")[0])
         self.lead.run("task", "add", "--owner", "coder", "--pri", "P1", "a page")
         self.assertRegex(self.hits(self.coder, "T1 page")[0], "^T1 ")
         self.assertEqual(self.coder.run("find", "--letter", "coder#None")[1], "no letter coder#None that you can read\n")
@@ -163,6 +166,20 @@ class Find(Projects):
             out, err = self.coder.run("find", "die größe")
             self.assertIn("Größe", out)
             self.assertEqual(err, f"left out: {said}\n")
+
+    def test_a_damaged_line_hides_no_letter(self):
+        """A command was stopped while it wrote, or somebody changed the file by hand. The letters round it keep their numbers."""
+        box = self.root / "coder/inbox.jsonl"
+        self.lead.run("send", "--to", "coder", "--no-bell", "retry once")
+        for n, line in enumerate(('{"ts": "2026-12-', "[]", "5", "{}", "[" * 100000), 1):
+            with self.subTest(line[:20]):
+                with open(box, "a") as f:
+                    f.write(line + "\n")
+                self.lead.run("send", "--to", "coder", "--no-bell", f"retry {n + 1} times")
+                out, err = self.coder.run("find", "retry")
+                self.assertEqual(re.findall(r"^coder#(\d+)", out, re.M), [str(i) for i in range(2 * n + 1, 0, -2)])
+                self.assertEqual(err, f"left out: {n} damaged line{'s' if n > 1 else ''} in the inbox of coder\n")
+        self.assertRegex(self.coder.run("find", "--letter", "coder#3")[0], r"^  .* retry once\n> .* retry 2 times\n  .* retry 3 times\n$")
 
     def test_a_change_of_a_task_is_found_once(self):
         """Its notice says the same as the task."""
