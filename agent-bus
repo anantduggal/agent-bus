@@ -27,6 +27,9 @@ Messages
         WHO can also be path:REPO/FILE: whoever holds that file (see --files below)
   agent-bus read [--me NAME] [--keep] [--all]     print unread messages, mark them read, then list your open tasks. The mail of
         another agent is shown and stays unread
+  agent-bus find WORDS [--me NAME] [--skip N] | find --letter NAME#N
+        what was said, newest first: in the letters you got or sent, also archived ones, and in all tasks. Who leads a group finds
+        what it wrote, a person at a terminal everything of the project. It marks nothing
   agent-bus read --group G [--me NAME] [--since HOURS] [--full] [--keep]
         for whoever leads G: what its agents wrote to each other, what changed on the board and, run in a repository, its new
         commits (of every branch, so perhaps by strangers), since your last look (at first, and first in each clone: the last hour).
@@ -123,7 +126,7 @@ is enough that only one of them has. $AGENT_BUS_ROOT, or a ~/.agent-bus that is 
 Files: a bus is a folder @PROJECT-... in ~/.agent-bus, or ~/.agent-bus itself for one from before projects had their own. In it are
 <name>/inbox.jsonl (appended under a lock),
 <name>/inbox-YEAR-MONTH.jsonl (messages that were read and are older than a week; `read --all`, `read --group` and `graph` look there
-too), <name>/cursor (messages read), <name>/reader.json (who moved it last), <name>/looked.json (how far a lead has looked), board.json
+too), <name>/sent.jsonl (what this agent wrote to other projects, for `find`), <name>/cursor (messages read), <name>/reader.json (who moved it last), <name>/looked.json (how far a lead has looked), board.json
 (changed under board.lock) and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}, "folder": "/work/shop"}
@@ -245,6 +248,8 @@ QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once 
 # Said in full because an agent told only to read its mail may read it and stop.
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
+HITS_SHOWN = 10  # by `find` at once
+SENT = "sent.jsonl"
 LOOK_AGAIN = "PARKED UNTIL NOW (ask your user: open it, or later?)"
 PINGER = "pinger"  # the name reminders are sent from
 PERSON = "you"  # the name of whoever types a command in a terminal of their own, without saying a name
@@ -989,10 +994,10 @@ def read_text(words: list[str]) -> str:
 
 
 @contextlib.contextmanager
-def locked_inbox(name: str, how: int = fcntl.LOCK_SH):
+def locked_inbox(name: str, how: int = fcntl.LOCK_SH, file: str = "inbox.jsonl"):
     """The agent's inbox, in bytes, under its lock. Tidying puts a new file in its place, so whoever waited for the lock of the
     old one looks again."""
-    path = (agent_dir(name) if how == fcntl.LOCK_EX else agent_path(name)) / "inbox.jsonl"
+    path = (agent_dir(name) if how == fcntl.LOCK_EX else agent_path(name)) / file
     while True:
         with locked(path, "r" if how == fcntl.LOCK_SH else "a+", how) as f:
             with contextlib.suppress(FileNotFoundError), folder_of(path) as folder:
@@ -2574,18 +2579,21 @@ def post(name: str, n: int, sender: str, text: str, topic: str) -> str:
 
 def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = False, bell: bool | None = True,
             addressed_to: str | None = None, notice: bool = False, direct: bool = False, run: str = "", says: str = "",
-            once: str = "", position: object = None, project: object = None) -> str:
+            once: str = "", position: object = None, project: object = None, home: tuple[Path, str] | None = None) -> str:
     """Put a message in one inbox and tell the agent. `addressed_to` is what the sender typed, such as a group. A notice is what a
     command says by itself, such as a changed task: many can come at once, so those that are not urgent share a bell. `direct`
     says that the text comes from this very command, so that it may go into the agent's session. `run` names the command, and
     `says` the task whose change by it this text tells in full: `read --group` then shows that change once. `once` marks a notice
-    that was saved with the board, see keep_notices(), with the `project` in which it was written."""
+    that was saved with the board, see keep_notices(), with the `project` in which it was written. `home` is the bus of a sender from
+    another project, and the name there."""
     row = {"ts": utc(), "from": sender, "to": addressed_to or to, "topic": topic, "urgent": urgent, "text": text,
            **({"project": project} if project else written_in(sender) if not once else {}),
            **({"run": run} if run else {}), **({"says": says} if says else {}), **({"once": once} if once else {})}
     if bell is False:  # Explicit --no-bell. None leaves the bell to the pinger after it writes.
         row["bell"] = False
     n = append_message(to, row, once, position)
+    if home:
+        note_sent(*home, address(to), row)
     sent = f"sent #{n} to {to}" if n else f"{to} has it already"  # its bell may still be missing
     try:
         if not bell:
@@ -2606,6 +2614,18 @@ def deliver(to: str, sender: str, text: str, *, topic: str = "", urgent: bool = 
         return f"{sent}; {state + ', so: ' if state else ''}{ring(to, urgent)}"
     except Exception as e:
         raise ValueError(f"{sent}, but no bell: {type(e).__name__}: {e}") from e
+
+
+def note_sent(home: Path, name: str, to: str, row: dict) -> None:
+    """A letter to another project lies there, and there only a name says who sent it. So a line stays with the sender, for `find`."""
+    with on_bus(home):
+        try:
+            line = json.dumps({**row, "from": name, "to": to, **written_in(name)}, ensure_ascii=False) + "\n"
+            with locked_inbox(name, fcntl.LOCK_EX, SENT) as f:
+                f.seek(max(f.seek(0, os.SEEK_END) - 1, 0))
+                f.write((line if f.read(1) in (b"", b"\n") else "\n" + line).encode())  # one before was stopped in the middle of its line
+        except Exception as e:  # the letter has arrived all the same
+            print(f"`find` will not show this letter: {plain(e)}", file=sys.stderr)
 
 
 def deliver_each(messages: list[dict], run: str = "") -> None:
@@ -2703,13 +2723,13 @@ def cmd_send(args) -> None:
     names = [known_agent(name) for name in targets(here, signed)] if here or not there else []
     message = dict(text=by + text, topic=args.topic or "", urgent=args.urgent, bell=not args.no_bell, direct=True)
     deliver_each([{"to": to, "sender": sender, "addressed_to": args.to, **message} for to in names])
-    signs = address(sender) if there and sender != PERSON else sender
+    signs, home = address(sender) if there and sender != PERSON else sender, (ROOT, sender)
     for root in dict.fromkeys(root for root, _ in there):
         to = ",".join(name for its, name in there if its == root)
         with on_bus(root):
             if sender == PERSON:
                 meet_person()
-            deliver_each([{"to": name, "sender": signs, "addressed_to": to, **message} for name in targets(to, signs, on_purpose=True)])
+            deliver_each([{"to": name, "sender": signs, "addressed_to": to, "home": home, **message} for name in targets(to, signs, on_purpose=True)])
 
 
 def cmd_read(args) -> None:
@@ -4065,27 +4085,32 @@ def group_mail(new, seen: dict, since: str) -> list[dict]:
         try:
             last, mail = all_mail(path.parent.name, seen.get(f"mail {name}", 0), since)
             rows = [{"ts": utc(seconds(r["ts"])), "from": str(r["from"]), "topic": str(r.get("topic") or ""), "text": str(r["text"]),
-                     "run": str(r.get("run") or ""), "says": str(r.get("says") or "")} for _, r in mail]
+                     "run": str(r.get("run") or ""), "says": str(r.get("says") or ""), "n": n} for n, r in mail]
         except (ValueError, KeyError, TypeError, AttributeError):
             print(f"left out: the inbox of {name} is damaged", file=sys.stderr)
             new(f"mail {name}", None)
             continue
         for n, r in enumerate(new(f"mail {name}", rows, last)):
             # Copies come from one command. A message of an older version names none, so each of its copies is a line.
-            m = found.setdefault((r["run"], r["text"]) if r["run"] else (name, n), {**r, "to": [], "says": set()})
+            m = found.setdefault((r["run"], r["text"]) if r["run"] else (name, n), {**r, "to": [], "says": set(), "at": {}})
             m["to"].append(name)
+            m["at"][name] = r["n"]
             m["says"].add(r["says"])
     return list(found.values())
+
+
+def tasks_of(board: dict) -> dict:
+    if isinstance(tasks := board.get("tasks"), dict):
+        return tasks
+    print("left out: the tasks on the board are damaged", file=sys.stderr)
+    return {}
 
 
 def group_changes(new, members: set[str], board: dict) -> list[dict]:
     """What is new on the board: tasks, their notes, and what was published to nobody. As {ts, from, topic, text, run}. One damaged
     task does not hide the others."""
-    found, tasks = [], board.get("tasks")
-    if not isinstance(tasks, dict):
-        print("left out: the tasks on the board are damaged", file=sys.stderr)
-        tasks = {}
-    for tid, t in tasks.items():
+    found = []
+    for tid, t in tasks_of(board).items():
         try:
             owner, first = str(t["owner"]), {"ts": t["created"], "by": t["by"], "text": f"for {t['owner']}: {t['title']}", "run": t.get("run")}
             rows = [{"ts": utc(seconds(r["ts"])), "from": str(r["by"]), "topic": tid, "text": str(r["text"]), "run": str(r.get("run"))}
@@ -4165,6 +4190,106 @@ def cmd_read_group(args) -> None:
     else:
         looked[args.group] = {"seen": counts, "commits": {**places, clone: sorted(set(tips))} if repo else places}
         replace_file(agent_dir(me) / "looked.json", json.dumps(looked))
+
+
+# ---- what was said ---------------------------------------------------------------------------------------------------
+
+def cmd_find(args) -> None:
+    """A plain search in what the asker may read: letters, archived ones too, and all tasks. It marks nothing. A person at a terminal reads
+    everything here, as `board` shows them everything; an agent what it got or sent, and who leads, also what its group did."""
+    me = reader(args.me)
+    leads = [group for group, who in noted().get("orchestrators", {}).items() if who == me]
+    mine = {me, *(name for group in leads for name in (agents_in(None) if group == "all" else config().get("groups", {}).get(group, [])))}
+    letters = letters_for(mine, everything=me == PERSON and not args.me and not any(sessions_here()) and at_a_terminal())
+    again = f"{this_command()} find" + (f" --me {shlex.quote(args.me)}" if args.me else "")
+    if args.letter:
+        show_letter(args.letter, letters)
+        return
+    words = folded(" ".join(args.words)).split() or sys.exit("say what to look for: find WORDS")
+    hits, tasks = [], set()
+    for tid, at, by, text in in_tasks(words):
+        tasks.add(tid)
+        hits.append((at, 0, f"{tid} {at} {by}: {passage(text, words)}"))
+    for m in letters:
+        if has_all(f"{m['topic']} {m['text']}", words) and not (m["says"] - {""} and m["says"] - {""} <= tasks):  # the task itself says it
+            name = me if me in m["at"] else min(m["at"])
+            hits.append((m["ts"], m["at"][name], f"{name}#{m['at'][name]} {m['ts']} {m['from']} -> {', '.join(sorted(m['to']))}"
+                         + (f" [{m['topic']}]" if m["topic"] else "") + f": {passage(m['text'], words)}"))
+    hits.sort(reverse=True)
+    shown = [line for *_, line in hits[args.skip:args.skip + HITS_SHOWN]]
+    print(*shown or [f"{len(hits)} found, no more after these" if hits else f"nothing found in {len(letters)} letters and all tasks"], sep="\n")
+    if letter := next((line.split()[0] for line in shown if "#" in line.split()[0]), ""):
+        print(f"one letter whole, with the one before and after it: {again} --letter {shlex.quote(letter)}")
+    if (rest := len(hits) - args.skip - HITS_SHOWN) > 0:
+        print(f"{rest} older: {again} --skip {args.skip + HITS_SHOWN} {'-- ' if any(word[:1] == '-' for word in args.words) else ''}{shlex.join(args.words)}")
+
+
+def letters_for(mine: set[str], everything: bool) -> list[dict]:
+    """The letters that these agents got or sent. Of one that went to another project a line stands with its sender, see note_sent()."""
+    found = [m for m in group_mail(lambda source, rows, total=0: rows or [], {}, "") if everything or mine.intersection((m["from"], *m["to"]))]
+    for path in sorted(ROOT.glob(f"*/{SENT}")):
+        if everything or path.parent.name in mine:
+            found += sent_by(path.parent.name)
+    return found
+
+
+def sent_by(name: str) -> list[dict]:
+    """What it wrote to other projects, a letter to several as one."""
+    found, damaged = {}, False
+    try:
+        with locked_inbox(name, file=SENT) as f:
+            for n, line in enumerate(f, 1):
+                try:
+                    if "went" not in (r := clean(json.loads(line))):
+                        m = {key: str(r[key]) for key in ("ts", "from", "topic", "text")}
+                        found.setdefault((r["run"], m["text"]), {**m, "to": [], "says": set(), "at": {f"{clean(name)}/sent": n}})["to"].append(str(r["to"]))
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    damaged = True
+    except (OSError, ValueError):
+        damaged = True
+    if damaged:
+        print(f"left out: letters that {clean(name)} sent to other projects, {SENT} is damaged", file=sys.stderr)
+    return list(found.values())
+
+
+def folded(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def has_all(text: str, words: list[str]) -> bool:
+    text = folded(text)
+    return all(word in text for word in words)
+
+
+def in_tasks(words: list[str]):
+    """Where in the tasks these words stand: for each task one (its id, when, who, text), that with the most of them, the newest of these."""
+    for tid, t in tasks_of(board_load()).items():
+        try:
+            parts = [(str(t["created"]), str(t["by"]), str(t["title"])), *((str(n["ts"]), str(n["by"]), str(n["text"])) for n in t["notes"])]
+        except (KeyError, TypeError):
+            print(f"left out: {clean(tid)} is damaged", file=sys.stderr)
+            continue
+        if has_all(" ".join((tid, *(text for *_, text in parts))), words):
+            yield (clean(tid), *clean(list(max(parts, key=lambda part: (sum(word in folded(part[2]) for word in words), part[0])))))
+
+
+def passage(text: str, words: list[str]) -> str:
+    """The text round the first of these words that it has."""
+    text, low = unicodedata.normalize("NFC", text), folded(text)
+    at = max(min((low.find(word) for word in words if word in low), default=0) - 60, 0)
+    return ("…" if at else "") + clip(text[at:], 200)
+
+
+def show_letter(which: str, letters: list[dict]) -> None:
+    """One letter whole, and what the same two wrote to each other right before and after it."""
+    name, _, n = which.rpartition("#")
+    it = next((m for m in letters if n.isdecimal() and m["at"].get(name) == int(n)), None) or sys.exit(f"no letter {which} that you can read")
+    others = {*it["to"]} if name.endswith("/sent") else {name}
+    two = [m for m in letters if m["from"] == it["from"] and others.intersection(m["to"]) or m["from"] in others and it["from"] in m["to"]]
+    two.sort(key=lambda m: (m["ts"], m["at"].get(name) or m["at"].get(it["from"]) or 0))  # of one second by their numbers
+    at = two.index(it)
+    for m in two[max(at - 1, 0):at + 2]:
+        print(f"{'>' if m is it else ' '} {m['ts']} {m['from']} -> {', '.join(sorted(m['to']))}" + (f" [{m['topic']}]" if m["topic"] else "") + f": {m['text']}")
 
 
 # ---- seeing the work: now, look, graph -------------------------------------------------------------------------------
@@ -6133,6 +6258,8 @@ def finish_leaving() -> None:
             at_bus(new, pass_letters, name, ROOT, lambda *letter: not goes(*letter))
         for name in {PERSON, *ours, *theirs}:  # of ours only what came here after they had gone
             pass_letters(name, new, goes)
+        for name in {path.parent.name for path in ROOT.glob(f"*/{SENT}")} - {PERSON, *ours, *theirs}:  # a script: its lines say where it wrote them
+            pass_letters(name, new, lambda _, *line: goes(PERSON, *line), (SENT,))
         with board_change() as board:
             with on_bus(new), board_change() as there:
                 divide_board(board, there, lambda t: goes(*of_task(t)), ours)
@@ -6206,38 +6333,39 @@ def wake_after_move(name: str, new: Path, home: str) -> None:
                 defer_bell(name, due, 0, urgent, joined)
 
 
-def pass_letters(name: str, to: Path, goes) -> None:
-    """The unread letters for which `goes` says so go to the agent of this name on that bus. Each keeps its place here, empty, so that no
-    number changes. A broken row stays."""
-    path = agent_path(name) / "inbox.jsonl"
-    if not path.exists():
-        return
-    with locked_inbox(name, fcntl.LOCK_EX) as f:
-        f.seek(0)
-        lines, letters = f.readlines(), []
-        n, read = left_before(lines[0]) if lines else 0, cursor(name)
-        for at, line in enumerate(lines):
-            if not line.strip() or not at and n:
-                continue
-            n += 1
-            with contextlib.suppress(ValueError, TypeError, LookupError):
-                row = json.loads(line) if n > read else {"went": ""}
-                if "went" in row or row["from"] == "agent-bus" or not goes(name, row["from"], row["ts"], row.get("project")):
+def pass_letters(name: str, to: Path, goes, files: tuple = ("inbox.jsonl", SENT)) -> None:
+    """The unread letters for which `goes` says so go to the agent of this name on that bus, and the lines of what it sent to other projects.
+    Each keeps its place here, empty, so that no number changes. A broken row stays."""
+    for file in files:
+        path = agent_path(name) / file
+        if not path.exists():
+            continue
+        with locked_inbox(name, fcntl.LOCK_EX, file) as f:
+            f.seek(0)
+            lines, letters = f.readlines(), []
+            n, read = left_before(lines[0]) if lines else 0, 0 if file == SENT else cursor(name)
+            for at, line in enumerate(lines):
+                if not line.strip() or not at and n:
                     continue
-                letters.append({**row, "came": digest(f"{ROOT} {name} {n}")})
-                lines[at] = (json.dumps({"ts": row["ts"], "from": row["from"], "went": to.name}) + "\n").encode()
-        if letters:
-            at_bus(to, take_letters, name, letters)
-            replace_file(path, b"".join(lines))
+                n += 1
+                with contextlib.suppress(ValueError, TypeError, LookupError):
+                    row = json.loads(line) if n > read else {"went": ""}
+                    if "went" in row or row["from"] == "agent-bus" or not goes(name, row["from"], row["ts"], row.get("project")):
+                        continue
+                    letters.append({**row, "came": digest(f"{ROOT} {name} {n}")})
+                    lines[at] = (json.dumps({"ts": row["ts"], "from": row["from"], "went": to.name}) + "\n").encode()
+            if letters:
+                at_bus(to, take_letters, name, letters, file)
+                replace_file(path, b"".join(lines))
 
 
-def take_letters(name: str, letters: list[dict]) -> None:
-    with locked_inbox(name, fcntl.LOCK_EX) as f:
+def take_letters(name: str, letters: list[dict], file: str) -> None:
+    with locked_inbox(name, fcntl.LOCK_EX, file) as f:
         f.seek(0)
         there = f.read()
         there += b"" if there.endswith(b"\n") or not there else b"\n"
         rows = [json.dumps(row, ensure_ascii=False) + "\n" for row in letters if row["came"].encode() not in there]
-        replace_file(agent_path(name) / "inbox.jsonl", there + "".join(rows).encode())
+        replace_file(agent_path(name) / file, there + "".join(rows).encode())
 
 
 def divide_board(board: dict, there: dict, goes, ours: set[str]) -> None:
@@ -6336,6 +6464,7 @@ WHICH COMMAND
   tell one agent or a group something     send --to NAME|GROUP --from <you> "one line"   (long text: a file, send its path)
   give someone work                       task add --owner NAME --pri P0 --from <you> "title"
   start something when T4 is done         task add --owner NAME --pri P0 --after T4 --from <you> "title"
+  what was said or agreed, also long ago? find "retry login"  (your letters, sent ones too, and all tasks)
   hear when a task or topic changes       subscribe T4 --me <you>   (or topic:NAME, path:REPO/FOLDER)
   remind idle agents of their main task   ping --to NAME|GROUP --watch 60   (keep it running; --dry-run shows what it would do)
 
@@ -6358,6 +6487,7 @@ EXAMPLES = {
     "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
     "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing",
              "agent-bus read --group team --me planner     # what the team said and did since the last look"],
+    "find": ['agent-bus find "retry login"', "agent-bus find --letter 'builder#12'     # one of the letters found, whole, with the one before and after it"],
     "peek": ["agent-bus peek --me builder"],
     "who": ["agent-bus who", "agent-bus who path:shop/src/cart.py"],
     "ask": ['agent-bus ask --options "keep it|drop it" --from builder "the old export has no users left: keep it?"'],
@@ -6439,6 +6569,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--group", metavar="G", help="for whoever leads: what this group's agents said and did since your last look")
     p.add_argument("--since", type=positive, metavar="HOURS", help="with --group: the last hours instead, and your place stays")
     p.add_argument("--full", action="store_true", help="with --group: do not cut long texts")
+    p = command("find", cmd_find)
+    p.add_argument("words", nargs="*", help="each of them has to be there, in any order; upper and lower case count as the same")
+    p.add_argument("--me")
+    p.add_argument("--letter", metavar="NAME#N", help="show this letter whole, with the one before and after it between the same two")
+    p.add_argument("--skip", type=int, default=0, metavar="N", help="leave out the newest N hits")
     p = command("peek", cmd_peek)
     p.add_argument("--me")
     p = command("who", cmd_who)
