@@ -219,7 +219,7 @@ class MixedProjects(Projects):
         """That one did not note when. blog's windows are open since the morning, and in them a join got the names later: the log shows when it said
         so, also when the person allowed it hours later, or when the window has been cleared or opened again since. What the names had said until
         then stays with coder. Where the log shows no such join, nobody can tell, and that is said."""
-        for how in "in the log", "allowed late", "for the second time", "cleared", "opened again", "not in the log":
+        for how in "in the log", "allowed late", "for the second time", "cleared", "opened again", "given up", "a pane", "not in the log":
             with self.subTest(how):
                 self.setUp()
                 w = self.before(claude=self.blog, codex=self.blog, coder=self.shop, joined=how == "for the second time")
@@ -230,7 +230,7 @@ class MixedProjects(Projects):
                 self.later()
                 for name in "claude", "codex":
                     self.ran(w[name], f"agent-bus join {name} --here | tail", f"{name} is taken: an open window of Claude Code has it")  # and the shell ends well
-                    self.ran(w[name], "agent-bus join helper", f"helper joined: no pane, so no bells")
+                    self.ran(w[name], "agent-bus join helper --here", "helper joined: no pane, so no bells")  # its name until then
                     if how != "not in the log":
                         self.ran(w[name], f"ME={name}; agent-bus join $ME --here", f"{name} is updated: no pane, so no bells", takes=3600 if late else 1,
                                  meanwhile=lambda: write("meanwhile", *["claude"] * (late and name == "claude")))
@@ -249,10 +249,22 @@ class MixedProjects(Projects):
                         w["claude"] = Window(self, n, str(self.blog))
                         w["claude"].says("hello")
                         self.assertIn("claude", w["claude"].run("read")[0])
+                elif how in ("given up", "a pane"):  # the chat had taken another name, or never had one
+                    w["claude"].run("read")
+                    self.noted(**{**local(), "here": {name: chat for name, chat in local()["here"].items() if name != "claude"}, "since": {}})
+                    if how == "a pane":
+                        config = json.loads((self.bus / "config.json").read_text())
+                        config["agents"]["claude"]["pane"] = "w1:p5"
+                        (self.bus / "config.json").write_text(json.dumps(config))
+                elif how == "not in the log":  # that says no more than that the name, whoever has it, is in a group now
+                    for name in "claude", "codex":
+                        self.ran(w[name], f"agent-bus join {name} --group web", f"{name} is updated: bells go to its session")
+                    for row in rows[2:]:
+                        row["ts"] = self.stamp()
                 (self.bus / "coder").mkdir()
                 (self.bus / "coder/inbox.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
                 said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
-                stay = [row["text"] for row in rows if "noon" not in row["text"] or how == "not in the log"]
+                stay = [row["text"] for row in rows if "noon" not in row["text"] or how == "not in the log" or how in ("given up", "a pane") and row["from"] == "claude"]
                 self.assertEqual(self.letters("coder", self.shop), stay)
                 self.assertIn(f", so they stay with the one who has them: letter of claude: {stay[0]}", said)
 
@@ -294,6 +306,39 @@ class MixedProjects(Projects):
                 w["coder"].run("join", "coder", "--here", "--bus", "own")
                 self.assertEqual((self.tasks(self.shop), self.tasks(self.blog)), ([("coder", "shops")], [("coder", "blogs")]))
 
+    def test_a_name_of_whom_nobody_knows_the_project(self):
+        """Its chat has taken another name. It stays, and the command names what lies there and what it wrote to those who went."""
+        w = self.before(codex=self.blog, coder=self.shop, claude="")
+        for to, by, text in ("claude", "coder", "for claude"), ("coder", "claude", "from claude"), ("codex", "claude", "to blog"):
+            (self.bus / to).mkdir()
+            (self.bus / to / "inbox.jsonl").write_text(json.dumps({"ts": self.stamp(), "from": by, "to": to, "text": text}) + "\n")
+        (self.bus / "board.json").write_text(json.dumps({"next": 2, "tasks": {"T1": {
+            "id": "T1", "pri": "P1", "owner": "claude", "title": "review", "status": "open", "pr": "", "by": "coder", "notes": [], "created": self.stamp(), "updated": self.stamp()}}}))
+        said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
+        self.assertIn("claude stays: nobody knows whose it is. There lie: letter of coder: for claude; T1 review\n", said)
+        for name, text in ("coder", "from claude"), ("codex", "to blog"):
+            self.assertIn(f"which project wrote these to {name}, so they stay with the one who has them: letter of claude: {text}\n", said)
+
+    def test_a_script_and_a_pane(self):
+        """They have no chat, and their join notes the time, too: of a new script, of one that joined before that was noted, and of a pane, whose
+        name moves on to another project's pane."""
+        self.state["agents"] = [agent("shell", "w1:p1", cwd=str(self.shop)), agent("shell2", "w1:p5", cwd=str(self.blog))]
+        (self.dir / "state.json").write_text(json.dumps(self.state))
+        w = self.before(coder=self.shop, builder=self.blog)
+        config = json.loads((self.bus / "config.json").read_text())
+        noted = {"folder": str(self.blog), "project": {"main": str(self.blog), "marks": [str(self.blog)]}}
+        (self.bus / "config.json").write_text(json.dumps({**config, "agents": {**config["agents"], "old": {"pane": None, **noted}}}))
+        w["builder"].run("join", "builder", "--here", "--bus", "shared")
+        send = lambda name, text: (self.later(), self.ok("send", "--from", name, "--to", "coder", "--no-bell", text, cwd=self.blog), self.later())
+        send("old", "before")
+        self.ok("join", "tester", "--pane", "w1:p1", cwd=self.home)
+        send("tester", "from shop")
+        for join in ("tester", "--pane", "w1:p5"), ("old",), ("new",):
+            self.ok("join", *join, cwd=self.blog)
+            send(join[0], f"of {join[0]}")
+        w["coder"].run("join", "coder", "--here", "--bus", "own")
+        self.assertEqual((self.letters("coder", self.shop), self.letters("coder", self.blog)), (["before", "from shop"], ["of tester", "of old", "of new"]))
+
     def test_the_next_window_of_a_project(self):
         """In the morning a new window takes the name of the one that was closed, by a join. It is the same project's, so all that it said stays its own."""
         for program, first in itertools.product(("claude", "codex"), ("join", "read")):
@@ -319,10 +364,13 @@ class MixedProjects(Projects):
         cannot be read at all is said before anything has gone."""
         w, old = self.half_mixed()
         before = (self.bus / "config.json").read_text()
-        (self.bus / "builder/cursor").write_text("\0")
-        self.assertRegex(self.by(w["codex"], "join", "codex", "--here", "--bus", "own"), "^Nothing was changed, for not all of it can be read")
-        self.assertEqual((before, [*self.bus.glob("@*")]), ((self.bus / "config.json").read_text(), []))
-        (self.bus / "builder/cursor").write_text("1")
+        (self.bus / "bot").mkdir()
+        (self.bus / "bot/inbox.jsonl").write_text("{}\n")
+        for name, was in ("builder", "1"), ("bot", "0"):  # also of one of whom nobody knows whose it is
+            (self.bus / name / "cursor").write_text("\0")
+            self.assertRegex(self.by(w["codex"], "join", "codex", "--here", "--bus", "own"), "^Nothing was changed, for not all of it can be read")
+            self.assertEqual((before, [*self.bus.glob("@*")]), ((self.bus / "config.json").read_text(), []))
+            (self.bus / name / "cursor").write_text(was)
         board = json.loads((self.bus / "board.json").read_text())
         board["tasks"].update(T8={"owner": "codex", "status": "open", "pri": "P1", "title": "of nobody", "notes": [], "updated": "x"}, T9=None)
         (self.bus / "board.json").write_text(json.dumps(board))

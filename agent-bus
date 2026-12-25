@@ -606,6 +606,7 @@ def cmd_join(args) -> None:
             if pane != "none" and not PANE_ID.fullmatch(pane):
                 sys.exit(f"{pane!r} is not a Herdr pane id, such as w1:p2 (see: herdr pane list)")
         agent = agents.setdefault(name, {"pane": None})
+        had = agent.get("pane")
         agent.pop("no_window", None)
         if args.pane:
             pane = None if args.pane == "none" else args.pane
@@ -626,6 +627,11 @@ def cmd_join(args) -> None:
                 cfg["folder"] = args.project
             if args.bus:
                 cfg["shared"] = True
+
+        def same_project() -> bool:
+            was = projects_of({name: agent}).get(name) if args.project and not new else None
+            return bool(was) and not was[0].isdisjoint(project_of(args.folder)[0])
+
         if here:  # before the config is saved, so that a join that is refused changes nothing, also of two at the same moment
             try:
                 with local_change("local.json") as local:
@@ -634,8 +640,7 @@ def cmd_join(args) -> None:
                     else:
                         ask_before_taking(local, name, kind, here)
                     if holder(local, name)[1] != here:
-                        was = projects_of({name: agent}).get(name) if args.project and not new else None
-                        note_since(local, name, bool(was) and not was[0].isdisjoint(project_of(args.folder)[0]))
+                        note_since(local, name, same_project())
                     take_name(local, kind, name, here, identity)
                     local.get("back", {}).pop(name, None)
                     local.get("nameless", {}).pop(nameless(local).get(here), None)
@@ -643,7 +648,11 @@ def cmd_join(args) -> None:
                 if not args.take:
                     ask_before_taking(noted(), name, kind, here)
                 barred = e
-        if args.project and (here and (new or not barred) or new and not is_nobodys(args.folder)):
+        placed = new or agent["pane"] not in (None, had)
+        if args.project and not here and (placed or not has_place(name)):
+            with contextlib.suppress(OSError), local_change("local.json") as local:  # a sandbox may not; then nobody can tell
+                note_since(local, name, same_project())
+        if args.project and (here and (new or not barred) or placed and not is_nobodys(args.folder)):
             note_project(agent, args.folder)
     if args.project:
         if kind == "here" and agent["pane"] and agent["pane"] == os.environ.get("HERDR_PANE_ID"):
@@ -5764,7 +5773,7 @@ def leave(args, to: str, ours: set[str], theirs: set[str], kind: str, here: str)
         sys.exit(f"this sandbox may not move the agents of this project, so nothing was changed. {OUTSIDE} {this_command()} join {shlex.quote(args.name)}"
                  + (f" --codex {here}" if here else "") + " --bus own")
     try:
-        open_things({PERSON, *ours, *theirs}, lambda t: ("", "", ""))
+        open_things({PERSON, *config()["agents"]}, lambda t: ("", "", ""))
     except NO_ANSWER as e:
         sys.exit(f"Nothing was changed, for not all of it can be read: {plain(e)}")
     with config_change() as cfg:
@@ -5814,43 +5823,48 @@ def nobody_at_work():
 
 
 def since_when(names: set[str]) -> dict[str, float]:
-    """From when on what stands under a name is surely of the project that has it now. Before that it may have been another one's. Who never had
-    a chat, but a pane or a script, always was the one."""
-    local = noted()
-    known = local.get("since", {})
-    found = {name: seconds(known[name]) if name in known else 0.0 for name in names}
-    for kind, program in ("here", "claude"), ("codex", "codex"):
-        for name in names & local.get(kind, {}).keys() - known.keys():  # it joined with a version that did not note that
-            before = local.get("back", {}).get(name, {}).get("before")  # who got it back by itself has it from that chat
-            found[name] = joined_at(program, before or local[kind][name], name)
+    """From when on what stands under a name is surely of the project that has it now. Before that it may have been another one's. Of whom nobody
+    can tell, because the name was given before that was noted and no log shows it, is left out."""
+    local, found = noted(), {}
+    for name in names:
+        with contextlib.suppress(*NO_ANSWER):
+            if name in local.get("since", {}):
+                found[name] = seconds(local["since"][name])
+            elif kind := next((kind for kind in ("here", "codex") if name in local.get(kind, {})), ""):
+                before = local.get("back", {}).get(name, {}).get("before")  # who got it back by itself has it from that chat
+                found[name] = joined_at(kind, before or local[kind][name], name)
     return {name: at for name, at in found.items() if at is not None}
 
 
-def joined_at(program: str, session: str, name: str) -> float | None:
-    """When agent-bus last said in this chat that a join with that name had worked, by the chat's log, or by that of the one which it goes on from
-    after /clear. None where they show none: then nobody can tell."""
+def joined_at(kind: str, chat: str, name: str) -> float | None:
+    """When this chat last got that name, by the word of agent-bus in the chat's log, or in that of the one which it goes on from after /clear.
+    None where they show none. Only a join for this chat counts: others say "is updated", too, and the chat may get the name later in a way
+    that no log shows, from a terminal."""
     said, seen, last = re.compile(rf"^{re.escape(name)} (joined|is updated): ", re.M), set(), None
-    while last is None and session and session not in seen:
-        seen.add(session)
-        log, session = session_file(program, session), ""
+    while last is None and chat and chat not in seen:
+        seen.add(chat)
+        log, came, asked = session_file("claude" if kind == "here" else "codex", chat), "", set()
         with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if " joined: " in line or " is updated: " in line or '"derived-from"' in line:
-                    with contextlib.suppress(*NO_ANSWER, AttributeError, StopIteration):
-                        row = json.loads(line)
-                        if row["type"] == "derived-from":
-                            session = came_from(row)
-                        elif said.search(printed_in(row)):
-                            last = seconds(f"{row['timestamp'][:19]}Z")
+                if not any(word in line for word in ("join", " is updated: ", '"derived-from"')):
+                    continue
+                with contextlib.suppress(*NO_ANSWER, AttributeError, StopIteration):
+                    row, printed = json.loads(line), ""
+                    if row["type"] == "derived-from":
+                        came = came_from(row)
+                    for part in tool_parts(row):  # Claude Code asks for a command in one row, and what it printed is in another
+                        if part["type"] == "tool_use" and "--here" in str(part["input"].get("command")):
+                            asked.add(part["id"])
+                        elif part.get("tool_use_id") in asked:
+                            texts = part["content"] if isinstance(part["content"], list) else [{"text": part["content"]}]
+                            printed = "\n".join(str(text.get("text")) for text in texts)
+                    item = (row.get("payload") or {}).get("item") or {}
+                    if item.get("type") == "CommandExecution" and any(word in " ".join(item["command"]) for word in ("--here", chat)):
+                        printed = str(item["aggregated_output"])
+                    if said.search(printed):
+                        last = seconds(f"{row['timestamp'][:19]}Z")
+        chat = came
     return last
-
-
-def printed_in(row: dict) -> str:
-    """What the commands printed that ended in this row of a chat's log."""
-    item = (row.get("payload") or {}).get("item") or {}
-    parts = [part.get("content") for part in tool_parts(row) if part["type"] == "tool_result"]
-    return "\n".join([str(item["aggregated_output"]) if item.get("type") == "CommandExecution" else "",
-                      *(part if isinstance(part, str) else "\n".join(str(text.get("text")) for text in part) for part in parts if part)])
 
 
 def finish_leaving() -> None:
@@ -5894,7 +5908,8 @@ def finish_leaving() -> None:
         divide_questions(new, lambda q: goes(q["to"], q["from"], q["created"]))
         divide_local("bells.json", new, lambda mine: {name: note for name, note in mine.items() if name in ours})
 
-        there, here = (at_bus(root, open_things, {PERSON, *ours, *theirs}, of_task) for root in (new, ROOT))
+        nobodys = agents.keys() - ours - theirs - {PERSON}
+        there, here = (at_bus(root, open_things, {PERSON, *ours, *theirs, *nobodys}, of_task) for root in (new, ROOT))
         alone = [(new, name, there[name]) for name in sorted(there.keys() & {PERSON, *theirs})] + [(ROOT, name, here[name]) for name in sorted(here.keys() & ours)]
         record = {name: {key: agent[key] for key in ("folder", "project") if key in agent} for name, agent in agents.items()}
 
@@ -5916,11 +5931,11 @@ def finish_leaving() -> None:
         cfg["groups"] = {group: left for group, names in cfg.get("groups", {}).items() if (left := [n for n in names if n not in ours]) or not names}
         del cfg["leaving"]
         said = [f"{short(plan['home'])} has a bus of its own now, with {', '.join(sorted(ours))}, their mail, open tasks and questions."]
-        said += [f"{name} stays: nobody knows whose it is." for name in sorted(agents.keys() - theirs - ours - {PERSON})]
+        said += [f"{name} stays: nobody knows whose it is." + (f" There lie: {some_of([text for *_, text in here[name]])}" if name in here else "") for name in sorted(nobodys)]
         twice = {name for _, name, _ in alone} | {plan.get("by")} & theirs
-        for name in sorted(there.keys() | here.keys()):  # a name on both sides, or one that the other project wrote to
+        for name in sorted((there.keys() | here.keys()) - nobodys):  # a name on both sides, or one that the other project, or nobody knows who, wrote to
             if found := [text for things, side in ((here, ours), (there, theirs)) for author, at, text in things.get(name, [])
-                         if not sure(author, at) and (name in twice or author in side)]:
+                         if not sure(author, at) and (name in twice or author in side | nobodys)]:
                 whom = f'the bus name "{PERSON}" (the person)' if name == PERSON else name
                 what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {whom}"
                 said.append(f"Nobody can tell {what}, so they stay with the one who has them: {some_of(found)}")
