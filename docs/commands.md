@@ -6,7 +6,7 @@
 | `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session, and later [the one that follows it](delivery.md#closing-and-opening-again) in that folder |
 | `join NAME --here --bus blog` | work with the agents of the project `blog`, on their bus; for a project that has no other agents yet |
 | `join none --here` | this chat has no name, and gets none by itself |
-| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`). A name means your own project's agent; `codex@blog` is the one of the project `blog` |
+| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`). A name means your own project's agent; `codex@blog` is the one of the project `blog`, `team@blog` its group |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks. An agent that names another one sees that mail, and it stays unread there |
 | `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
 | `peek --me NAME` | count new messages without marking them |

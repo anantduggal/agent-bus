@@ -708,7 +708,7 @@ def ask_before_taking(local: dict, name: str, kind: str, here: str) -> None:
         if theirs[0].isdisjoint(project_of(folder_of_chat(*(("", here) if kind == "codex" else (here, ""))))[0]):
             who = f"it belongs to {short(theirs[1])}"
     if who:
-        sys.exit(f"{name} is taken: {who}. Nothing was changed. Ask your user which they want:\n"
+        sys.exit(f"{name} is taken: {who}. This chat has not got it. Ask your user which they want:\n"
                  f"- both at work together: another name for this chat{close}")
 
 
@@ -2605,11 +2605,12 @@ def cmd_send(args) -> None:
     message = dict(text=by + text, topic=args.topic or "", urgent=args.urgent, bell=not args.no_bell, direct=True)
     deliver_each([{"to": to, "sender": sender, "addressed_to": args.to, **message} for to in names])
     signs = address(sender) if there and sender != PERSON else sender
-    for root, to in there:
+    for root in dict.fromkeys(root for root, _ in there):
+        to = ",".join(name for its, name in there if its == root)
         with on_bus(root):
             if sender == PERSON:
                 meet_person()
-            deliver_each([{"to": to, "sender": signs, **message}])
+            deliver_each([{"to": name, "sender": signs, "addressed_to": to, **message} for name in targets(to, signs)])
 
 
 def cmd_read(args) -> None:
@@ -4869,7 +4870,7 @@ def cmd_ping(args) -> None:
                     return  # background job in the terminal the user is typing in
             except OSError:
                 return  # no controlling terminal
-        place = f"[{bus_name()}] " if results and len(watched) > 1 else ""
+        place = f"[{bus_name()}] " if results and everywhere and len(buses()) > 1 else ""
         for name, text in results:
             shape = re.sub(r"\d+ (s|min|h)\b", "", text)  # the log shows changes, not every pass
             about = (ROOT, name, text.split(":")[0])
@@ -5191,12 +5192,14 @@ def project_of(folder: str) -> tuple[frozenset, str, str]:
     repository, which its worktrees share, or its origin, which its clones share. Without git the folder is its only mark."""
     env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}  # a hook of git sets them
     marks, at = [], folder
-    while at not in marks:
+    while True:
         common = git("-C", at, "rev-parse", "--git-common-dir", env=env)
         common = os.path.realpath(os.path.join(at, common)) if common else ""
         main = os.path.dirname(common) if os.path.basename(common) == ".git" else common
         if not common or main == os.path.realpath(Path.home()):  # who keeps settings in a repository at home: not all below it is one project
             marks.append(at)
+            break
+        if main in marks:  # clones of each other
             break
         marks.append(main)
         origin = git("-C", at, "ls-remote", "--get-url", "origin", env=env).removeprefix("file://")  # asks no server
@@ -5381,9 +5384,10 @@ def only_elsewhere(name: str) -> None:
     if "@" in name:
         sys.exit(f"mail, tasks and questions stay in their project. To write to another one: {this_command()} send --to {name} \"...\"")
     if there := " or ".join(sorted(whole for root, whole in addresses(name).items() if root != ROOT)):
-        home = bus_home()
-        sys.exit(f'{bus_name()} has no {name} yet, so nothing was done. Ask your user to open it{f" in {home}" if home else ""} and to paste there: '
-                 f'Run "{this_command()} join {name} --here"\n'
+        home, what = bus_home(), f'. Ask your user to open it{{}} and to paste there: Run "{this_command()} join {name} --here"'
+        if not any(name in agents for agents in buses().values()):
+            what = "{}: there it is a group"
+        sys.exit(f"{bus_name()} has no {name} yet, so nothing was done{what.format(f' in {home}' if home else '')}\n"
                  f"Only if your user wants you to write to another project: {this_command()} send --to {there}")
 
 

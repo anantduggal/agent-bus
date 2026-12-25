@@ -104,6 +104,39 @@ class TwoProjects(Projects):
         self.assertIn("nobody is called rob in blog", shop.run("send", "--to", "rob@blog", "hello")[1])
         self.assertIn("stay in their project", shop.run("ask", "--to", "codex@blog", "may I?")[1])
 
+    def test_a_group_of_another_project(self):
+        """Each of them hears it, as in their own project. A group is not opened in a window, so nobody is told to do that."""
+        blog, blogs = self.pair(1, self.blog)
+        for name in ("claude", "codex"):
+            self.ok("join", name, "--group", "team", cwd=self.blog)
+        shop = self.claude(3, self.shop)
+        said = shop.run("send", "--to", "team", "hello")[1]
+        self.assertRegex(said, "(?s)^shop has no team yet.*Only if your user wants .* send --to team@blog")
+        self.assertNotIn("join team", said)
+        self.assertRegex(shop.run("send", "--to", "team@blog", "we are done")[0], "(?s)to claude; read.*to codex")
+        self.assertIn("from agent claude@shop", blog.got[-1])
+        self.assertIn(" claude@shop (to team): we are done", self.by(blogs, "read"))
+        shop.run("send", "--to", "codex@blog,team@blog", "twice named")
+        self.assertEqual(self.by(blogs, "read").count("twice named"), 1)
+
+    def test_an_origin_that_leads_back(self):
+        """Two clones of each other, and a repository whose origin is a folder in itself. The search has an end."""
+        asked = []
+
+        def git(args, *_):
+            asked.append(args)
+            assert len(asked) < 50, "it asks for ever"
+
+        for folder, origin in ((self.shop, self.blog / ".git"), (self.blog, self.shop / ".git"), (self.folder("code/third"), self.folder("code/third/kept"))):
+            self.git(folder, "init")
+            self.git(folder, "remote", "add", "origin", str(origin))
+        self.world.programs["git"] = git
+        shop = self.claude(1, self.shop)
+        self.claude(2, self.blog, "builder").run("send", "--to", "claude", "one project")
+        self.assertEqual(len(shop.got), 1)
+        del asked[:]
+        self.claude(3, self.folder("code/third"))
+
     def test_worktrees_and_clones_are_one_project(self):
         self.git(self.shop, "init")
         self.git(self.shop, "commit", "--allow-empty", "-m", "first")
@@ -147,6 +180,7 @@ class TwoProjects(Projects):
             self.later(1)
         said = [p.communicate()[1] for p in joins]
         self.assertEqual(sorted("claude is taken" in text for text in said), [False, True])
+        self.assertNotIn("Nothing was changed", "".join(said))
 
     def test_a_codex_chat_that_is_open(self):
         """After /new the old one looks open for about a minute, so in the same folder the newer chat has the name."""
@@ -334,6 +368,7 @@ class TwoProjects(Projects):
             self.ok("task", "add", "--owner", "builder", "--pri", "P1", "--from", "you", "--no-bell", "a task", cwd=self.blog)
             self.later(700)
         self.assertRegex(self.ping_log.read_text(), r"\[blog\] builder +PING")
+        self.assertNotRegex(self.ping_log.read_text(), r"(?m)^\S+ \S+ [^\[]", "each line says whose it is, the first ones too")
         self.assertNotRegex(self.ping_log.read_text(), r"\[shop\] builder +PING")
 
     def test_the_hook_of_a_codex_chat(self):

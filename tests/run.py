@@ -15,6 +15,11 @@ SOURCE = (HERE.parent / "agent-bus").read_text()
 
 # (what is removed, old text, new text, tests that must notice)
 MUTANTS = [
+    ('projects: a group of another one', 'for name in targets(to, signs)])', 'for name in to.split(",")])', ['test_a_group_of_another_project']),
+    ('projects: a group is not opened', '        if not any(name in agents for agents in buses().values()):\n            what =', '        if False:\n            what =', ['test_a_group_of_another_project']),
+    ('projects: named twice', '    for root in dict.fromkeys(root for root, _ in there):\n        to = ",".join(name for its, name in there if its == root)\n', '    for root, to in there:\n', ['test_a_group_of_another_project']),
+    ('projects: clones of each other', '        if main in marks:  # clones of each other\n            break\n', '', ['test_an_origin_that_leads_back']),
+    ("projects: the watcher's first lines", 'if results and everywhere and len(buses()) > 1 else ""', 'if results and len(watched) > 1 else ""', ['test_late_bells_and_the_watcher_ring_in_the_right_project']),
     ('projects: noted, not asked again', '            found[name] = {*agent["project"]["marks"]}, str(agent["project"]["main"])\n', '            pass\n', ['test_a_project_under_a_new_name', 'test_git_is_asked_about_ones_own_project_only']),
     ('projects: a folder that is gone', 'if not os.path.exists(home)]:', 'if False]:', ['test_a_project_under_a_new_name']),
     ('projects: called by its new name', 'if ROOT != HOME_BUS and not os.path.isdir(str(cfg.get("folder"))):', 'if ROOT != HOME_BUS and "folder" not in cfg:', ['test_a_project_under_a_new_name']),
