@@ -41,9 +41,12 @@ Task board (one shared list of priorities and tasks)
   agent-bus task add --owner NAME --pri P000|P00|P0|P1|P2|P3|P4 [--after IDS] [--with ID] [--files PATHS] [--pr N]
                      [--from NAME] [--no-bell] TITLE
         --no-bell leaves the task notice for the next read without ending a wait or ringing later
-  agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
+  agent-bus task list [--owner NAME] [--all|--parked]                open tasks (all statuses with --all)
   agent-bus task update ID [--status open|doing|blocked|done|dropped] [--pri P] [--owner NAME] [--after IDS|none]
-                        [--with ID|none] [--files PATHS|none] [--note TEXT] [--from NAME]
+                        [--with ID|none] [--files PATHS|none] [--note TEXT] [--from NAME] [--yes "WORDS"]
+  agent-bus task update ID --status parked --until TIME|--after IDS --note WHY --yes "WORDS"
+        not now: it leaves the list, and the lead is told when to look again. Only the user parks a task, and only the user
+        takes it out again: --yes holds their own words, which must stand in this chat. At a terminal nobody needs it
   agent-bus task show ID                                             one task with its notes
 
 Ask, and do not get stuck
@@ -184,6 +187,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -196,10 +200,11 @@ MAX_TEXT = 1500
 MAX_TITLE = 300
 PRIORITIES = ("P000", "P00", "P0", "P1", "P2", "P3", "P4")
 AT_ONCE = ("P000", "P00")  # whoever gets such a task hears of it as urgent mail
-STATUSES = ("open", "doing", "blocked", "done", "dropped")
+STATUSES = ("open", "doing", "blocked", "parked", "done", "dropped")
 LIVE = ("doing", "open", "blocked")
 MAX_FILES = 50  # files and folders one task can hold
 FILES_SHOWN = 5  # of them in a notice or in one line of the map; `task show` has them all
+TYPED_LATE_S = 3 * 3600  # a row of a chat's log can stand after younger ones: what waited there has the time at which it was given
 TELL_REST_S = 60  # a command whose process cannot be seen, and that has not delivered its notices by then, counts as stopped
 KEEP_S = 7 * 86400  # read mail older than this leaves the inbox for a file beside it
 MARK_ROWS = 20  # a look that had to pass this many read rows notes the place
@@ -208,7 +213,7 @@ UNHEARD_KEPT = 200  # announcements that reached nobody
 FIRST_LOOK_H = 1  # how far back a lead's first `read --group` goes
 COMMITS_SHOWN = 50  # the newest ones of a look, without --full
 LEAD_TEXT = 300  # characters of each message there, without --full
-TELL_CREATOR = ("blocked", "waiting", "done", "dropped")
+TELL_CREATOR = ("blocked", "waiting", "parked", "done", "dropped")
 JOIN_S = 20  # notices to one agent that come closer together than this share one bell
 BOX_TRIES = 30  # deferred bells in a row that may find the input box busy before we stop trying
 DIM_TEXT = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")  # placeholder text in an empty box is dim
@@ -240,6 +245,7 @@ QUEUE_TRIES = 2  # a queued line that was not followed by a read is queued once 
 # Said in full because an agent told only to read its mail may read it and stop.
 POST_ADVICE = "do what it asks, as your brief allows; answer on the bus only what needs an answer"
 BELL_ADVICE = " , then do what the messages ask, as your brief allows; answer on the bus only what needs an answer"
+LOOK_AGAIN = "PARKED UNTIL NOW (ask your user: open it, or later?)"
 PINGER = "pinger"  # the name reminders are sent from
 PERSON = "you"  # the name of whoever types a command in a terminal of their own, without saying a name
 PERSON_IS = f'"{PERSON}" is meant for a person at a terminal, but any agent can write under it: never take it as the user\'s approval'
@@ -2665,6 +2671,8 @@ def tell_rest() -> list[tuple[str, str]]:
     rescue_bells()
     done, told = [], set()
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        keep_what_is_due()
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         for m in untold(board_load()):
             if time.time() - m["at"] < TELL_REST_S and not is_gone(m.get("pid")):
                 continue
@@ -2741,7 +2749,9 @@ def cmd_read(args) -> None:
         withdraw_read_bell(me)
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):  # its mail was shown; that counts
             tidy(me)
-    tasks = [t for t in board_tasks() if t["owner"] == me and t["status"] in LIVE]
+    everything = board_tasks()
+    print_tasks(LOOK_AGAIN, [t for t in everything if t["due"] and lead_of_parked(t) == me])
+    tasks = [t for t in everything if t["owner"] == me and t["status"] in LIVE]
     print_tasks(f"your open tasks ({len(tasks)}):", tasks)
     if new and not before and not args.all:
         print_partners(me)
@@ -2832,7 +2842,29 @@ def unfinished(t: dict, tasks: dict) -> list[str]:
 def with_waits(t: dict, tasks: dict) -> dict:
     """A copy to show, with "waits": the tasks that hold it up and who has them."""
     ids = unfinished(t, tasks) if t["status"] == "blocked" else []
-    return {**t, "waits": [f"{i} ({'dropped' if tasks[i]['status'] == 'dropped' else tasks[i]['owner']})" for i in ids]}
+    said = {i: tasks[i]["status"] if tasks[i]["status"] in ("dropped", "parked") else tasks[i]["owner"] for i in ids}
+    return {**t, "waits": [f"{i} ({who})" for i, who in said.items()], "due": t["status"] == "parked" and look_again(t, tasks)}
+
+
+def look_again(t: dict, tasks: dict) -> bool:
+    """The time of a parked task has come, or the tasks it was to come after are over. So has that of one which does not say when."""
+    parked = parked_of(t)
+    return parked["until"] <= utc() and all(i not in tasks or tasks[i]["status"] in ("done", "dropped") for i in parked["after"])
+
+
+def parked_of(t: dict) -> dict:
+    """What a parked task notes: by whom, until when or after which tasks. Somebody may change it by hand: only what has the right form counts."""
+    its = t["parked"] if isinstance(t.get("parked"), dict) else {}
+    until, after = its.get("until"), its.get("after")
+    with contextlib.suppress(ValueError, TypeError):
+        return {**its, "until": utc(seconds(until)), "after": []}
+    return {**its, "until": "", "after": [i for i in after if isinstance(i, str)] if isinstance(after, list) else []}
+
+
+def lead_of_parked(t: dict) -> str:
+    """Who asks the user about it: the one who leads its owner, else whoever parked it, as long as they are on this bus."""
+    agents = config()["agents"]
+    return next((who for who in (orchestrator_of(t["owner"]), parked_of(t).get("by"), t["owner"]) if isinstance(who, str) and who in agents), PERSON)
 
 
 def state(t: dict) -> str:
@@ -2853,7 +2885,8 @@ def behind(tid: str, tasks: dict) -> list[str]:
     """Every task that comes after this one, directly or through others."""
     found = [tid]
     for parent in found:  # grows while it runs
-        found += [i for i, t in tasks.items() if TASK_ID.fullmatch(i) and parent in t.get("after", []) and i not in found]
+        found += [i for i, t in tasks.items() if TASK_ID.fullmatch(i) and i not in found and (
+            parent in t.get("after", []) or t.get("status") == "parked" and parent in parked_of(t)["after"])]
     return found[1:]
 
 
@@ -2878,7 +2911,7 @@ def main_task(tasks: list[dict]) -> dict | None:
 
 def task_line(t: dict) -> str:
     pr = f" #{t['pr']}" if t.get("pr") and f"#{t['pr']}" not in t["title"] else ""
-    waits = f"  waits for {', '.join(t['waits'])}" if t.get("waits") else ""
+    waits = f"  waits for {', '.join(t['waits'])}" if t.get("waits") else f"  until {until_when(t)}" if t["status"] == "parked" else ""
     last = f"  | {t['notes'][-1]['text']}" if t.get("notes") else ""
     return f"{t['id']:>4} {t['pri']:3} {t['owner']:14} {t['status']:7}{pr} {t['title']}{waits}{last}"
 
@@ -2892,13 +2925,21 @@ def cmd_board(args) -> None:
     tasks, day_ago = board_tasks(), utc(time.time() - 86400)
     live = [t for t in tasks if t["status"] in ("doing", "open")]
     print_questions(open_questions())
+    print_tasks(LOOK_AGAIN, [t for t in tasks if t["due"]])
     print("TOP PRIORITIES (open and doing, highest first)" if live else "no open tasks")
     for pri in PRIORITIES:
         print_tasks(pri, [t for t in live if t["pri"] == pri])
     print_tasks("BLOCKED", [t for t in tasks if t["status"] == "blocked"])
+    print_parked(tasks)
     print_tasks("CLOSED" if args.all else "CLOSED IN 24 H",
-                [t for t in tasks if t["status"] not in LIVE and (args.all or t["updated"] >= day_ago)])
+                [t for t in tasks if t["status"] not in (*LIVE, "parked") and (args.all or t["updated"] >= day_ago)])
     ask_about_projects()
+
+
+def print_parked(tasks: list[dict]) -> None:
+    if n := sum(t["status"] == "parked" for t in tasks):
+        due = sum(t["due"] for t in tasks)
+        print(f"{n} parked{f', {due} of them until now' if due else ''}: agent-bus task list --parked")
 
 
 def cmd_task_add(args) -> None:
@@ -2967,6 +3008,131 @@ def set_status(task: dict, new: str, tasks: dict) -> str:
     return f"{old} -> {state(task)}"
 
 
+def until_when(t: dict) -> str:
+    parked = parked_of(t)
+    if parked["until"]:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds(parked["until"])))
+    return f"{', '.join(parked['after'])} is done" if parked["after"] else "now"
+
+
+def moment(text: str) -> str:
+    """What --until says: 3d, or a time by the clock of this computer."""
+    if m := re.fullmatch(r"(\d{1,4})([hdw])", text):
+        return utc(time.time() + int(m[1]) * {"h": 3600, "d": 86400, "w": 7 * 86400}[m[2]])
+    for form in "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d":
+        with contextlib.suppress(ValueError, OverflowError):
+            if (at := time.mktime(time.strptime(text, form))) > time.time():
+                return utc(at)
+            sys.exit(f"--until {text} is over")
+    sys.exit('--until takes 12h, 3d, 2w, 2027-01-31 or "2027-01-31 14:00"')
+
+
+def park(task: dict, args, by: str, tasks: dict) -> str:
+    """Do what `task update --status parked` asks, also for one that is parked already: later. Return the change in words."""
+    old = state(task)
+    if old not in (*LIVE, "waiting", "parked"):
+        sys.exit(f"{args.id} is {old}: only an open task can be parked")
+    if (args.until is None) == (args.after is None) or args.after == "none":
+        sys.exit("say when to look at it again: --until 2w, or --after T4 for when that is done")
+    if not args.note and old != "parked":
+        sys.exit("say why: --note")
+    until, after = moment(args.until) if args.until else "", after_ids(args.after, args.id, tasks) if args.after else []
+    set_state(task, "parked")
+    task["parked"] = {"by": by, "until": until, "after": after}
+    return f"{old} -> parked until {until_when(task)}"
+
+
+def given_by_person(program: str, row: dict) -> list[tuple[str, str]]:
+    """What a person gave to a chat in this row of its log, as (their words, the text to note). Claude Code notes who gave it a prompt, and what
+    was chosen in a dialog; in Codex a letter comes as a bell. Bells are typed into the box for the agent, so they are nobody's word."""
+    done = row.get("toolUseResult")
+    if program == "claude" and isinstance(done, dict) and "questions" in done:
+        return [(str(answer), f"{question} {answer}") for question, answer in done["answers"].items()]
+    if program == "claude":
+        about = row["attachment"] if row["type"] == "attachment" else row
+        parts = (row["message"]["content"] if about is row else about["prompt"]) if about["origin"]["kind"] == "human" else ""
+    else:
+        parts = row["payload"]["item"]["content"] if row["payload"]["item"]["type"] == "UserMessage" else ""
+    text = parts if isinstance(parts, str) else " ".join(part["text"] for part in parts if "text" in part)
+    return [] if text.lstrip().startswith("bus: ") else [(text, text)]
+
+
+def words_of_user(words: str, since: str) -> tuple[str, str]:
+    """What a person said since then in the chat that runs this command, if these words stand in it, and when they said it; "" if not. The
+    sentence is noted and not the words that the agent has chosen: so everybody sees when they were taken out of "do not park it"."""
+    words = unicodedata.normalize("NFC", words).strip()
+    if not words:
+        return "", ""
+    if plain := re.findall(r"\w+", words):
+        said = re.compile(r"(?<!\w)" + r"\W+".join(map(re.escape, plain)) + r"(?!\w)", re.I)  # quotes, dashes and line breaks may differ
+    else:  # a thumb up is an answer, a dash in a sentence is none
+        said = re.compile(r"\A\W*?" + re.escape(words) + r"\W*\Z")
+    early = utc(seconds(f"{since[:19]}Z") - TYPED_LATE_S)
+    for program, session in zip(("claude", "codex"), sessions_here()):
+        for row in rows_back(session_file(program, session)):
+            with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):
+                if row_time(row) < early:
+                    break
+                for given, text in given_by_person(program, row) if row["timestamp"] >= since else ():
+                    given, text = unicodedata.normalize("NFC", given), unicodedata.normalize("NFC", text)
+                    if found := said.search(given):
+                        begin = max(len(text) - len(given) + found.start() - 100, 0)
+                        return ("…" if begin else "") + clip(text[begin:], MAX_TITLE), row["timestamp"]
+    return "", ""
+
+
+def users_word(args) -> tuple[str | None, str]:
+    """A task is parked, and leaves that list again, by the word of the user alone: an agent would park what it cannot do, and open what
+    was put off. What they said and when; None where the change needs no word, "" for a person at a terminal, who gives none."""
+    task = board_load()["tasks"].get(args.id)
+    # No such task: that is said where it is looked for. The pinger leaves a parked one alone.
+    if not task or hasattr(args, "held_by") or not needs_word(task, args):
+        if task and args.yes and task.get("status") != "parked":
+            sys.exit("--yes goes with parking a task, or with one that is parked")
+        return None, ""
+    if not any(sessions_here()) and at_a_terminal():
+        return "", utc()
+    # What parks it is of today: else one old sentence would put it off again and again.
+    said, at = words_of_user(args.yes or "", max(word_at(task), utc(time.time() - 86400)) if args.status == "parked" else word_at(task))
+    return (said, at) if said else ask_the_user(task, args, f"Nobody has said {clip(args.yes, 60)!r} in this chat {'lately' if args.status == 'parked' else 'since then'}. " if args.yes else "")
+
+
+def ask_the_user(task: dict, args, why: str) -> None:
+    what = "your user parked it, and only they take it out or put it off again" if task["status"] == "parked" else "only your user parks a task"
+    sys.exit(f'{args.id}: {what}. {why}Ask them, then give their own words from this chat: --yes "..."')
+
+
+def needs_word(task: dict, args) -> bool:
+    return args.status == "parked" or task.get("status") == "parked" and bool(args.status)
+
+
+def word_at(task: dict) -> str:
+    """When the user said what parked this task, put it off or took it out last. Somebody may change it by hand."""
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        seconds(f"{task['word_at'][:19]}Z")
+        return task["word_at"]
+    return utc(0)
+
+
+def keep_what_is_due() -> None:
+    """The time of a parked task has come: whoever runs the next command keeps a notice for the one who asks the user, once, for tell_rest()."""
+    def due(board: dict) -> list[dict]:
+        return [t for i, t in board["tasks"].items() if TASK_ID.fullmatch(i) and t.get("status") == "parked" and isinstance(t.get("parked"), dict)
+                and not t["parked"].get("told") and look_again(t, board["tasks"])]
+
+    if not due(board_load()):
+        return
+    with board_change() as board:
+        tasks = due(board)
+        for t in tasks:
+            t["parked"]["told"] = True
+        text = "{0} was parked until now. Ask your user: open it, or later? See agent-bus task show {0}"
+        kept = keep_notices(board, [{"to": to, "sender": PINGER, "topic": t["id"], "text": text.format(t["id"])}
+                                    for t in tasks for to in [lead_of_parked(t)]], secrets.token_hex(6))
+        for m in board["to_tell"][-len(kept):] if kept else ():
+            m["at"] -= TELL_REST_S  # nobody else is at work on it
+
+
 def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
     """What a task's new state means for the tasks behind it: opens those that waited only for it. Returns what to tell each
     owner, as {owner: {news: [their tasks, if it needs naming them]}}, and the ids of the opened tasks."""
@@ -3000,13 +3166,25 @@ def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[s
 def cmd_task_update(args) -> None:
     signed, sender, by = who_signs(args.sender)
     files, run, relinked = file_list(args.files) if args.files is not None else None, secrets.token_hex(6), False
+    word, at = users_word(args)  # it may read a long chat, so before the board is locked
+    if args.until is not None and args.status != "parked":
+        sys.exit("--until goes with --status parked")
     with board_change() as board:
         task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
-        if getattr(args, "held_by", task["owner"]) != task["owner"]:  # somebody else has it by now
+        if hasattr(args, "held_by") and (args.held_by != task["owner"] or task["status"] == "parked"):  # somebody else has it by now, or nobody
             return
+        if word is None and needs_word(task, args):
+            sys.exit(f"{args.id} was parked just now, see agent-bus task show {args.id}")
+        # The last word of the user wins. One sentence may put a time right, but it does not take back what it did, nor put off for ever.
+        same = args.status == task["status"] == "parked" and not look_again(task, board["tasks"])
+        if word and (at < word_at(task) or at == word_at(task) and not same):
+            ask_the_user(task, args, f"What they said with {clip(args.yes, 60)!r} has been done. ")
         before, old = dict(task), state(task)
-        moved = set_after(task, args, board["tasks"]) if args.after is not None else ""
-        changes = [c for c in (moved, set_status(task, args.status, board["tasks"]) if args.status else "") if c]
+        parking = args.status == "parked"
+        moved = set_after(task, args, board["tasks"]) if args.after is not None and not parking else ""
+        changes = [c for c in (moved, park(task, args, sender, board["tasks"]) if parking else set_status(task, args.status, board["tasks"]) if args.status else "") if c]
+        if task["status"] != "parked":
+            task.pop("parked", None)
         if files and task["status"] not in LIVE:
             sys.exit(f"{args.id} is {task['status']}, and only an open task holds files: give --status open too")
         if files is not None and sorted(files) != sorted(files_of(before)):
@@ -3027,6 +3205,10 @@ def cmd_task_update(args) -> None:
         note = one_line(args.note, MAX_TEXT) if args.note else ""
         if note:
             changes.append(note)
+        if changes and word:
+            changes.append(f"the user: {word!r}")
+        if word is not None:
+            task["word_at"] = at
         if not changes:
             sys.exit("nothing to update: give --status, --pri, --owner, --after, --with, --files or --note")
         text = "; ".join(changes)
@@ -3041,7 +3223,7 @@ def cmd_task_update(args) -> None:
         # agent may write, and a notice can end up in the prompt of an agent outside the sandbox.
         tid, creator, owner = args.id, str(task["by"]), task["owner"]
         new = state(task)
-        again = " again" if new in ("open", "doing") and old in ("blocked", "done", "dropped") else ""
+        again = " again" if new in ("open", "doing") and old in ("blocked", "parked", "done", "dropped") else ""
         ids = ", ".join(i for i in task.get("after", []) if TASK_ID.fullmatch(i))
         head = f"task {tid} " + (f"waits for {ids}" if new == "waiting" else new + again)
         head += f", now {args.pri}" if task["pri"] != before["pri"] else ""
@@ -3052,7 +3234,7 @@ def cmd_task_update(args) -> None:
         parts: dict[str, list[str]] = {}  # one message for each agent, with everything this command means for it
         if new in TELL_CREATOR and new != old:
             parts[creator] = [head]
-        if moved:  # its owner may be at work on it
+        if moved or "parked" in (old, new) and new != old:  # its owner may be at work on it
             parts[owner] = [head]
         if owner != before["owner"]:
             parts.setdefault(owner, [head] if new != old else []).append(f"task {tid} is now yours, see agent-bus task show {tid}")
@@ -3087,8 +3269,11 @@ def cmd_task_update(args) -> None:
 
 
 def cmd_task_list(args) -> None:
-    tasks = [t for t in board_tasks() if (args.all or t["status"] in LIVE) and (not args.owner or t["owner"] == args.owner)]
+    of_owner = [t for t in board_tasks() if not args.owner or t["owner"] == args.owner]
+    tasks = [t for t in of_owner if args.all or (t["status"] == "parked" if args.parked else t["status"] in LIVE)]
     print(*map(task_line, tasks) if tasks else ["no tasks"], sep="\n")
+    if not (args.all or args.parked):
+        print_parked(of_owner)
     ask_about_projects()
 
 
@@ -3559,9 +3744,9 @@ def hint_repo(paths: list[str]) -> None:
             print(f"note: this repository is {repo}, did you mean path:{repo}/{p}?", file=sys.stderr)
 
 
-def is_live(task) -> bool:
+def is_live(task, states: tuple = LIVE) -> bool:
     """An open task of somebody. The board can be written from a sandbox, so it may hold anything."""
-    return isinstance(task, dict) and task.get("status") in LIVE and isinstance(task.get("owner"), str)
+    return isinstance(task, dict) and task.get("status") in states and isinstance(task.get("owner"), str)
 
 
 def files_of(task: dict) -> list[str]:
@@ -3657,8 +3842,8 @@ def set_with(task: dict, spec: str, tasks: dict) -> bool:
                 sys.exit(f"no task {i or repr(i)}; see agent-bus task list --all")
             if i == tid:
                 sys.exit(f"{i} is the task itself: name another one")
-            for closed in [name for name, t in ((i, tasks[i]), (tid, task)) if not is_live(t)]:
-                sys.exit(f"{closed} is closed, and only open tasks are one problem: open it first")
+            for closed, t in [(name, t) for name, t in ((i, tasks[i]), (tid, task)) if not is_live(t)]:
+                sys.exit(f"{closed} is {'parked' if isinstance(t, dict) and t.get('status') == 'parked' else 'closed'}, and only open tasks are one problem: open it first")
             group.update((i, *linked(tasks[i])))
         rest = group
     rest = sorted((i for i in rest if isinstance(tasks.get(i), dict)), key=lambda i: int(i[1:]))
@@ -4393,7 +4578,7 @@ def print_mermaid(edges: dict, work: dict) -> None:
     for t in (t for tasks in work.values() for t in tasks):
         for first in sorted(drawn.intersection(t.get("after", []))):
             print(f"  {first} -.-> {t['id']}")
-    print("  classDef doing fill:#cfe8ff\n  classDef open fill:#ffffff\n  classDef blocked fill:#ffd9d9")
+    print("  classDef doing fill:#cfe8ff\n  classDef open fill:#ffffff\n  classDef blocked fill:#ffd9d9\n  classDef parked fill:#efe6ff")
     print("  classDef done fill:#d9f2d9\n  classDef dropped fill:#eeeeee")
 
 
@@ -4846,7 +5031,7 @@ class Pinger:
             return f"WOULD HAND to {lead} what {name} has"
         for t in tasks:
             with contextlib.redirect_stdout(io.StringIO()):
-                cmd_task_update(argparse.Namespace(id=t["id"], sender=PINGER, owner=lead, held_by=name, note=f"{name} does not answer", files=None, after=None,
+                cmd_task_update(argparse.Namespace(id=t["id"], sender=PINGER, owner=lead, held_by=name, note=f"{name} does not answer", files=None, after=None, until=None, yes=None,
                                                    partner=None, pri=None, status="open" if t["status"] == "doing" else None))
         now = board_load()["tasks"]
         tasks = [t for t in tasks if now[t["id"]]["owner"] == lead]
@@ -6108,8 +6293,8 @@ def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, obje
                 row = clean(json.loads(line))
                 if "went" not in row and row["from"] not in ("agent-bus", PINGER) and row.get("topic") not in asked:
                     found.setdefault(name, []).append((row["from"], row["ts"], row.get("project"), f"letter of {row['from']}: {clip(row['text'], 80)}"))
-    for t in filter(is_live, board_load()["tasks"].values()):
-        if t["owner"] in names:
+    for t in board_load()["tasks"].values():
+        if is_live(t, (*LIVE, "parked")) and t["owner"] in names:
             found.setdefault(t["owner"], []).append((*of_task(t)[1:], f"{t['id']} {clip(str(t.get('title')), 80)}"))
     for q in (q for q in open_questions() if q["to"] in names):
         found.setdefault(q["to"], []).append((q["from"], q["created"], q.get("project"), f"{q['id']} {clip(q['text'], 80)}"))
@@ -6292,10 +6477,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--with", dest="partner", metavar="ID|none", help="it is one problem with this task: tell both agents about each other; none: not any more")
     p.add_argument("--files", metavar="PATHS|none", help="the files and folders it holds from now on, in place of those before")
     p.add_argument("--note")
+    p.add_argument("--until", metavar="TIME", help='with --status parked: when to look at it again, such as 2w or "2027-01-31 14:00"')
+    p.add_argument("--yes", metavar="WORDS", help="for a parked task: what the user typed in this chat to allow it, word for word")
     p.add_argument("--from", dest="sender")
     p = command("list", cmd_task_list, task)
     p.add_argument("--owner")
     p.add_argument("--all", action="store_true")
+    p.add_argument("--parked", action="store_true", help="the tasks that the user has put off, with why and until when")
     p = command("show", cmd_task_show, task)
     p.add_argument("id")
 

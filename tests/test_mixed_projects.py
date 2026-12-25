@@ -660,6 +660,16 @@ class MixedProjects(Projects):
         self.assertEqual(w["coder"].run("send", "--to", "team@shop", "for shops team"), ("", "nobody of shop is in team, so nothing was done\n"))
         self.assertEqual(w["claude"].got + w["builder"].got, [])
 
+    def test_a_parked_task(self):
+        """It goes along like an open one, and where nobody can tell whose it is, it is named."""
+        w = self.before(coder=self.shop, builder=self.blog)
+        task = {"pri": "P1", "status": "parked", "pr": "", "notes": [], "created": self.stamp(), "updated": self.stamp(), "parked": {"by": "coder", "until": "2030-01-01T00:00:00Z", "after": []}}
+        (self.bus / "board.json").write_text(json.dumps({"next": 3, "tasks": {
+            "T1": {**task, "id": "T1", "owner": "coder", "by": "coder", "title": "shops"}, "T2": {**task, "id": "T2", "owner": "builder", "by": "bot", "title": "whose"}}}))
+        said = self.flat(w["coder"].run("join", "coder", "--here", "--bus", "own")[1])
+        self.assertIn("which project wrote these to builder, so they stay with the one who has them: T2 whose", said)
+        self.assertEqual([re.findall(r"^ *(T\d)", self.ok("task", "list", "--parked", cwd=folder), re.M) for folder in (self.shop, self.blog)], [["T1"], ["T2"]])
+
     def test_a_lead_who_moves_on_takes_the_name(self):
         """The window that had it hears that at once."""
         for before in ("claude", "codex"):
