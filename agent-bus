@@ -6027,12 +6027,7 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
         with on_bus(root):
             if others := found[root].keys() - own - {PERSON}:
                 sys.exit(f"{bus_name()} has a bus of its own, with {', '.join(sorted(others))} on it, who would stay behind. Nothing was changed")
-            tasks = [t for t in board_tasks() if t["owner"] in own]
-            if any(unread(name) for name in own) or any(t["status"] in LIVE for t in tasks):
-                sys.exit(f"mail or tasks of yours would stay behind on the bus of {bus_name()}: read and finish them first. Nothing was changed")
-            if parked := ", ".join(t["id"] for t in tasks if t["status"] == "parked"):  # nobody would ask for it there
-                sys.exit(f"{parked} is parked and would stay behind on the bus of {bus_name()}: ask your user to open or drop it first, see "
-                         f"{this_command()} task list --parked. Nothing was changed")
+            leave_nothing_open(own)
     at_bus(fits[0], run_here, args)
     if moves:
         with on_bus(root):
@@ -6417,10 +6412,29 @@ def divide_questions(to: Path, goes) -> None:
         mine.update({i: closed(mine[i]) for i in went})
 
 
+def leave_nothing_open(own: set[str]) -> None:
+    """The last agents go to another bus, and no command looks at this one again. So whatever is open here holds them, whoever has it."""
+    parked = {t["id"] for t in board_tasks() if t["status"] == "parked"}
+    yours, users = [], []
+    for name, found in open_things({PERSON, *own, *(t["owner"] for t in board_tasks() if is_live(t, (*LIVE, "parked")))}, lambda t: ("", "", "", "")).items():
+        for *_, text in found:
+            if text.split()[0] in parked:
+                users.append(f"{text} (parked)")
+            elif name == PERSON:
+                users.append(text.partition(":")[0] if text.startswith("letter of ") else text)  # what it says is for them alone
+            else:
+                yours.append(text)
+    if yours or users:
+        sys.exit("\n".join((f"Nothing was changed, for no command looks at the bus of {bus_name()} any more when you are gone, and these are open there.",
+                            *(["  Yours, read and finish them first:", *(f"    {text}" for text in yours)] if yours else []),
+                            *([f"  Your user's, or parked by them. So ask your user to read ({this_command()} read), answer, open or drop them first:", *(f"    {text}" for text in users)] if users else []),
+                            "To keep a task and move all the same: drop it here, and add it again when you are over there. Its notes stay here.")))
+
+
 def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, object, str]]]:
     """What lies open on this bus for these names: (who made it, when, in which project, what it is)."""
     found: dict[str, list] = {}
-    asked = {q["id"] for q in open_questions()}  # its letter is told by the question
+    asked = {q["id"]: q for q in open_questions() if q["state"] in UNANSWERED}  # its letter is told by the question; an answer is a letter
     for name in sorted(name for name in names if (agent_path(name) / "inbox.jsonl").exists()):
         with locked_inbox(name) as f:
             lines = [line for _, line in rows_after(name, f, cursor(name))]
@@ -6432,7 +6446,7 @@ def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, obje
     for t in board_load()["tasks"].values():
         if is_live(t, (*LIVE, "parked")) and t["owner"] in names:
             found.setdefault(t["owner"], []).append((*of_task(t)[1:], f"{t['id']} {clip(str(t.get('title')), 80)}"))
-    for q in (q for q in open_questions() if q["to"] in names):
+    for q in (q for q in asked.values() if q["to"] in names):
         found.setdefault(q["to"], []).append((q["from"], q["created"], q.get("project"), f"{q['id']} {clip(q['text'], 80)}"))
     return found
 

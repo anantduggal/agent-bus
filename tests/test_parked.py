@@ -145,7 +145,7 @@ class Parked(Projects):
         self.types(mover, "park it")
         self.assertIn("updated", self.update("--status", "parked", "--until", "3d", "--note", "later", "--yes", "park it", by=mover)[0])
         move = "join", "mover", "--here", "--bus", "shop"
-        self.assertRegex(mover.run(*move)[1], "^T1 is parked .*ask your user to open or drop it.* task list --parked.*Nothing was changed")
+        self.assertRegex(mover.run(*move)[1], "(?s)^Nothing was changed.*ask your user.*\n    T1 a page \\(parked\\)\n")
         self.types(mover, "drop it")
         self.assertIn("updated", self.update("--status", "dropped", "--yes", "drop it", by=mover)[0])
         self.assertIn("mover joined", mover.run(*move)[0])
