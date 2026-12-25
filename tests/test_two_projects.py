@@ -196,21 +196,41 @@ class TwoProjects(Projects):
         self.assertEqual(len(second.got), 1)
 
     def test_two_windows_that_join_at_the_same_moment(self):
-        self.claude(1, self.shop).close()
-        windows = [Window(self, n, str(self.shop)) for n in (2, 3)]
-        with open(self.home / ".config/agent-bus/local.json.lock") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            joins = [self.begin("join", "claude", "--here", env={"CLAUDE_CODE_SESSION_ID": sid(w.chat)}) for w in windows]
-            self.later(1)
-        said = [p.communicate()[1] for p in joins]
-        self.assertEqual(sorted("claude is taken" in text for text in said), [False, True])
-        self.assertNotIn("Nothing was changed", "".join(said))
+        """One gets the name. The other hears that and nothing else, and leaves nothing behind, also if it began first."""
+        for before in ("nobody", "a closed window"):
+            with self.subTest(before):
+                self.setUp()
+                self.claude(1, self.blog, "lead")
+                if before != "nobody":
+                    self.claude(4, self.shop).close()
+                joins, lock = {}, self.home / ".config/agent-bus/local.json.lock"
+                env = {n: {"CLAUDE_CODE_SESSION_ID": sid(Window(self, n, str(self.shop)).chat), "HERDR_PANE_ID": f"w1:p{n}"} for n in (2, 3)}
+                with open(lock) as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    for n in env:
+                        joins[n] = self.begin("join", "claude", "--here", env=env[n])
+                        self.later(1)
+                        if n == 2:
+                            lock.rename(lock.with_suffix(".held"))  # the second one could overtake
+                said = {n: p.communicate() for n, p in joins.items()}
+                lost = [n for n, (_, errors) in said.items() if errors.startswith("claude is taken")]
+                self.assertEqual(len(lost), 1, said)
+                self.assertEqual(said[lost[0]][0], "")
+                self.ok("join", "other", "--here", env=env[lost[0]])
+                pane = f"w1:p{5 - lost[0]}" if before == "nobody" else "none"
+                self.assertRegex(self.ok("who", cwd=self.shop), rf"claude +pane={pane} (?s:.*)\nother +pane=w1:p{lost[0]} ")
 
     def test_a_codex_chat_that_is_open(self):
         """After /new the old one looks open for about a minute, so in the same folder the newer chat has the name."""
         self.codex(1, self.shop)
         docs, new = self.chat(2, str(self.folder("code/shop/docs"))), self.chat(3, str(self.shop))
-        self.assertIn("codex is taken: an open chat of Codex", self.by(docs, "join", "codex", "--codex", docs))
+        lock = self.home / ".config/agent-bus/local.json.lock"
+        config, = self.bus.glob("@shop-*/config.json")
+        before = config.read_text()
+        for mode in (0o400, 0o600):  # in its sandbox, where a chat may not note its name, and outside
+            lock.chmod(mode)
+            self.assertIn("codex is taken: an open chat of Codex", self.by(docs, "join", "codex", "--codex", docs))
+            self.assertEqual(config.read_text(), before)
         self.assertIn("codex is taken: an open chat of Codex", Window(self, 4, str(self.shop)).run("join", "codex", "--here")[1])
         self.ok("join", "codex", "--codex", new)
         self.mail("codex", "a question", "you", cwd=self.shop)

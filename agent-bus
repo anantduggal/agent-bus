@@ -568,8 +568,7 @@ def cmd_join(args) -> None:
     agent_path(name)
     if name.lower().endswith((".json", ".lock", ".tmp")):  # an agent's folder must not take the place of a bus file
         sys.exit(f"{name!r} looks like one of the bus's own files: choose another name")
-    if here:
-        ask_before_taking(read_local("local.json"), name, kind, here)
+    barred = None
     with config_change() as cfg:
         agents, groups = cfg["agents"], cfg.setdefault("groups", {})
         if not isinstance(groups, dict) or not all(isinstance(x, list) for x in groups.values()):
@@ -614,6 +613,21 @@ def cmd_join(args) -> None:
                 note_project(agent, args.folder)
             if args.bus:
                 cfg["shared"] = True
+        if here:  # before the config is saved, so that a join that is refused changes nothing, also of two at the same moment
+            try:
+                with local_change("local.json") as local:
+                    ask_before_taking(local, name, kind, here)
+                    identity = None
+                    if kind == "here":
+                        with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+                            _, mark = claude_activity(name, claude_sessions()[here], process_tree())
+                            identity = [here, *mark[:2]]
+                    take_name(local, kind, name, here, identity)
+                    local.get("back", {}).pop(name, None)
+                    local.get("nameless", {}).pop(nameless(local).get(here), None)
+            except PermissionError as e:  # Codex' sandbox: what it may not note, it may read
+                ask_before_taking(noted(), name, kind, here)
+                barred = e
     if args.project:
         if kind == "here" and agent["pane"] and agent["pane"] == os.environ.get("HERDR_PANE_ID"):
             free_pane(agent["pane"])
@@ -633,20 +647,9 @@ def cmd_join(args) -> None:
                 leads[args.leads] = name
         print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
     if here:
-        identity = None
-        if kind == "here":
-            with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
-                _, mark = claude_activity(name, claude_sessions()[here], process_tree())
-                identity = [here, *mark[:2]]
-        try:
-            with local_change("local.json") as local:
-                ask_before_taking(local, name, kind, here)  # two may join at the same moment
-                take_name(local, kind, name, here, identity)
-                local.get("back", {}).pop(name, None)
-                local.get("nameless", {}).pop(nameless(local).get(here), None)
-        except PermissionError:  # Codex' sandbox
-            if kind == "here":
-                raise
+        if barred and kind == "here":
+            raise barred
+        if barred:
             quiet = (f" --quiet-pane {args.quiet_pane}" if args.quiet_pane else "") + (f" --bus {args.bus}" if args.bus else "")
             sys.exit(f"{name} is on the bus, but this sandbox may not note its session, so nothing wakes it yet. {OUTSIDE} "
                      f"{this_command()} join {name} --codex {here}{quiet}")
