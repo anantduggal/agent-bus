@@ -523,11 +523,11 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
         self.add("b", "--with", "T1")
         self.news()
         (self.root / "config.json").write_text("{")
-        self.run_bus("task", "update", "T2", "--status", "doing", "--from", "b")
+        self.run_bus("task", "update", "T2", "--status", "doing", "--from", "b", may_fail=True)
         self.assertEqual((self.status("T2"), self.news().get("a")), (["doing"], ["task T2 doing"]), "only bells need the settings")
         (self.root / "config.json").unlink()
         (self.root / "config.json").symlink_to(self.dir / "elsewhere.json")  # never followed
-        self.run_bus("task", "update", "T2", "--status", "done", "--from", "b")
+        self.run_bus("task", "update", "T2", "--status", "done", "--from", "b", may_fail=True)
         self.assertEqual((self.status("T2"), self.news().get("a")), (["done"], ["task T2 done"]))
 
     def test_graph_shows_files(self):

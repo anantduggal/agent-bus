@@ -88,9 +88,11 @@ class Process:
             code = e.args[0]
         except KeyboardInterrupt:
             code = -signal.SIGINT
-        except BaseException:
+        except BaseException as e:
             traceback.print_exc()
             code = 1
+            if type(e).__name__ != "Killed":  # by a test, in the middle of its work
+                self.world.broken.append((self.args[1:], repr(e)))
         self.returncode = code
         self.world.back.release()
 
@@ -168,6 +170,7 @@ class World:
         self.held = []
         self.programs = {"ps": self.ps, **(programs or {})}  # name of a command -> function(args, its file, timeout) -> (exit code, output, errors)
         self.sockets = {}  # path -> function(line)
+        self.broken = []  # the commands that ended in an error nobody wrote: (args, error)
         self.loader = loader(self)
         self.time = Shim(time, time=lambda: self.now, monotonic=lambda: self.now, sleep=self.sleep, strftime=self.strftime,
                          gmtime=lambda at=None: time.gmtime(self.now if at is None else at),

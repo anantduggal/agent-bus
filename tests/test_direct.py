@@ -388,7 +388,7 @@ class Direct(Bus):
                     for name, session in sessions.items():
                         (self.root / name / "last_notice").unlink(missing_ok=True)
                         session.got.clear()
-                    self.run_bus("task", *change, "--from", "boss")
+                    self.run_bus("task", *change, "--from", "boss", may_fail=True)
                     got = {name: "".join(session.got) for name, session in sessions.items()}
                     self.assertNotIn("PLANTED", "".join(got.values()))
                     posted += any(got.values())

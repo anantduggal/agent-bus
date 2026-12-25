@@ -656,12 +656,12 @@ def cmd_join(args) -> None:
     if args.leads:
         with local_change("local.json") as local:
             leads = local.setdefault("orchestrators", {})
-            before = leads.get(args.leads, name)
+            led_by = leads.get(args.leads, name)
             if args.leads == "none":
                 local["orchestrators"] = {group: who for group, who in leads.items() if who != name}
             else:
                 leads[args.leads] = name
-        print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {before}" if before != name else ""))
+        print(f"{name} leads {'no group' if args.leads == 'none' else args.leads}" + (f", in place of {led_by}" if led_by != name else ""))
     if here:
         if barred and kind == "here":
             raise barred

@@ -210,7 +210,7 @@ class MixedProjects(Projects):
 
                 with patch("os.replace", one(os.replace)), patch("os.rename", one(os.rename)):
                     try:
-                        self.by(w["codex"], "join", "codex", "--here", "--bus", "own")
+                        self.by(w["codex"], "join", "codex", "--here", "--bus", "own", may_fail=True)
                     except Killed:
                         pass
                 if not ended:
@@ -558,7 +558,7 @@ class MixedProjects(Projects):
         real, count = os.rename, []
         with patch("os.rename", lambda *a, **kw: (count.append(1), real(*a, **kw), (_ for _ in ()).throw(Killed))):
             with contextlib.suppress(Killed):
-                self.by(w["codex"], "join", "codex", "--here", "--bus", "own")
+                self.by(w["codex"], "join", "codex", "--here", "--bus", "own", may_fail=True)
         self.assertEqual(len(count), 1)
         (self.home / ".config/agent-bus/local.json.lock").chmod(0o400)
         self.run_bus("send", "--from", "bot", "--to", "codex", "meanwhile", cwd=self.shop)

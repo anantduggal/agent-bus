@@ -1,4 +1,6 @@
 """A throwaway bus with fake herdr, zoe and swarm commands. No test can reach a real bus: HOME and AGENT_BUS_ROOT are temporary."""
+import ast
+import functools
 import importlib.machinery
 import json
 import os
@@ -52,6 +54,24 @@ def plant_mail(root, name, senders, text="hi"):
     (root / name / "inbox.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
+@functools.cache
+def statements(path):
+    return [s for s in ast.walk(ast.parse(Path(path).read_text())) if isinstance(s, ast.Expr)]
+
+
+def thrown_away(frame):
+    """Whether the statement that ran agent-bus does so for its own sake: the result goes nowhere."""
+    helpers = "run_bus", "run", "by"
+    while frame.f_code.co_name in helpers:
+        frame = frame.f_back
+    for s in statements(frame.f_code.co_filename):
+        if s.lineno <= frame.f_lineno <= s.end_lineno:
+            calls = [s.value.body, s.value.orelse] if isinstance(s.value, ast.IfExp) else [s.value]
+            if any(isinstance(call, ast.Call) and getattr(call.func, "attr", "") in helpers for call in calls):
+                return True
+    return False
+
+
 def cases(cls, name, check, examples):
     """Give each independent example a unittest ID, a process and a fresh bus."""
     for label, args in examples.items():
@@ -73,6 +93,7 @@ class Bus(unittest.TestCase):
         self.tool = self.dir / "agent-bus"
         shutil.copy(TOOL, self.tool)
         self.world = World({name: self.stand_in for name in ("herdr", "zoe", "codex", str(self.dir / "bin/swarm"))})
+        self.world.broken = self.broken = getattr(self, "broken", [])  # of every world of this test: some begin several
         self.addCleanup(self.world.close)
         bins = self.dir / "bin"
         bins.mkdir()
@@ -88,6 +109,7 @@ class Bus(unittest.TestCase):
         self.save()
 
     def tearDown(self):
+        self.assertEqual(self.broken, [], "commands that ended in an error nobody wrote")
         self.assertEqual((socket.socket, importlib.machinery.SourceFileLoader), PYTHON, "a test leaves the Python it shares with others as it was")
 
     def save(self):
@@ -154,8 +176,11 @@ class Bus(unittest.TestCase):
             finally:
                 p.terminate()
 
-    def run_bus(self, *args, stdin=None, env=None, timeout=WAIT_S, cwd=None):
-        return self.world.run([sys.executable, self.tool, *args], input=stdin, env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
+    def run_bus(self, *args, stdin=None, env=None, timeout=WAIT_S, cwd=None, may_fail=False):
+        """A command that fails where the test throws its result away fails the test, unless it says that this may be."""
+        r = self.world.run([sys.executable, self.tool, *args], input=stdin, env={**self.env, **(env or {})}, timeout=timeout, cwd=cwd)
+        self.assertFalse(r.returncode and not may_fail and thrown_away(sys._getframe(1)), f"exit {r.returncode}, and the test does not look: {args} {r.stderr}")
+        return r
 
     def ok(self, *args, **kw):
         r = self.run_bus(*args, **kw)
