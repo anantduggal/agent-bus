@@ -608,19 +608,21 @@ def cmd_join(args) -> None:
         if args.leads and args.leads not in ("all", "none") and args.leads not in groups:
             sys.exit(f"unknown group {args.leads!r} (groups: {', '.join(sorted(groups)) or 'none'})")
         if args.project:
-            if ROOT != HOME_BUS:
-                cfg.setdefault("folder", args.project)
-            if new or here:
-                agent["folder"] = args.folder
+            if ROOT != HOME_BUS and not os.path.isdir(str(cfg.get("folder"))):  # the first one, or it has a new name now
+                cfg["folder"] = args.project
+            if here or new and not is_nobodys(args.folder):
+                note_project(agent, args.folder)
             if args.bus:
                 cfg["shared"] = True
     if args.project:
         if kind == "here" and agent["pane"] and agent["pane"] == os.environ.get("HERDR_PANE_ID"):
             free_pane(agent["pane"])
         if first and (others := neighbours()):
-            how = " --here" if args.here else f" --codex {args.codex}" if args.codex else ""
-            print(f"Also on this computer: {', '.join(f'{place} ({names})' for place, names in others.items())}. They keep their own mail and tasks.\n"
-                  f"Only if your user wants one team of both: {this_command()} join {shlex.quote(name)}{how} --bus {' or --bus '.join(others)}")
+            join = f"{this_command()} join {shlex.quote(name)}" + (" --here" if args.here else f" --codex {args.codex}" if args.codex else "")
+            print(f"Also on this computer: {', '.join(f'{place} ({names})' for place, (names, _) in others.items())}. They keep their own mail and tasks.")
+            for place in [place for place, (_, home) in others.items() if not os.path.exists(home)]:
+                print(f"The folder of {place} is gone. Ask your user whether this is {place} under a new name. If so, this brings its mail and tasks: {join} --bus {place}")
+            print(f"Only if your user wants one team of both: {join} --bus {' or --bus '.join(others)}")
     if args.leads:
         with local_change("local.json") as local:
             leads = local.setdefault("orchestrators", {})
@@ -702,10 +704,9 @@ def ask_before_taking(local: dict, name: str, kind: str, here: str) -> None:
                 with contextlib.suppress(*NO_ANSWER):  # where that cannot be seen, it may be open
                     who = who if chat_writer(log) is not None else ""
     close = f"\n- {name} for this chat: they close the other one{' and wait a minute' if codex else ''}, then you run this again" if who else ""
-    if not who and mixed() and (folder := folders_of({name: agent}).get(name)):
-        key, home = project_of(folder)
-        if key != project_of(folder_of_chat(*(("", here) if kind == "codex" else (here, ""))))[0]:
-            who = f"it belongs to {short(home)}"
+    if not who and mixed() and (theirs := projects_of({name: agent}).get(name)):
+        if theirs[0].isdisjoint(project_of(folder_of_chat(*(("", here) if kind == "codex" else (here, ""))))[0]):
+            who = f"it belongs to {short(theirs[1])}"
     if who:
         sys.exit(f"{name} is taken: {who}. Nothing was changed. Ask your user which they want:\n"
                  f"- both at work together: another name for this chat{close}")
@@ -5185,22 +5186,54 @@ def one_bus() -> bool:
 
 
 @functools.cache
-def project_of(folder: str, came: tuple = ()) -> tuple[str, str]:
-    """(what its worktrees and clones have in common, its main folder). Without git both are the folder."""
+def project_of(folder: str) -> tuple[frozenset, str, str]:
+    """(marks, its main folder, the last mark). Two folders are of one project if they have a mark in common: the main folder of the
+    repository, which its worktrees share, or its origin, which its clones share. Without git the folder is its only mark."""
     env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")}  # a hook of git sets them
-    common = git("-C", folder, "rev-parse", "--git-common-dir", env=env)
-    common = os.path.realpath(os.path.join(folder, common)) if common else ""
-    main = os.path.dirname(common) if os.path.basename(common) == ".git" else common
-    if not common or main == os.path.realpath(Path.home()):  # who keeps settings in a repository at home: not all below it is one project
-        return folder, folder
-    origin = git("-C", folder, "ls-remote", "--get-url", "origin", env=env).removeprefix("file://")  # asks no server
-    if origin in ("", "origin"):
-        return main, main
-    if "://" in origin or ":" in origin.split("/")[0]:  # with ssh or https, and whoever logs in, it is the same one
-        host = re.sub(r"^([^/:]+)(:\d+(?=/)|:)?", r"\1/", re.sub(r"^([\w+.-]+://)?([^/@]*@)?", "", origin))
-        return re.sub("/+", "/", host).rstrip("/").removesuffix(".git").lower(), main
-    origin, came = os.path.realpath(os.path.join(main, origin)), (*came, main)  # a clone of a folder here
-    return (min(came) if origin in came else project_of(origin, came)[0]), main
+    marks, at = [], folder
+    while at not in marks:
+        common = git("-C", at, "rev-parse", "--git-common-dir", env=env)
+        common = os.path.realpath(os.path.join(at, common)) if common else ""
+        main = os.path.dirname(common) if os.path.basename(common) == ".git" else common
+        if not common or main == os.path.realpath(Path.home()):  # who keeps settings in a repository at home: not all below it is one project
+            marks.append(at)
+            break
+        marks.append(main)
+        origin = git("-C", at, "ls-remote", "--get-url", "origin", env=env).removeprefix("file://")  # asks no server
+        if origin in ("", "origin"):
+            break
+        if "://" in origin or ":" in origin.split("/")[0]:  # with ssh or https, and whoever logs in, it is the same one
+            host = re.sub(r"^([^/:]+)(:\d+(?=/)|:)?", r"\1/", re.sub(r"^([\w+.-]+://)?([^/@]*@)?", "", origin))
+            marks.append(re.sub("/+", "/", host).rstrip("/").removesuffix(".git").lower())
+            break
+        at = os.path.realpath(os.path.join(main, origin))  # a clone of a folder here
+    return frozenset(map(digest, marks)), marks[0], digest(marks[-1])
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(os.fsencode(text)).hexdigest()[:12]
+
+
+def note_project(agent: dict, folder: str) -> None:
+    """So that nobody has to ask git in this folder again, which may have another name by then."""
+    marks, main, _ = project_of(folder)
+    agent["folder"], agent["project"] = folder, {"main": main, "marks": sorted(marks)}
+
+
+def projects_of(agents: dict) -> dict[str, tuple[set, str]]:
+    """The marks and the main folder of each agent's project: noted, or for one that joined before that was noted, looked up now."""
+    found, where = {}, functools.cache(lambda: folders_of(agents))
+    for name, agent in agents.items():
+        with contextlib.suppress(KeyError, TypeError):
+            found[name] = {*agent["project"]["marks"]}, str(agent["project"]["main"])
+        if name not in found and name in where():
+            found[name] = project_of(where()[name])[:2]
+    return found
+
+
+def is_nobodys(folder: str) -> bool:
+    """The home folder, and what is above it, is no project. Only a chat that was opened there is at work there."""
+    return Path(os.path.realpath(Path.home())).is_relative_to(folder)
 
 
 def folder_of_chat(claude: str, codex: str) -> str:
@@ -5252,16 +5285,20 @@ def buses() -> dict[Path, dict]:
 def homes_here() -> dict[str, str]:
     """The main folder of each agent's project, as far as that is known; else that of the bus."""
     agents = config()["agents"]
-    where = folders_of(agents)
-    return {name: project_of(where[name])[1] if name in where else bus_home() for name in agents}
+    known = projects_of(agents)
+    return {name: known[name][1] if name in known else bus_home() for name in agents}
 
 
 def bus_home() -> str:
     """The main folder of the project or team that has this bus; "" for one of several projects that nobody has joined to a team."""
     if folder := config().get("folder"):
         return str(folder)
-    homes = dict(project_of(folder) for folder in folders_of(config()["agents"]).values())
-    return next(iter(homes.values())) if len(homes) == 1 else ""
+    known = [*projects_of(config()["agents"]).values()]
+    return known[0][1] if known and not differ(known) else ""
+
+
+def differ(projects: list) -> bool:
+    return any(projects[0][0].isdisjoint(marks) for marks, _ in projects)
 
 
 def mixed() -> bool:
@@ -5269,8 +5306,9 @@ def mixed() -> bool:
     said so, or works in a folder above all others."""
     if one_bus() or ROOT != HOME_BUS or config().get("shared"):
         return False
-    folders = {*folders_of(config()["agents"]).values()}
-    return len({project_of(folder)[0] for folder in folders}) > 1 and not any(all(Path(f).is_relative_to(top) for f in folders) for top in folders)
+    agents = config()["agents"]
+    known, folders = [*projects_of(agents).values()], {*folders_of(agents).values()}
+    return bool(known) and differ(known) and not any(all(Path(f).is_relative_to(top) for f in folders) for top in folders)
 
 
 def path_end(folder: str, parts: int) -> str:
@@ -5287,14 +5325,15 @@ def bus_name() -> str:
     return short(bus_home(), [at_bus(root, bus_home) for root in buses()]) or "this bus"
 
 
-def neighbours() -> dict[str, str]:
-    """The other projects, and who works there."""
+def neighbours() -> dict[str, tuple[str, str]]:
+    """The other projects and teams: who works there, and in which folder."""
     homes = {}
     for root in buses():
+        shared = at_bus(root, bus_home)
         for name, home in sorted(at_bus(root, homes_here).items()) if root != ROOT else ():
-            if home and name != PERSON:
-                homes.setdefault(home, []).append(name)
-    return {short(home, homes): ", ".join(names) for home, names in homes.items()}
+            if name != PERSON and (shared or home):
+                homes.setdefault(shared or home, []).append(name)
+    return {short(home, homes): (", ".join(names), home) for home, names in homes.items()}
 
 
 def homes_of(name: str) -> dict[Path, str]:
@@ -5318,7 +5357,7 @@ def addressed(whole: str) -> tuple[Path, str]:
     if len(fits) == 1:
         return fits[0], name
     known = " or ".join(sorted(addresses(name).values()))
-    sys.exit(f"{whole} can be several, so nothing was sent: {known}" if fits else f"nobody is called {name} in {place}" + (f". There is {known}" if known else ""))
+    sys.exit(f"{whole} can be several, so nothing was done: {known}" if fits else f"nobody is called {name} in {place}" + (f". There is {known}" if known else ""))
 
 
 def split_addresses(spec: str) -> tuple[str, list[tuple[Path, str]]]:
@@ -5343,7 +5382,7 @@ def only_elsewhere(name: str) -> None:
         sys.exit(f"mail, tasks and questions stay in their project. To write to another one: {this_command()} send --to {name} \"...\"")
     if there := " or ".join(sorted(whole for root, whole in addresses(name).items() if root != ROOT)):
         home = bus_home()
-        sys.exit(f'{bus_name()} has no {name} yet, so nothing was sent. Ask your user to open it{f" in {home}" if home else ""} and to paste there: '
+        sys.exit(f'{bus_name()} has no {name} yet, so nothing was done. Ask your user to open it{f" in {home}" if home else ""} and to paste there: '
                  f'Run "{this_command()} join {name} --here"\n'
                  f"Only if your user wants you to write to another project: {this_command()} send --to {there}")
 
@@ -5374,14 +5413,14 @@ def bus_of(folder: str, found: dict) -> Path | None:
     where = {root: {*at_bus(root, folders_of, agents).values()} for root, agents in found.items()}
 
     def first(fits) -> Path | None:
-        return next((root for root, folders in where.items() if any(map(fits, folders))), None)
+        return next(filter(fits, where), None)
 
-    if root := first(lambda its: its == folder):
+    if root := first(lambda root: folder in where[root]):
         return root
-    key, main = project_of(folder)
-    home = Path(os.path.realpath(Path.home()))
-    above = [str(top) for start in (folder, main) for top in Path(start).parents if not home.is_relative_to(top)]
-    return (first(lambda its: project_of(its)[0] == key) or next(filter(None, (first(lambda its: its == top) for top in above)), None)
+    marks, main, _ = project_of(folder)
+    above = [str(top) for start in (folder, main) for top in Path(start).parents if not is_nobodys(str(top))]
+    return (first(lambda root: any(not marks.isdisjoint(its) for its, _ in at_bus(root, projects_of, found[root]).values()))
+            or next(filter(None, (first(lambda root: top in where[root]) for top in above)), None)
             or (HOME_BUS if HOME_BUS in found and not where[HOME_BUS] else None))
 
 
@@ -5404,9 +5443,17 @@ def run_in_project(args) -> None:
     if joining and args.bus:
         return join_team(args, root, found, claude, codex)
     if joining or args.run is cmd_init:
-        key, args.project = project_of(args.folder)
-        new = HOME_BUS / f"@{path_end(args.project, 1)[:40]}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
-        return at_bus(root or new, run_here, args)
+        if not root and found and not (claude or codex) and is_nobodys(args.folder):  # typed at home: with one project it is that one's
+            if len(found) > 1:
+                sys.exit(f"{args.folder} is no project. Nothing was changed. " + (f"Whose is {args.name}? {this_command()} join {shlex.quote(args.name)} --bus "
+                         f"{' or --bus '.join(sorted(neighbours()))}" if joining else "Run this in the folder of yours"))
+            root = next(iter(found))
+        _, args.project, mark = project_of(args.folder)
+        return at_bus(root or HOME_BUS / f"@{path_end(args.project, 1)[:40]}-{mark}", run_here, args)
+    if chat and bool(claude) != bool(codex) and (names := [name for name in at_bus(chat, names_of_chat, claude, codex) if "project" not in found[chat][name]]):
+        with contextlib.suppress(OSError, ValueError), on_bus(chat), config_change() as cfg:  # it joined before that was noted
+            for name in names:
+                note_project(cfg["agents"][name], args.folder)
     said = getattr(args, "me", None) or getattr(args, "sender", None) or os.environ.get("AGENT_BUS_NAME")
     person = said == PERSON or not (said or claude or codex or chat) and at_a_terminal()
     if said and not person and not chat and said not in found.get(root, {}):
@@ -5443,7 +5490,7 @@ def outside(args, found: dict, said: str, is_chat: bool) -> list[Path]:
         if args.run is not cmd_ping or args.watch:
             return [*found]
     if is_chat:
-        sys.exit(f"{short(project_of(args.folder)[1])} has no agents yet, so nothing was sent. This chat is the first one with: {this_command()} join NAME --here")
+        sys.exit(f"{short(project_of(args.folder)[1])} has no agents yet, so nothing was done. This chat is the first one with: {this_command()} join NAME --here")
     here, there = split_addresses(args.to) if args.run is cmd_send else (next(filter(None, (getattr(args, word, None) for word in ("to", "owner", "name"))), ""), [])
     if there and not here:
         return [there[0][0]]
@@ -5453,7 +5500,7 @@ def outside(args, found: dict, said: str, is_chat: bool) -> list[Path]:
         if len(fits) == 1:
             return fits
         if fits:
-            sys.exit(f"{asked[0]} can be several, so nothing was sent: {' or '.join(sorted(addresses(asked[0]).values()))}")
+            sys.exit(f"{asked[0]} can be several, so nothing was done: {' or '.join(sorted(addresses(asked[0]).values()))}")
     if names:
         sys.exit(f"nobody in your projects has the name {here}; see agent-bus who")
     sys.exit(f"run this in the folder of one of your projects: {', '.join(neighbours())}")
@@ -5467,6 +5514,8 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
         sys.exit(f"{args.bus} {'can be several projects' if fits else 'is no project with agents'}. There are: {', '.join(neighbours()) or 'none'}")
     args.project, moves = project_of(args.folder)[1], root not in (None, fits[0])
     own = at_bus(root, names_of_chat, claude, codex) if moves else set()
+    if moves and args.name in found[root] and not at_bus(root, registered, args.name):
+        own.add(args.name)  # a script's: it has no chat
     if moves:
         with on_bus(root):
             if others := found[root].keys() - own - {PERSON}:
@@ -5476,8 +5525,9 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
     at_bus(fits[0], run_here, args)
     if moves:
         with on_bus(root):
-            with local_change("local.json") as local:
-                give_up(local, claude or codex)
+            if claude or codex:
+                with local_change("local.json") as local:
+                    give_up(local, claude or codex)
             with config_change() as cfg:
                 for name in own:
                     cfg["agents"].pop(name, None)

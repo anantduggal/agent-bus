@@ -32,7 +32,8 @@ counts as you, too: set `AGENT_BUS_NAME` there.
 
 **Which project a command means:** that of its chat, wherever the chat has gone since; else that of the folder. In a folder that
 belongs to no project, `who`, `board` and `now` show each project, and a name is enough if only one project has it: else the command
-lists the addresses and sends nothing. What is sent to `you` is shown in every folder. `AGENT_BUS_ROOT` puts everything on one bus, in
-the folder that it names.
+lists the addresses and does nothing. Your home folder is no project, unless a chat was opened in it. A project keeps its bus when its
+folder gets another name: by the `origin` of its repository, or else the join asks you. What is sent to `you` is shown in every folder.
+`AGENT_BUS_ROOT` puts everything on one bus, in the folder that it names.
 
 [Back to the front page](../README.md)

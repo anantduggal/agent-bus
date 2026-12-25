@@ -114,8 +114,7 @@ class TwoProjects(Projects):
         shop.run("task", "add", "--owner", "claude", "--pri", "P1", "from shop")
         self.git(self.shop, "remote", "add", "origin", "git@example.com:me/shop.git")
         self.git(self.shop, "worktree", "add", "--detach", str(self.home / "elsewhere/shop-login"))
-        hook = {"GIT_DIR": str(self.shop / ".git/worktrees/shop-login")}  # git sets it for a hook that it runs there
-        self.assertIn("from shop", self.ok("board", cwd=self.home / "elsewhere/shop-login", env=hook))
+        self.assertIn("from shop", self.ok("board", cwd=self.home / "elsewhere/shop-login"))
         for n, (place, url) in enumerate({"elsewhere/shop-login": "", "clone": "https://me:secret@example.com/me/shop", "copy": str(self.shop)}.items(), 2):
             with self.subTest(place):
                 if url:
@@ -211,6 +210,56 @@ class TwoProjects(Projects):
         self.assertIn("read and finish them first", third.run("join", "claude", "--here", "--bus", "blog")[1])
         self.assertRegex(third.run("join", "claude", "--here", "--bus", "nowhere")[1], "nowhere is no project with agents. There are: blog, shop")
 
+    def test_a_name_that_is_added_in_a_terminal(self):
+        """A script has no chat. The home folder is nobody's project, another folder is one."""
+        shop = self.claude(1, self.shop)
+        self.typed("join", "bot", cwd=self.home)
+        offered = re.search(r"\S+ (join mailer --bus shop)", self.typed("join", "mailer", cwd=self.folder("notes")))
+        self.assertTrue(offered)
+        self.typed(*offered[1].split(), cwd=self.folder("notes"))
+        shop.run("send", "--to", "bot,mailer", "run the import")
+        for name in ("bot", "mailer"):
+            self.assertIn("run the import", self.typed("read", "--me", name, cwd=self.home))
+        self.claude(3, self.blog)
+        self.assertRegex(self.typed("join", "third", cwd=self.home, code=1), "join third --bus blog or --bus shop")
+        self.claude(2, self.home)  # a chat that is opened there is at work there
+
+    def test_a_project_under_a_new_name(self):
+        """Its origin is the same. Without one nobody can know, so the agent asks its user."""
+        for origin in (True, False):
+            with self.subTest(origin=origin):
+                self.setUp()
+                self.git(self.shop, "init")
+                if origin:
+                    self.git(self.shop, "remote", "add", "origin", "https://example.com/me/shop")
+                shop = self.claude(1, self.shop)
+                shop.run("task", "add", "--owner", "claude", "--pri", "P1", "the login")
+                shop.close()
+                self.shop.rename(self.home / "code/store")
+                store = Window(self, 2, str(self.home / "code/store"))
+                said = store.run("join", "claude", "--here")[0]
+                if not origin:
+                    offered = re.search(r"The folder of shop is gone. Ask your user whether this is shop under a new name.*: \S+ (join claude --here --bus shop)", said)
+                    self.assertTrue(offered, said)
+                    store.run(*offered[1].split())
+                self.assertIn("the login", store.run("board")[0])
+                self.claude(3, self.blog)
+                self.assertRegex(self.ok("who", cwd=self.home), r"\[store\]\nclaude ")
+
+    def test_git_is_asked_about_ones_own_project_only(self):
+        """Counted, not timed: each start of git takes its milliseconds, in every command."""
+        self.git(self.blog, "init")
+        self.claude(1, self.blog)
+        asked = []
+        self.world.programs["git"] = lambda args, *_: asked.append(args)
+        for folder in [self.folder(f"code/p{n}") for n in range(5)] + [self.shop]:
+            self.git(folder, "init")
+            self.ok("join", "claude", cwd=folder)
+        for command in (["who"], ["send", "--from", "you", "--to", "claude@p3", "hello"]):
+            del asked[:]
+            self.ok(*command, cwd=self.folder("notes"))
+            self.assertLessEqual({*(args[2] for args in asked)}, {str(self.home / "notes")})
+
     def test_two_projects_with_the_same_name(self):
         for n, folder in enumerate(("work/app", "home/app"), 1):
             self.codex(n, self.folder(folder))
@@ -244,8 +293,12 @@ class TwoProjects(Projects):
 
     def test_an_agent_that_has_not_joined(self):
         self.claude(1, self.shop)
+        self.git(self.shop, "init")
         blog = Window(self, 2, str(self.blog))
-        self.assertRegex(blog.run("send", "--to", "claude", "--from", "claude", "hello")[1], "blog has no agents yet.*join NAME --here")
+        blog.says("hello")
+        for hook in ({}, {"GIT_DIR": str(self.shop / ".git")}):  # git sets it for its hooks: this chat commits in the other project
+            r = self.run_bus("send", "--to", "claude", "--from", "claude", "hello", env={"CLAUDE_CODE_SESSION_ID": sid(2), **hook})
+            self.assertRegex(r.stderr, "blog has no agents yet.*join NAME --here")
 
     def test_one_bus_on_purpose(self):
         """AGENT_BUS_ROOT, or a ~/.agent-bus that is a link."""
@@ -333,6 +386,10 @@ class BusOfToday(Projects):
         shop.run("task", "add", "--owner", "claude", "--pri", "P1", "from before")
         blog, codex = self.pair(2, self.blog)
         self.assertNotIn("from before", blog.run("board")[0])
+        shop.log.rename(self.dir / "log")  # Claude Code deletes old ones
+        self.ok("join", "other", cwd=self.folder("code/third"))
+        self.assertRegex(self.ok("who", cwd=self.folder("code/third")), r"^other .*\n$")
+        (self.dir / "log").rename(shop.log)
         self.codex(4, self.shop)
         shop.run("send", "--to", "bot", "for the script")
         self.assertIn("from before", shop.run("board")[0])
