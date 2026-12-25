@@ -638,6 +638,28 @@ class MixedProjects(Projects):
         self.later(700)
         self.assertEqual([call[3] for call in self.bells()], ["w1:p1"] * 2)
 
+    def test_who_reads_the_letter_that_ends_a_wait(self):
+        """Not the one who waited: they read on the new bus. shop's old window takes the name back here, and what it reads is true for it."""
+        w = self.before(claude=self.blog, builder=self.blog, coder=self.shop)
+        old = Window(self, 8, str(self.shop))
+        old.says("hello")
+        wait = self.begin("wait", "--me", "claude", env={"CLAUDE_CODE_SESSION_ID": sid(1)})
+        self.later()
+        w["claude"].run("join", "claude", "--here", "--bus", "own")
+        self.later()
+        self.assertIsNotNone(wait.poll())
+        self.assertIn("no unread for claude", w["claude"].run("read")[0])
+        old.run("join", "claude", "--here")
+        self.assertRegex(old.run("read")[0], r"agent-bus: the claude of blog has gone to a bus of its own, .*If you are of another project, this is not for you\.")
+
+    def test_a_group_with_nobody_of_that_project(self):
+        """Somebody wrote into the old bus's settings whose it is. A letter to shop's part of the team still reaches nobody of blog."""
+        w = self.before({"team": ["claude", "builder"]}, claude=self.blog, builder=self.blog, coder=self.shop)
+        config = json.loads((self.bus / "config.json").read_text())
+        (self.bus / "config.json").write_text(json.dumps({**config, "folder": str(self.shop)}))
+        self.assertEqual(w["coder"].run("send", "--to", "team@shop", "for shops team"), ("", "nobody of shop is in team, so nothing was done\n"))
+        self.assertEqual(w["claude"].got + w["builder"].got, [])
+
     def test_a_lead_who_moves_on_takes_the_name(self):
         """The window that had it hears that at once."""
         for before in ("claude", "codex"):

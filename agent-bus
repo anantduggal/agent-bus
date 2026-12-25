@@ -5499,6 +5499,8 @@ def split_addresses(spec: str) -> tuple[str, list[tuple[Path, str]]]:
             continue
         root, name = addressed(token)
         if at_bus(root, mixed):
+            if name in at_bus(root, config).get("groups", {}) and not at_bus(root, group_in, *token.split("@", 1)):
+                sys.exit(f"nobody of {token.split('@', 1)[1]} is in {name}, so nothing was done")
             there += [(root, one) for one in at_bus(root, group_in, *token.split("@", 1)) or [name]]
         else:
             there.append((root, name)) if root != ROOT else here.append(name)
@@ -5985,16 +5987,17 @@ def finish_leaving() -> None:
                 said.append(f"Nobody can tell {what}, so they stay with the one who has them:"
                             + in_lines(text for _, text in sorted(found, key=lambda one: one[0])))  # what may have come across first
         for name in ours:
-            wake_after_move(name, new)
+            wake_after_move(name, new, short(plan["home"]))
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
     print(*said, sep="\n", file=sys.stderr)
 
 
-def wake_after_move(name: str, new: Path) -> None:
-    """A `wait` or a late bell that is open looks here, and may be of the version before. The wait ends for a letter, and its agent starts the
-    next one there; the bell rings from there."""
+def wake_after_move(name: str, new: Path, home: str) -> None:
+    """A `wait` or a late bell that is open looks here, and may be of the version before. The wait ends for a letter, and its agent reads and
+    starts the next one there. So whoever reads this letter is likely somebody else, who has the name here now. The bell rings from there."""
     if at_bus(new, someone_waits, name):
-        letter = {"ts": utc(), "from": "agent-bus", "to": name, "text": "you have gone to another bus with your project, and so has your mail"}
+        letter = {"ts": utc(), "from": "agent-bus", "to": name, "text":
+                  f"the {name} of {home} has gone to a bus of its own, and its mail with it. If you are of another project, this is not for you."}
         append_message(name, letter, digest(f"{new} {name}"))
     with on_bus(new):
         for urgent, joined in (False, False), (True, False), (False, True):
