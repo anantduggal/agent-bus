@@ -39,6 +39,12 @@ main() {
   chmod 755 "$new"
   mv "$new" "$to"
   trap - EXIT
+  turn=$dir/agent-turn # the same file under a second name
+  if { [ -e "$turn" ] || [ -L "$turn" ]; } && ! is_agent_bus "$turn" 2>/dev/null; then
+    echo "agent-turn was left out: $turn is some other program."
+  else
+    ln -sf agent-bus "$turn"
+  fi
 
   echo "Installed $to"
   found=$(command -v agent-bus || true)

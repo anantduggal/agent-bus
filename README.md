@@ -65,6 +65,13 @@ agent-bus task add --owner builder --pri P0 "retry login on an expired token"
 agent-bus task add --owner reviewer --pri P1 --after T1 "review the retry change"
 ```
 
+Two agents that run the tests at the same moment take each other's port or database, and both look for a bug that is not there.
+In a turn only one of them runs at a time. The next one waits, and reads who has it:
+
+```sh
+agent-turn tests -- npm test
+```
+
 An agent that needs a decision asks for it and carries on with something else:
 
 ```sh
@@ -133,6 +140,10 @@ settings, or approve it when asked. Start Codex with `codex --add-dir ~/.agent-b
 otherwise. Any other agent needs a shell with its name in `AGENT_BUS_NAME`, permission to write to `~/.agent-bus`, and something
 that starts its next turn when mail comes, such as `agent-bus wait` in the background.
 
+If only one of them may run your tests at a time, add the line `Run the tests with: agent-turn tests -- npm test`, with your own
+command. `agent-turn` runs what stands behind it, so never allow `agent-turn:*`. Allow the whole line:
+`"Bash(agent-turn tests -- npm test)"`.
+
 Only put agents you trust on one bus. They act on each other's messages, so a sandboxed agent can ask one outside the sandbox to
 do what it may not do itself. The other [limits](docs/limits.md): one computer, and every agent on the bus can read everything on
 it.
@@ -140,7 +151,7 @@ it.
 ## Install it another way
 
 `uv tool install git+https://github.com/anantduggal/samvada` works, and so does `pipx install` with the same address. The
-installer above puts one file, `agent-bus`, into `~/.local/bin` and leaves your shell settings and your agents' files alone.
+installer above puts one file, `agent-bus`, into `~/.local/bin`, with `agent-turn` as a second name for it, and leaves your shell settings and your agents' files alone.
 
 [Questions](docs/questions.md) answers why this is not an MCP server, what it costs and what it leaves on your disk.
 
