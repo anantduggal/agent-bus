@@ -2,6 +2,7 @@
 import fcntl
 import json
 import re
+import shlex
 import subprocess
 
 from harness import agent
@@ -91,6 +92,29 @@ class TwoProjects(Projects):
                 out, err = shop.run(*command)
                 self.assertRegex(err, r'(?s)^shop has no codex yet.*join codex --here.*Only if your user wants .* send --to codex@blog')
                 self.assertEqual((out, self.threads()), ("", []))
+
+    def test_each_command_that_is_shown_runs_as_it_stands(self):
+        """An agent copies the line it reads. With several other projects each has a line of its own, and it reaches that project alone."""
+        def shown(said):
+            return [shlex.split(line) for line in re.findall(r"(?m)(?:^|[:?] )\S+/agent-bus ((?:send|join) .+)$", said)]
+
+        blog, lab = self.claude(1, self.blog, "rob"), self.claude(2, self.folder("code/lab"), "rob")
+        shop = self.claude(3, self.shop)
+        with self.subTest("send"):
+            sends = shown(shop.run("send", "--to", "rob", "hello")[1])
+            for command in sends:
+                shop.run(*command)
+            self.assertEqual((len(sends), len(blog.got), len(lab.got)), (2, 1, 1))
+        for word, places in (("typed at home", ("blog", "lab", "shop")), ("the first one in a project", ("blog", "lab"))):
+            with self.subTest(word):
+                for n, place in enumerate(places):
+                    if word == "typed at home":
+                        name, folder = f"bot{n}", self.home
+                        self.typed(*shown(self.typed("join", name, cwd=folder, code=1))[n], cwd=folder)
+                    else:
+                        name, window = f"new{n}", Window(self, 4 + n, str(self.folder(f"notes{n}")))
+                        window.run(*shown(window.run("join", name, "--here")[0])[n])
+                    self.assertRegex(self.ok("who", cwd=self.home / "code" / place), rf"(?m)^{name} ")
 
     def test_writing_to_another_project_on_purpose(self):
         blog, blogs = self.pair(1, self.blog)
@@ -255,7 +279,7 @@ class TwoProjects(Projects):
         for name in ("bot", "mailer"):
             self.assertIn("run the import", self.typed("read", "--me", name, cwd=self.home))
         self.claude(3, self.blog)
-        self.assertRegex(self.typed("join", "third", cwd=self.home, code=1), "join third --bus blog or --bus shop")
+        self.assertRegex(self.typed("join", "third", cwd=self.home, code=1), r"join third --bus blog\n\S+ join third --bus shop\n")
         self.claude(2, self.home)  # a chat that is opened there is at work there
 
     def test_a_project_under_a_new_name(self):
@@ -298,7 +322,7 @@ class TwoProjects(Projects):
         for n, folder in enumerate(("work/app", "home/app"), 1):
             self.codex(n, self.folder(folder))
         shop = self.claude(3, self.shop)
-        self.assertRegex(shop.run("send", "--to", "codex", "hello")[1], "codex@home/app or codex@work/app")
+        self.assertRegex(shop.run("send", "--to", "codex", "hello")[1], r' send --to codex@home/app "\.\.\."\n\S+ send --to codex@work/app "')
         self.assertRegex(shop.run("send", "--to", "codex@app", "hello")[1], "codex@home/app or codex@work/app")
         self.assertEqual(self.threads(), [])
         shop.run("send", "--to", "codex@work/app", "hello")

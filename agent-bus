@@ -622,7 +622,7 @@ def cmd_join(args) -> None:
             print(f"Also on this computer: {', '.join(f'{place} ({names})' for place, (names, _) in others.items())}. They keep their own mail and tasks.")
             for place in [place for place, (_, home) in others.items() if not os.path.exists(home)]:
                 print(f"The folder of {place} is gone. Ask your user whether this is {place} under a new name. If so, this brings its mail and tasks: {join} --bus {place}")
-            print(f"Only if your user wants one team of both: {join} --bus {' or --bus '.join(others)}")
+            print(f"Only if your user wants one team of both:{commands(f'{join} --bus', [*others])}")
     if args.leads:
         with local_change("local.json") as local:
             leads = local.setdefault("orchestrators", {})
@@ -5377,19 +5377,25 @@ def address(name: str) -> str:
     return addresses(name).get(ROOT, name)
 
 
+def commands(start: str, choices: list[str], end: str = "") -> str:
+    """Behind a sentence: the command for each choice. Several stand in lines of their own, for an agent runs what it is shown, as it stands."""
+    rows = [f"{start} {choice}{end}" for choice in choices]
+    return " " + rows[0] if len(rows) == 1 else "".join(f"\n{row}" for row in rows)
+
+
 def only_elsewhere(name: str) -> None:
     """End here if this name is another project's. An agent runs what it is shown, so first it reads what is missing here."""
     if one_bus():
         return
     if "@" in name:
         sys.exit(f"mail, tasks and questions stay in their project. To write to another one: {this_command()} send --to {name} \"...\"")
-    if there := " or ".join(sorted(whole for root, whole in addresses(name).items() if root != ROOT)):
+    if there := sorted(whole for root, whole in addresses(name).items() if root != ROOT):
         home = bus_home()
         what = f'Ask your user to open it{f" in {home}" if home else ""} and to paste there: Run "{this_command()} join {name} --here"'
         if not any(name in agents for agents in buses().values()):
             what = "Another project has a group of that name."
-        sys.exit(f"{bus_name()} has no {name} yet, so nothing was done. {what}\n"
-                 f"Only if your user wants you to write to another project: {this_command()} send --to {there}")
+        ways = commands(f"{this_command()} send --to", there, ' "..."')
+        sys.exit(f"{bus_name()} has no {name} yet, so nothing was done. {what}\nOnly if your user wants you to write to another project:{ways}")
 
 
 def free_pane(pane: str) -> None:
@@ -5450,8 +5456,9 @@ def run_in_project(args) -> None:
     if joining or args.run is cmd_init:
         if not root and found and not (claude or codex) and is_nobodys(args.folder):  # typed at home: with one project it is that one's
             if len(found) > 1:
-                sys.exit(f"{args.folder} is no project. Nothing was changed. " + (f"Whose is {args.name}? {this_command()} join {shlex.quote(args.name)} --bus "
-                         f"{' or --bus '.join(sorted(neighbours()))}" if joining else "Run this in the folder of yours"))
+                sys.exit(f"{args.folder} is no project. Nothing was changed. " + (
+                    f"Whose is {args.name}?" + commands(f"{this_command()} join {shlex.quote(args.name)} --bus", sorted(neighbours()))
+                    if joining else "Run this in the folder of yours"))
             root = next(iter(found))
         _, args.project, mark = project_of(args.folder)
         return at_bus(root or HOME_BUS / f"@{path_end(args.project, 1)[:40]}-{mark}", run_here, args)

@@ -48,6 +48,7 @@ MUTANTS = [
     ('projects: a link in the bus folder', 'top = HOME_BUS if ROOT.parent == HOME_BUS and PROJECT_BUS.fullmatch(ROOT.name) else ROOT', 'top = ROOT', ['test_a_link_in_the_bus_folder_leads_nowhere']),
     ('projects: a pane that another one had', '            free_pane(agent["pane"])\n', '            pass\n', ['test_a_pane_that_another_project_had']),
     ("projects: a name is one's own project's", '            only_elsewhere(token)\n', '', ['test_a_name_that_only_the_other_project_has']),
+    ('projects: each command by itself', '"".join(f"\\n{row}" for row in rows)', '" " + " or ".join(rows)', ['test_each_command_that_is_shown_runs_as_it_stands']),
     ('projects: an owner, too', '        only_elsewhere(name)\n        sys.exit(f"unknown agent', '        sys.exit(f"unknown agent', ['test_a_name_that_only_the_other_project_has']),
     ('projects: a question stays', '    if "@" in name:\n        sys.exit(f"mail, tasks', '    if False:\n        sys.exit(f"mail, tasks', ['test_writing_to_another_project_on_purpose']),
     ('projects: the answer finds back', 'signs = address(sender) if there and sender != PERSON else sender', 'signs = sender', ['test_writing_to_another_project_on_purpose']),
