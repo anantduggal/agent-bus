@@ -479,14 +479,12 @@ class BusOfToday(Projects):
         self.assertRegex(blog.run("read", "--me", "bot")[1], "blog has no bot yet")
 
     def test_with_several_projects(self):
-        """Nobody knows whether they work together or got mixed. For them it stays as it is, and a new one begins its own."""
+        """Nobody knows whether they work together or got mixed, see test_mixed_projects.py. A new one begins its own."""
         lead, builder = Window(self, 1, str(self.shop)), Window(self, 2, str(self.blog))
         for window in (lead, builder):
             window.says("hello")
         self.today("lead", "builder")
         self.noted(here={"lead": sid(1), "builder": sid(2)}, process={name: [sid(n), w.process.pid, STARTED] for n, name, w in ((1, "lead", lead), (2, "builder", builder))})
-        builder.run("send", "--to", "lead", "hello")
-        self.assertEqual(len(lead.got), 1)
         self.assertIn("lead is taken", builder.run("join", "lead", "--here")[1])
         lead.close()
         self.assertIn("lead is taken: it belongs to shop", builder.run("join", "lead", "--here")[1])

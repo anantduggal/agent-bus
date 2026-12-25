@@ -5,6 +5,8 @@
 | `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
 | `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session, and later [the one that follows it](delivery.md#closing-and-opening-again) in that folder |
 | `join NAME --here --bus blog` | work with the agents of the project `blog`, on their bus; for a project that has no other agents yet |
+| `join NAME --here --take` | the name comes along from the window that has it, with its mail and tasks; that window is told |
+| `join NAME --here --bus own` | [several projects on one bus from before](#several-projects-on-one-bus-from-before): this one gets its own; `--bus shared`: they are one team |
 | `join none --here` | this chat has no name, and gets none by itself |
 | `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`). A name means your own project's agent; `codex@blog` is the one of the project `blog`, `team@blog` its group |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks. An agent that names another one sees that mail, and it stays unread there |
@@ -35,5 +37,17 @@ belongs to no project, `who`, `board` and `now` show each project, and a name is
 lists the addresses and does nothing. Your home folder is no project, unless a chat was opened in it. A project keeps its bus when its
 folder gets another name: by the `origin` of its repository, or else the join asks you. What is sent to `you` is shown in every folder.
 `AGENT_BUS_ROOT` puts everything on one bus, in the folder that it names.
+
+## Several projects on one bus from before
+
+Before each project had its own bus, all agents of a computer shared one. If yours come from two projects, nobody but you knows whether
+they work together, so the agents ask you: when one writes to a name of the other project, when a name is taken, and below `board`,
+`task list` and `who`. Until you have said it, a name, a group and `all` mean one's own project there, and nothing else is sent;
+`send --to codex@blog` still writes across on purpose. You say it once, through any agent of the project:
+
+- `join NAME --here --bus own`: this project gets a bus of its own. Its agents go there with their mail and tasks. An unread message, a
+  task or a question under a name that both projects use goes with whoever wrote it. What you or a script wrote stays where it is, and
+  the command lists it. An open `wait` ends, and `read` says to start it again.
+- `join NAME --here --bus shared`: they are one team, as before, and nobody asks again.
 
 [Back to the front page](../README.md)
