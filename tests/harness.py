@@ -56,19 +56,20 @@ def plant_mail(root, name, senders, text="hi"):
 
 @functools.cache
 def statements(path):
-    return [s for s in ast.walk(ast.parse(Path(path).read_text())) if isinstance(s, ast.Expr)]
+    return [s for s in ast.walk(ast.parse(Path(path).read_text())) if isinstance(s, (ast.Expr, ast.Return))]
 
 
 def thrown_away(frame):
-    """Whether the statement that ran agent-bus does so for its own sake: the result goes nowhere."""
-    helpers = "run_bus", "run", "by"
-    while frame.f_code.co_name in helpers:
-        frame = frame.f_back
-    for s in statements(frame.f_code.co_filename):
-        if s.lineno <= frame.f_lineno <= s.end_lineno:
-            calls = [s.value.body, s.value.orelse] if isinstance(s.value, ast.IfExp) else [s.value]
-            if any(isinstance(call, ast.Call) and getattr(call.func, "attr", "") in helpers for call in calls):
-                return True
+    """Whether the result of this command goes nowhere: the test ran it for its own sake, perhaps through functions that hand it on."""
+    came_from = {"run_bus"}
+    while frame:
+        here = [s for s in statements(frame.f_code.co_filename) if s.lineno <= frame.f_lineno <= s.end_lineno]
+        name = frame.f_code.co_name
+        if name in ("run", "by") or any(isinstance(s, ast.Return) for s in here):  # these two return it one line later
+            came_from, frame = {name}, frame.f_back
+            continue
+        calls = [call for s in here for call in ([s.value.body, s.value.orelse] if isinstance(s.value, ast.IfExp) else [s.value])]
+        return any(isinstance(call, ast.Call) and getattr(call.func, "attr", "") in {"run_bus", "run", "by", *came_from} for call in calls)
     return False
 
 

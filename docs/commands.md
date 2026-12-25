@@ -13,6 +13,7 @@
 | `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
 | `peek --me NAME` | count new messages without marking them |
 | `task add`, `task update`, `task show`, `task list` | the shared task list; a new task tells its owner, a finished or blocked one tells whoever added it |
+| `task add --pri P0`, `task update T4 --pri P4` | from `P000`, before everything else, over `P00`, `P0`, `P1`, `P2` and `P3` to `P4`, after everything else: an agent begins it when it has nothing else to do. Whoever gets a task with `P000` or `P00` hears of it as urgent mail |
 | `task add --after T4`, `task update T9 --after T4` | a task that waits: it opens by itself when T4 is done, and its owner is told; if T4 is blocked or dropped, the owner hears that too |
 | `task update T9 --with T4`, `task update T9 --with none` | the two tasks are one problem: their owners are told about each other, and hear when the other's task changes; `none` takes T9 out again |
 | `task add --files shop/src/cart.py`, `task update T4 --files none` | which files a task holds while it is open; `none` lets go of them |

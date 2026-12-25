@@ -345,7 +345,7 @@ class NameBack(Shop):
                             ["task", "add", "--owner", "helper", "--pri", "P1", "cure it"], ["task", "update", task, "--status", "done"]):
                 with self.subTest(sender=sender, command=command):
                     before = len(self.inbox("helper"))
-                    self.run_bus(*command, env={"CLAUDE_CODE_SESSION_ID": sid(1), "AGENT_BUS_NAME": sender}, may_fail=True)
+                    self.run_bus(*command, env={"CLAUDE_CODE_SESSION_ID": sid(1), "AGENT_BUS_NAME": sender}, may_fail=command[0] == "ask")  # it cannot ask itself
                     self.assertEqual(["(ci) " in m["text"] for m in self.inbox("helper")[before:]], [True] * heard)
 
 
