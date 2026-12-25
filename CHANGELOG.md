@@ -2,8 +2,48 @@
 
 Every change since the first public version, newest first, with its pull request or commit.
 
+## The short version
+
+What you can do now, by the day it reached `main`. These are days of changes, not releases. The full list is under
+[Unreleased](#unreleased).
+
+### 25 December 2026
+
+- **One agent at a time runs the tests:** `agent-turn tests -- npm test`. The next one waits and reads who has them.
+  Each agent has to use it, so put it into `CLAUDE.md` and `AGENTS.md`.
+- **Find what was said, however long ago:** `agent-bus find "retry login"`. It looks through messages and tasks,
+  archived ones too, and still works after a `/clear`.
+- **Park a task and be asked again when its time comes:**
+  `agent-bus task update T4 --status parked --until 2w --note "no budget now"`. It leaves the list, and later the lead
+  is reminded to ask you: open it, or wait longer? An agent needs your words for both.
+- **Two new priorities:** `P000` comes before everything else, `P4` waits for a quiet hour.
+  `agent-bus task update T4 --pri P000`.
+- **Split two projects that shared one bus.** Their agents ask you once, and `agent-bus join NAME --here --bus own`
+  gives a project its own bus.
+
+### 24 December 2026
+
+- **Each project has its own agents, mail and tasks**, even when the names are the same. To write to another project on
+  purpose: `agent-bus send --to codex@blog "how do you log in?"`.
+- **Close your Claude Code and Codex windows, open them again in the same folder, and each agent has its name back** and
+  wakes for mail. You paste nothing.
+- **`agent-bus send --urgent` reaches Claude Code during most long commands**, in a Herdr pane. Behind a commit or a
+  push it often waits.
+- **Codex can hear of mail during a long command too**, with optional hooks. `agent-bus codex-hooks` shows them before
+  you install them.
+- **An agent that mistypes a name no longer takes another agent's mail.** It stays unread for the agent it was sent to.
+
+### 23 December 2026
+
+- **See who is working and whose window is closed, without Herdr:** `agent-bus who` and `agent-bus now`.
+- **Work does not stay with an agent that has stopped answering.** `agent-bus ping --to team --watch 60 &`, left
+  running, reminds it, then gives its tasks and unread mail to the lead you named: `agent-bus join lead --leads team`.
+- **A Codex chat that is working sees new mail at its next step**, on the shared Codex server.
+- **Leave something for later without ringing anybody:** `agent-bus send --no-bell` and `agent-bus task add --no-bell`.
+
 ## Unreleased
 
+- This page begins with a short version now: what you can do with each day's changes, in a few lines. The full list stays below.
 - Only one agent at a time runs the tests. Two that start them at the same moment take each other's port or database, and both look for a bug that is not there. `agent-turn tests -- npm test` runs the command when nobody else in this project has the turn `tests`. The next one waits and reads who has it, and `join` tells a new agent of the last turns that the project has had. Of a command only the name of its program is kept or shown. It works for any command, with any name, and without having joined. It is a command of its own: whoever allows `agent-bus` for good allows no other command with it. After an update with the installer it is there; whoever copied the file by hand adds a link: `ln -s agent-bus agent-turn`.
 - An agent that goes to another project (`join NAME --here --bus OTHER`) still finds what was said before. `find` had shown nothing any more of the letters and tasks of its old project, neither to the agent nor to you. Now it looks there, too, and shows them as `codex@shop#12` and `T3@shop`; `task show T3@shop` prints the whole task. Whoever leads the new project does not see them, and what somebody else with the same name writes there later is left out. An agent that moved before this version has no note of where it came from.
 - One damaged line no longer stops an agent from reading its mail. When a command was stopped while it wrote a letter (a full disk, a crash), or somebody changed an inbox by hand, `read`, `wait`, `peek`, `who` and `graph` ended in an error from then on, for all later letters, too, and whoever leads the group saw no new letter of that agent. Now `read` names the line once and goes on, the next letter begins a line of its own, and `find` shows all that can be read, also a letter that another program wrote with its time in another form.

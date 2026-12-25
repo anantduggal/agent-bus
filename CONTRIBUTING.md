@@ -30,7 +30,10 @@ export AGENT_BUS_ROOT=$(mktemp -d)
 
 - **A test that fails without it.** `tests/run.py --mutants` removes the safety conditions one at a time and checks that
   a test notices each one. If you add a condition that stops a bell or a reminder, add it to that list.
-- **Its own line in the changelog.** One plain sentence at the top of `CHANGELOG.md`: what somebody who uses agent-bus notices.
+- **Its own line in the changelog.** One plain sentence at the top of "Unreleased" in `CHANGELOG.md`: what somebody who uses
+  agent-bus notices. Above it stands the short version. A line gets in there by hand alone, and only for what a user would tell
+  somebody else: something they can do now, or that is much faster, with its command. Most changes have none. It stands under
+  the day on which the change comes to `main`, at most five a day.
 - **Python 3.9 and the standard library only.** GitHub runs the tests on Linux for every pull request and
   push to main, and on macOS every night or by hand. Both workflows test the same Python versions and
   check that the installed command works.
