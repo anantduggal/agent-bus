@@ -69,7 +69,7 @@ class Commands(Bus):
         self.assertEqual(self.run_bus("task", "show", "T9").stderr, "no task T9; see agent-bus task list --all\n")
         self.ok("send", "--to", "b", "--from", "a", "--no-bell", "x")
         self.assertEqual(self.ok("who"), "a                pane=w1:p1    bell_s=600 urgent_s=60 unread=0 tasks=2\n"
-                         "b                pane=w1:p2    bell_s=600 urgent_s=60 unread=3 tasks=1\n"
+                         "b                pane=w1:p2    bell_s=600 urgent_s=60 unread=4 tasks=1\n"
                          "boss             pane=none     bell_s=600 urgent_s=60 unread=0 tasks=0\ngroup g: a, b\n")
 
     def test_a_new_task_goes_to_its_owner(self):

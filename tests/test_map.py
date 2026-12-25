@@ -347,7 +347,7 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
         self.update("T1", "--with", "T2")
         self.news()
         self.update("T1", "--owner", "c", "--with", "none")
-        self.assertEqual(self.news(), {"b": ["task T1 open, now with c. No longer one problem with your T2: T1"],
+        self.assertEqual(self.news(), {"a": ["task T1 is now with c, not with you any more"], "b": ["task T1 open, now with c. No longer one problem with your T2: T1"],
                                        "c": ["task T1 is now yours, see agent-bus task show T1"]}, "c never heard of the link")
 
     def test_a_planted_name_is_no_command(self):

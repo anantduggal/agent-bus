@@ -284,7 +284,7 @@ class Follow(Events):
         self.follow("a", "T1")
         self.news()
         self.update("T1", "--status", "done", by="b")
-        self.assertEqual(self.news(), {"a": ["task T1 done. Open now: your T2"]})
+        self.assertEqual(self.news(), {"a": ["task T1 done. Open now: your T2"], "lead": ["task T1 done"]})
 
     def test_ten_changes_ring_once_now_and_once_later(self):
         self.add("lead")

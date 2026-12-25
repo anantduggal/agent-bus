@@ -52,6 +52,7 @@ class Parked(Projects):
         self.assertRegex(self.lead.run("task", "list", "--parked")[0], r"^ +T1 P1 +builder +parked +pay by invoice  until 20\d\d-\d\d-\d\d \d\d:\d\d  \| .*no customer asks for it.*\n$")
         self.assertRegex(self.lead.run("task", "show", "T1")[0], "lead: open -> parked until .*; no customer asks for it; the user: 'Please park the invoices until spring. Thanks!'")  # the sentence, not what the agent took out of it
         self.assertRegex(self.update("--owner", "lead")[0], "^updated +T1 P1 +lead +parked ")  # no way out, so it needs no word
+        self.assertRegex(self.builder.run("read")[0], "(?m): task T1 is now with lead, not with you any more$")
 
     def test_only_by_the_users_own_words(self):
         ways = [("--status", to) for to in ("open", "doing", "blocked", "done", "dropped")]
