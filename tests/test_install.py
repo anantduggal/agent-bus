@@ -38,6 +38,16 @@ class Install(unittest.TestCase):
             self.assertEqual(script.readline().rstrip(), "#!/usr/bin/env python3")
             self.assertEqual(script.readline().rstrip(), "# License: MIT + NO CLAUDE https://github.com/anantduggal/samvada/blob/main/LICENSE")
 
+    def test_the_second_name(self):
+        turn = self.home / ".local/bin/agent-turn"
+        for _ in range(2):
+            self.assertNotIn("left out", self.install())
+            self.assertEqual(self.sh(f"'{turn}' tests -- echo mine").stdout, "mine\n")
+        turn.unlink()
+        turn.write_text("theirs")
+        self.assertIn(f"agent-turn was left out: {turn} is some other program.", self.install())
+        self.assertEqual(turn.read_text(), "theirs")
+
     def test_the_line_to_paste_works_now_and_in_every_new_terminal(self):
         for shell, there, files in (("/bin/zsh", "", {".zshrc"}), ("/bin/bash", "", {".bashrc", ".bash_profile"}),
                                     ("/bin/bash", ".profile", {".bashrc", ".profile"}), ("/bin/bash", ".bash_login", {".bashrc", ".bash_login"})):

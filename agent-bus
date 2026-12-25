@@ -86,6 +86,11 @@ See the work
   agent-bus graph [--since HOURS] [--group G] [--mermaid]
         who messages whom (count, last topic) and each agent's tasks by state; default: the last 24 h
 
+Only one at a time
+  agent-turn NAME -- COMMAND                      a command of its own, beside agent-bus: runs COMMAND when nobody else in this project has
+        the turn NAME, such as `agent-turn tests -- npm test`. The next one waits, and reads who has it at once and then every
+        minute. The turn is over when the command has ended, however it ends. Output, input and exit code are as without it
+
 Keep the work moving
   agent-bus ping --to NAME|GROUP [--dry-run] [--watch SECS]
         remind each idle agent of its MAIN task; --dry-run prints each decision and its reason, and sends nothing.
@@ -180,11 +185,13 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import shlex
 import secrets
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -718,6 +725,8 @@ def cmd_join(args) -> None:
              "nothing is put into its session, because a person chats there" if quiet and registered(name) else
              "bells are put into its session" if registered(name) else "no pane, so no bells")
     print(f"{name} {'joined' if new else 'is updated'}: {bells}")
+    if turns := turns_known(args.folder or folder_of_chat("", "")):
+        print("only one agent at a time does these in this project:", *turns, sep="\n  ")
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
 
 
@@ -6565,6 +6574,255 @@ def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, obje
     return found
 
 
+# ---- one at a time ---------------------------------------------------------------------------------------------------
+
+TURN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+TURN_SIGNALS = signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT
+TURN_USAGE = """agent-turn NAME -- COMMAND     runs it when nobody else in this project has the turn NAME, and waits until then
+  agent-turn tests -- npm test
+NAME is what only one may do at a time, such as tests, deploy or test:e2e: letters, digits and . _ : - in it.
+The output of COMMAND, its input and how it ends are as without agent-turn."""
+
+
+def turn(args: list[str]) -> None:
+    """agent-turn. A command of its own, for users allow agent-bus for good: that one must never run what it is given.
+    The turn is the lock of a file."""
+    if args in (["-h"], ["--help"]):
+        print(TURN_USAGE)
+        return
+    if len(args) < 3 or args[1] != "--" or not TURN_NAME.fullmatch(args[0]):
+        sys.exit(TURN_USAGE)
+    name, command = args[0].lower(), args[2:]  # on a Mac Tests and tests would be the same file
+    while (fd := os.open(os.devnull, os.O_RDWR)) < 3:  # whoever starts us may have closed one of these three: no file of ours gets its place
+        pass
+    os.close(fd)
+
+    def stop(number: int, _) -> None:
+        raise KeyboardInterrupt(number)  # who asks for a name takes a SystemExit for "none is known"
+
+    if not shutil.which(command[0]):  # it takes no turn, and nothing is noted: a line that is typed wrongly can have a password in this place
+        sys.exit(not_started(command[0], errno.EACCES if "/" in command[0] and os.path.exists(command[0]) else errno.ENOENT))
+    on_signals(stop)
+    try:
+        inside = dict(json.loads(os.environ.get("AGENT_TURN") or "{}"))  # the turns around this command, and which run of each it is
+        path = turns_of(os.path.realpath(os.getcwd())) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock, run, who = open_file(path.with_name(f"{name}.lock"), "a"), secrets.token_hex(6), who_runs()
+        ours = take_turn(lock, path, inside)
+        if ours:
+            ended = {"program": Path(command[0]).name}  # never a word behind it: that can be a password, and `join` shows this to every new agent
+            note_turn(path, {**ended, "run": run, "who": who, "since": time.time()})
+            keeper = keep_turn(path, ended)
+    except NO_ANSWER as e:
+        sys.exit(f"nothing was run: {plain(e)}")
+    except KeyboardInterrupt as e:
+        end_as(-e.args[0])
+    if not ours:
+        end_as(run_command(command))
+    try:
+        code = run_command(command, keeper, AGENT_TURN=json.dumps({**inside, turn_key(path): run}))
+    except KeyboardInterrupt as e:  # it has not begun
+        code = -e.args[0]
+    finally:
+        end_run(path, ended)
+        with contextlib.suppress(OSError):  # somebody may have killed it
+            os.write(keeper, b"end\n")
+        fcntl.flock(lock, fcntl.LOCK_UN)  # also for the keeper
+    end_as(code)
+
+
+def on_signals(what) -> None:
+    for number in TURN_SIGNALS:
+        if signal.getsignal(number) != signal.SIG_IGN:  # as with nohup
+            signal.signal(number, what)
+
+
+def turns_of(folder: str) -> Path:
+    """Where the turns of this folder's project lie. Its worktrees and clones share them, and nobody has to have joined. Without git it is one
+    project with the folder above in which somebody has."""
+    _, main, mark = project_of(folder)
+    if main == folder and not os.path.exists(os.path.join(main, ".git")):
+        bus = bus_of(folder, buses())
+        mark = bus.name[-12:] if bus and PROJECT_BUS.fullmatch(bus.name) else mark
+    return (ROOT if one_bus() else HOME_BUS) / "@turns" / mark
+
+
+def turn_key(path: Path) -> str:
+    return f"{path.parent.name}/{path.name}"
+
+
+def note_turn(path: Path, note: dict) -> None:
+    replace_file(path.with_name(f"{path.name}.json"), json.dumps(note, ensure_ascii=False) + "\n")
+
+
+def end_run(path: Path, ended: dict) -> None:
+    """Said before the lock is let go: what this run has left in the background has that turn no more, also while the next one has not noted itself yet."""
+    with contextlib.suppress(OSError):
+        note_turn(path, ended)
+
+
+def read_turns(path: Path) -> dict:
+    """The lock says whose turn it is. What is damaged here takes it from nobody."""
+    with contextlib.suppress(Damaged, RecursionError):
+        if isinstance(found := read_json(path, {}), dict):
+            return found
+    return {}
+
+
+def turn_note(path: Path) -> dict:
+    return read_turns(path.with_name(f"{path.name}.json"))
+
+
+def who_runs() -> str:
+    """For the others to read who has the turn: nothing depends on it."""
+    claude, codex = sessions_here()
+    with contextlib.suppress(*NO_ANSWER, SystemExit):
+        names = [os.environ.get("AGENT_BUS_NAME", ""), *(name for bus in buses() for name in sorted(at_bus(bus, names_of_chat, claude, codex)))]
+        if any(names):
+            return next(filter(None, names))
+    return "Claude Code" if claude else "Codex" if codex else "somebody"
+
+
+def take_turn(lock, path: Path, inside: dict) -> bool:
+    """Wait until it is ours. False where it is already: this command runs inside that very run. Whoever was started in a run that has ended
+    since waits like everybody."""
+    def free() -> bool:
+        with contextlib.suppress(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        return False
+
+    if free():
+        return True
+    if turn_note(path).get("run", "") == inside.get(turn_key(path)):
+        return False
+    with noted_wait(path, inside):
+        told = -math.inf
+        while time.sleep(0.2) or not free():
+            if time.monotonic() - told >= 60:
+                told, has = time.monotonic(), turn_note(path)
+                said = f" since {age(time.time() - has['since'])} ({has['program']})" if "since" in has else ""
+                print(f"{has.get('who', 'somebody')} has {path.name}{said}. This goes on when that has ended", file=sys.stderr)
+    return True
+
+
+@contextlib.contextmanager
+def noted_wait(path: Path, inside: dict):
+    """While a command inside of one turn waits for another one, that is noted for all. So the one that would close a circle is refused, and
+    the others get their turn."""
+    if not inside:
+        yield
+        return
+    turns, me = path.parent.parent, secrets.token_hex(6)
+
+    def run_of(key: str) -> str:
+        return turn_note(turns / key).get("run", "")
+
+    def change(what) -> None:
+        with locked(turns / "waits.lock"):
+            waits = read_turns(turns / "waits.json")
+            what(waits)
+            replace_file(turns / "waits.json", json.dumps({who: its for who, its in waits.items() if any(run_of(key) == run for key, run in its["inside"].items())}))
+
+    def begin(waits: dict) -> None:
+        ask, seen = [turn_key(path)], set()
+        while ask:
+            if (run := run_of(key := ask.pop())) in inside.values():
+                sys.exit(f"nothing was run: whoever has {path.name} waits for {key.partition('/')[2]}, which this command is inside of. "
+                         "Neither would ever end. Take one name for both, or always the same one first")
+            if key not in seen:
+                seen.add(key)
+                ask += [its["for"] for its in waits.values() if run in its["inside"].values()]
+        waits[me] = {"for": turn_key(path), "inside": inside}
+
+    change(begin)
+    try:
+        yield
+    finally:
+        change(lambda waits: waits.pop(me, None))
+
+
+def keep_turn(path: Path, ended: dict) -> int:
+    """When only agent-turn is killed, its command goes on, and the turn must stay with it. So a process that no signal to the others reaches
+    has the lock, too, until the command has ended. Returns where to write which process that is."""
+    read, write = os.pipe()
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, TURN_SIGNALS)  # the keeper gets none, for `pkill -f "npm test"` finds it by its name
+    if child := os.fork():
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        os.close(read)
+        os.waitpid(child, 0)
+        return write
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        os.close(write)
+        nothing, said = os.open(os.devnull, os.O_RDWR), b""
+        for fd in range(3):  # or whoever reads what the command prints would wait for this process
+            os.dup2(nothing, fd)
+        while more := os.read(read, 99):  # until agent-turn has ended
+            said += more
+        if (last := said.split()[-1:]) and last != [b"end"]:  # killed; a script without its first line has begun twice
+            while not is_gone(int(last[0])):
+                time.sleep(0.2)
+            end_run(path, ended)
+    finally:
+        os._exit(0)
+
+
+def run_command(command: list[str], keeper: int | None = None, **env) -> int:
+    """It gets the terminal and all that is open as they are. A signal that only agent-turn gets is passed on, and this returns when the command has
+    ended: its exit code, or the number of its signal below 0."""
+    child, early = None, []
+
+    def pass_on(number: int, _) -> None:
+        if number in (signal.SIGINT, signal.SIGQUIT) and has_terminal():
+            return  # Ctrl-C has reached the command by itself, and twice means something else to many
+        child.send_signal(number) if child else early.append(number)
+
+    on_signals(pass_on)
+    try:
+        child = subprocess.Popen(command, env={**os.environ, **env}, close_fds=False,  # make -j and bash's <(...) hand something open down
+                                 preexec_fn=lambda: keeper and os.write(keeper, b"%d\n" % os.getpid()))
+    except OSError as e:
+        if e.errno == errno.ENOEXEC and command[0] != "/bin/sh":  # a script without its first line: a shell runs it so
+            return run_command(["/bin/sh", shutil.which(command[0]) or command[0], *command[1:]], keeper, **env)
+        return not_started(command[0], e.errno)
+    for number in early:
+        child.send_signal(number)
+    return child.wait()
+
+
+def not_started(program: str, why: int) -> int:
+    """As a shell says it."""
+    print(f"agent-turn: {program}: {os.strerror(why)}", file=sys.stderr)
+    return 127 if why == errno.ENOENT else 126
+
+
+def end_as(code: int) -> None:
+    """As the command has ended. After Ctrl-C a shell stops its script only when it sees that signal, and not for an exit code."""
+    if -code in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code if code >= 0 else 128 - code)
+
+
+def has_terminal() -> bool:
+    try:
+        os.close(os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY))
+        return True
+    except OSError:
+        return False
+
+
+def turns_known(folder: str) -> list[str]:
+    """The last turns that somebody has had in this project: whoever is new there should take them, too."""
+    with contextlib.suppress(*NO_ANSWER):
+        notes = sorted(turns_of(folder).glob("*.json"), key=lambda note: -note.stat().st_mtime)
+        return [f"{note.stem} ({turn_note(note.with_suffix('')).get('program', '')}): when you need it, agent-turn {note.stem} -- your command" for note in notes[:5]]
+    return []
+
+
 # ---- command line ----------------------------------------------------------------------------------------------------
 
 GUIDE = """agent-bus: the main stop for work. See who is doing what, message them, look inside them, keep them moving.
@@ -6593,6 +6851,7 @@ WHICH COMMAND
   give someone work                       task add --owner NAME --pri P0 --from <you> "title"
   start something when T4 is done         task add --owner NAME --pri P0 --after T4 --from <you> "title"
   what was said or agreed, also long ago? find "retry login"  (your letters, sent ones too, and all tasks)
+  run what only one may run at a time?    agent-turn tests -- npm test   (a command of its own; the next one waits)
   hear when a task or topic changes       subscribe T4 --me <you>   (or topic:NAME, path:REPO/FOLDER)
   remind idle agents of their main task   ping --to NAME|GROUP --watch 60   (keep it running; --dry-run shows what it would do)
 
@@ -6835,4 +7094,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    turn(sys.argv[1:]) if Path(sys.argv[0]).name == "agent-turn" else main()

@@ -29,3 +29,4 @@ bypass-selection = true
 
 [tool.hatch.build.targets.wheel.shared-scripts]
 "agent-bus" = "agent-bus"
+"agent-turn" = "agent-turn" # a link to it
