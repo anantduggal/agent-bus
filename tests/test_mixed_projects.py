@@ -327,6 +327,58 @@ class MixedProjects(Projects):
         self.assertRegex(self.ok("question", cwd=self.shop), "Q1 codex -> builder")
         self.assertRegex(said, "so they stay with the one who has them: .*letter of boss: from home; letter of robot: from a script; letter of visitor: from a third\n")
 
+    def test_a_project_whose_folder_was_renamed(self):
+        """What it wrote before does not count as blog's because one of its own agents was not opened again and is still noted in the old folder.
+        That folder is gone, so it says nothing: what the lead has goes along, and what others have is named."""
+        w = self.before(codex=self.shop, coder=self.shop, builder=self.blog, joined=False)
+        w["builder"].run("join", "builder", "--here", "--bus", "shared")
+        for by, to in ("coder", "coder"), ("codex", "coder"), ("coder", "codex"), ("coder", "builder"):
+            args = "task", "add", "--owner", to, "--pri", "P1", f"{by}s"
+            self.by(w[by], *args) if by == "codex" else w[by].run(*args)
+        self.by(w["codex"], "send", "--to", "coder", "--no-bell", "a letter")
+        there = self.shop.rename(self.shop.with_name("shop2"))
+        new = Window(self, 8, str(there))
+        new.says("hello")
+        new.run("join", "coder", "--here", "--take", "--bus", "shop")
+        said = new.run("join", "coder", "--here", "--bus", "own")[1]
+        self.assertEqual((self.tasks(there), self.tasks(self.blog)), ([("coder", "coders"), ("coder", "codexs")], [("builder", "coders"), ("codex", "coders")]))
+        self.assertIn("a letter", self.letters("coder", there))
+        for name in "builder", "codex":
+            self.assertRegex(said, f"which project wrote these to {name}, so they stay with the one who has them: .*coders")
+
+    def test_a_codex_chat_without_a_log_in_the_folder_of_the_other_project(self):
+        """Nothing says where it was opened: what it writes there is not blog's for that. It stays with who has it, and is named."""
+        w = self.before(codex=self.shop, coder=self.shop, builder=self.blog, joined=False)
+        w["builder"].run("join", "builder", "--here", "--bus", "shared")
+        self.by(w["codex"], "read")
+        next(self.dir.glob(f"home/.codex/sessions/*/*/*/*{w['codex']}.jsonl")).unlink()
+        self.by(w["codex"], "send", "--to", "coder", "--no-bell", "from there", cwd=self.blog)
+        self.by(w["codex"], "send", "--to", "coder", "--no-bell", "from here", cwd=self.shop)
+        rows = [json.loads(line) for line in (self.bus / "coder/inbox.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["text"], "project" in r) for r in rows if r["from"] == "codex"], [("from there", False), ("from here", True)])
+        w["coder"].run("join", "coder", "--here", "--bus", "own")
+        self.assertEqual(self.letters("coder", self.shop)[-2:], ["from there", "from here"])
+
+    def test_a_letter_that_the_pinger_hands_over(self):
+        """An agent does not answer, so its lead gets its mail: the letter still says in which project it was written."""
+        w = self.before({"g": ["codexa"]}, codexa=self.shop, codexboss=self.shop, codexbuilder=self.blog)
+        self.by(w["codexbuilder"], "join", "codexbuilder", "--here", "--bus", "shared")
+        self.assertIn("leads", self.by(w["codexboss"], "join", "codexboss", "--here", "--leads", "g"))
+        self.by(w["codexa"], "join", "codexa", "--here", "--pane", "w1:p1")
+        self.state["agents"] = [agent("codexa", "w1:p1", agent="codex", cwd=str(self.shop), agent_session={"agent": "codex", "kind": "id", "value": w["codexa"]})]
+        (self.dir / "state.json").write_text(json.dumps(self.state))
+        self.by(w["codexbuilder"], "send", "--to", "codexa@shop", "--no-bell", "a letter")
+        with open(next(self.dir.glob(f"home/.codex/sessions/*/*/*/*{w['codexa']}.jsonl")), "a") as log:
+            for row in ({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "5"}}, {"type": "response_item", "payload": {"type": "message", "role": "user"}},
+                        {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "5", "error": {"message": "no", "codex_error_info": "x"}}}):
+                log.write(json.dumps({"timestamp": self.stamp(), **row}) + "\n")
+        for passed in 700, 60, 60:
+            self.later(passed)
+            self.ok("ping", "--to", "codexa", cwd=self.home)
+        first, handed = ([row for row in map(json.loads, (self.bus / name / "inbox.jsonl").read_text().splitlines()) if "a letter" in row["text"]] for name in ("codexa", "codexboss"))
+        self.assertEqual([len(first), len(handed)], [1, 1])
+        self.assertEqual((handed[0]["from"], handed[0].get("project")), ("codexbuilder", first[0]["project"]))
+
     def test_a_name_of_whom_nobody_knows_the_project(self):
         """Its chat has taken another name. It stays, and the command names what lies there and what it wrote to those who went."""
         w = self.before(codex=self.blog, coder=self.shop, claude="")
