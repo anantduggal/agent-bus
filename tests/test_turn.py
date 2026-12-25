@@ -5,13 +5,18 @@ import fcntl
 import json
 import os
 import re
+import runpy
+import select
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from unittest import mock
 
 from harness import Bus
+from test_name_back import sid
 
 PORT = "import socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(); time.sleep(0.6)"  # like tests with a server
 FAST = "import runpy, sys, time; real = time.monotonic; time.monotonic = lambda: real() * 100; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
@@ -108,7 +113,7 @@ class Turn(Bus):
         go.touch()
         self.done(first)
         self.assertEqual(self.done(second), ("mine\n", ""))
-        chat, stranger = (f"019b4e6a-0000-7000-8000-00000000000{n}" for n in (1, 2))
+        chat, stranger = sid(1), sid(2)
         subprocess.run([sys.executable, self.tool, "join", "bob", "--codex", chat], cwd=self.shop, env=self.env, check=True, capture_output=True, timeout=30)
         for env, name in ({"CODEX_THREAD_ID": chat}, "bob"), ({"CODEX_THREAD_ID": stranger}, "Codex"), ({"CLAUDE_CODE_SESSION_ID": stranger}, "Claude Code"), ({}, "somebody"):
             (self.dir / "at-work-tests").unlink()
@@ -132,7 +137,18 @@ class Turn(Bus):
         p = self.python("tests", "import sys; print(sys.stdin.read().upper(), end=''); print('no', file=sys.stderr); sys.exit(3)")
         self.assertEqual((*p.communicate("given", timeout=30), p.returncode), ("GIVEN", "no\n", 3))
         self.done(self.start("tests", "true"))
-        self.done(self.start("tests", "sh", "-c", "kill -9 $$"), 128 + 9)
+        self.done(self.start("tests", "sh", "-c", "kill -9 $$"), -signal.SIGKILL)
+        self.assertEqual(self.done(self.start("tests", "sh", "-c", "yes | head -1")), ("y\n", ""))
+        turn = f"{sys.executable} {self.turn} tests -- true"
+        self.assertEqual(self.done(self.start("a", "sh", "-c", "; ".join([turn] * 5))), ("", ""))  # one after the other: none waits for the one before
+        p = self.start("tests", "sh", "-c", f"echo said; exec >&- 2>&-; while [ ! -e {self.dir}/go ]; do sleep 0.02; done")
+        reader = threading.Thread(target=lambda: said.append(p.stdout.read()), daemon=True)
+        said = []
+        reader.start()
+        reader.join(15)
+        self.assertEqual(said, ["said\n"])  # nobody else has its output open
+        (self.dir / "go").touch()
+        self.assertEqual(p.wait(20), 0)
         (self.shop / "script").write_text("echo $1 without a first line")
         (self.shop / "script").chmod(0o755)
         self.assertEqual(self.done(self.start("tests", "./script", "also"))[0], "also without a first line\n")  # as a shell does it
@@ -158,44 +174,49 @@ class Turn(Bus):
         self.assertNotEqual(r.returncode, 0)  # agent-bus is allowed for good, so it never runs what it is given
         self.assertFalse((self.shop / "x").exists())
 
-    def test_ctrl_c(self):
-        """At a terminal it reaches the command by itself, and once; two of them mean something else to many programs."""
-        count = "import signal, sys, time; n = []; signal.signal(signal.SIGINT, lambda *_: n.append(1)); print('ready', flush=True); time.sleep(0.8); time.sleep(0.4); print(len(n), flush=True); sys.exit(4)"
+    def test_a_signal_comes_once(self):
+        """Whether it goes to all of the group, as Ctrl-C at a terminal does and Codex, or to agent-turn alone: twice means something else to many
+        programs, and never is worse."""
+        count = ("import signal, sys, time; n = []; [signal.signal(s, lambda *_: n.append(1)) for s in (signal.SIGINT, signal.SIGTERM)]; print('ready', flush=True)\n"
+                 "end = time.time() + 0.8\nwhile time.time() < end: time.sleep(0.05)\nprint(len(n), flush=True); sys.exit(4)")
+        for send, number in (os.kill, signal.SIGINT), (os.killpg, signal.SIGINT), (os.kill, signal.SIGTERM), (os.killpg, signal.SIGTERM):
+            p = self.python("tests", count)
+            self.assertEqual(p.stdout.readline(), "ready\n")
+            send(p.pid, number)
+            self.assertEqual(self.done(p, 4)[0], "1\n", (send, number))
+        for send in lambda pid, fd: os.write(fd, b"\x03"), lambda pid, fd: os.kill(pid, signal.SIGINT):
+            pid, fd = self.terminal(sys.executable, self.turn, "tests", "--", sys.executable, "-c", count)
+            self.read_until(fd, "ready")
+            send(pid, fd)
+            self.assertRegex(self.read_until(fd, r"\d\r?\n"), r"(^|\D)1\r?\n")
+            self.assertEqual(os.waitpid(pid, 0)[1] >> 8, 4)
+
+    def terminal(self, *command):
         pid, fd = os.forkpty()
         if not pid:
             os.chdir(self.shop)
-            os.execve(sys.executable, [sys.executable, str(self.turn), "tests", "--", sys.executable, "-c", count], self.env)
+            os.execve(command[0], [*map(str, command)], self.env)
         self.addCleanup(os.close, fd)
+        return pid, fd
 
-        def read_until(pattern, said=""):
-            while not re.search(pattern, said):
-                more = b""
-                with contextlib.suppress(OSError):  # how Linux says that the other end is closed
-                    more = os.read(fd, 1000)
-                self.assertTrue(more, said)
-                said += more.decode()
-            return said
+    def read_until(self, fd, pattern, said=""):
+        while not re.search(pattern, said):
+            more = b""
+            with contextlib.suppress(OSError):  # how Linux says that the other end is closed
+                more = os.read(fd, 1000)
+            self.assertTrue(more, said)
+            said += more.decode()
+        return said
 
-        read_until("ready")
-        os.write(fd, b"\x03")
-        self.assertRegex(read_until(r"\d\r?\n"), r"(^|\D)1\r?\n")
-        self.assertEqual(os.waitpid(pid, 0)[1] >> 8, 4)
+    def test_ctrl_c_ends_a_script(self):
         (self.shop / "two").write_text(f"'{sys.executable}' '{self.turn}' tests -- sh -c 'echo ready; sleep 9'\necho went on")
-        pid, fd = os.forkpty()
-        if not pid:
-            os.chdir(self.shop)
-            os.execve("/bin/bash", ["bash", "two"], self.env)
-        self.addCleanup(os.close, fd)
-        read_until("ready")
+        pid, fd = self.terminal("/bin/bash", "two")
+        self.read_until(fd, "ready")
         os.write(fd, b"\x03")
         with contextlib.suppress(OSError):
             while os.read(fd, 1000):  # on a Mac a program does not end before somebody has read this
                 pass
         self.assertEqual(os.waitpid(pid, 0)[1] & 127, signal.SIGINT)  # the script ends there, too
-        p, _, _ = self.holder(code="signal.signal(signal.SIGINT, lambda *_: os._exit(6))")  # without a terminal nobody else brings it
-        os.kill(p.pid, signal.SIGINT)
-        self.done(p, 6)
-        self.done(self.start("tests", "true"))
 
     def test_stopped_while_it_waits(self):
         first, go, _ = self.holder()
@@ -227,49 +248,47 @@ class Turn(Bus):
         self.assertEqual(self.done(second)[0], "True\n")
         self.done(first, 5)
 
-    def test_only_the_holder_is_killed(self):
-        """Its command goes on, so the next one waits for that. When both are killed nothing is left."""
-        first, go, pid = self.holder()
-        first.kill()
-        first.wait(30)
+    def test_killed(self):
+        first, _, _ = self.holder()
         second = self.start("tests", "true")
         self.told(second)
-        self.waits(second)
-        os.kill(pid, 0)
-        go.touch()
+        first.kill()
         self.done(second)
-        (self.dir / "at-work-tests").unlink()
-        go.unlink()
-        first, _, _ = self.holder()
-        os.killpg(first.pid, signal.SIGKILL)
-        self.done(self.start("tests", "true"))
 
-    def test_only_the_holder_of_a_script_is_killed(self):
-        """One without a first line is started in two steps."""
+    def test_a_script_without_a_first_line_has_the_turn(self):
         ready, go = self.dir / "ready", self.dir / "go"
         (self.shop / "script").write_text(f"touch {ready}; while [ ! -e {go} ]; do sleep 0.02; done")
         (self.shop / "script").chmod(0o755)
         first = self.start("tests", "./script")
         self.assertTrue(self.soon(ready.exists))
-        first.kill()
         second = self.start("tests", "true")
         self.told(second)
         self.waits(second)
         go.touch()
         self.done(second)
+        self.done(first)
+
+    def test_where_the_system_does_not_tell_the_end(self):
+        """An old Linux, or a sandbox that forbids to ask it."""
+        bus = runpy.run_path(str(self.tool))
+        pid = int(subprocess.run(["sh", "-c", "sleep 0.6 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True).stdout)  # nobody's child
+        begin = time.monotonic()
+        with mock.patch.object(select, "kqueue", side_effect=OSError, create=True), mock.patch.object(os, "pidfd_open", side_effect=OSError, create=True):
+            bus["wait_for_end"](pid)
+        self.assertTrue(0.3 < time.monotonic() - begin < 20)
 
     def test_stopped_by_its_name(self):
-        """`pkill -f "npm test"` finds the command, agent-turn and what keeps the turn: that name stands in the line of each."""
+        """`pkill -f "npm test"` finds the command and what keeps the turn: that name stands in the line of each."""
         first, _, pid = self.holder(code=f"signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1.5), pathlib.Path({str(self.dir / 'closed')!r}).touch(), os._exit(5)))")
         rows = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout.splitlines()
         found = [int(row.split()[0]) for row in rows if str(self.dir / "closed") in row]
-        self.assertEqual((len(found), {first.pid, pid} <= {*found}), (3, True), rows)
+        self.assertEqual((len(found), first.pid, pid in found), (2, pid, True), rows)
         second = self.python("tests", f"import os; print(os.path.exists({str(self.dir / 'closed')!r}))")
         self.told(second)
         for each in found:
             os.kill(each, signal.SIGTERM)
-        first.kill()  # who stops something so soon says it louder
         self.assertEqual(self.done(second)[0], "True\n")
+        self.done(first, 5)
 
     def test_all_are_killed_but_what_it_had_started(self):
         """So Codex stops a command: whoever has a group of its own lives on, such as the daemon of a build tool. It keeps nobody waiting."""
@@ -279,6 +298,8 @@ class Turn(Bus):
         self.assertTrue(self.soon(lambda: ready.exists() and ready.read_text()))
         self.addCleanup(os.kill, int(ready.read_text()), signal.SIGKILL)
         os.killpg(first.pid, signal.SIGKILL)
+        note, = self.home.glob(".agent-bus/@turns/*/tests.json")
+        self.assertTrue(self.soon(lambda: "run" not in json.loads(note.read_text())))
         self.done(self.start("tests", "true"))
 
     def test_inside_its_own_turn(self):
@@ -399,7 +420,8 @@ class Turn(Bus):
 
     def test_a_damaged_note(self):
         """The lock says whose turn it is, a note only what is told."""
-        for damage in "[]", "{", "[" * 100000:
+        note = '{"run": "a", "who": "codex", "program": "npm", "since": %s}'
+        for damage in "[]", "{", "[" * 100000, note % '"noon"', note % "null", note % "[]", note % "Infinity", '{"run": "a", "since": 1}':
             first, go, _ = self.holder()
             for file in self.home.glob(".agent-bus/@turns/*/tests.json"):
                 file.write_text(damage)
@@ -425,6 +447,8 @@ class Turn(Bus):
     def test_where_it_may_not_write(self):
         """The sandbox of Codex without --add-dir. To run it all the same would be a lie."""
         self.done(self.start("tests", "true"))
+        note, = self.home.glob(".agent-bus/@turns/*/tests.json")
+        self.assertTrue(self.soon(lambda: "run" not in json.loads(note.read_text())))  # then nobody is at work there any more
         places = [self.home / ".agent-bus", *(self.home / ".agent-bus").rglob("*")]
         for place in places:
             place.chmod(0o555 if place.is_dir() else 0o444)

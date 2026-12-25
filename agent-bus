@@ -190,6 +190,7 @@ import os
 import re
 import shlex
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -6586,49 +6587,36 @@ The output of COMMAND, its input and how it ends are as without agent-turn."""
 
 def turn(args: list[str]) -> None:
     """agent-turn. A command of its own, for users allow agent-bus for good: that one must never run what it is given.
-    The turn is the lock of a file."""
+    The turn is the lock of a file. A process beside it keeps that until the command has ended, and this one becomes the command."""
     if args in (["-h"], ["--help"]):
         print(TURN_USAGE)
         return
     if len(args) < 3 or args[1] != "--" or not TURN_NAME.fullmatch(args[0]):
         sys.exit(TURN_USAGE)
     name, command = args[0].lower(), args[2:]  # on a Mac Tests and tests would be the same file
-    while (fd := os.open(os.devnull, os.O_RDWR)) < 3:  # whoever starts us may have closed one of these three: no file of ours gets its place
-        pass
-    os.close(fd)
+    if not (found := shutil.which(command[0])):  # it takes no turn, and nothing is noted: a line that is typed wrongly can have a password in this place
+        sys.exit(not_started(command[0], errno.EACCES if "/" in command[0] and os.path.exists(command[0]) else errno.ENOENT))
 
     def stop(number: int, _) -> None:
         raise KeyboardInterrupt(number)  # who asks for a name takes a SystemExit for "none is known"
 
-    if not shutil.which(command[0]):  # it takes no turn, and nothing is noted: a line that is typed wrongly can have a password in this place
-        sys.exit(not_started(command[0], errno.EACCES if "/" in command[0] and os.path.exists(command[0]) else errno.ENOENT))
     on_signals(stop)
     try:
         inside = dict(json.loads(os.environ.get("AGENT_TURN") or "{}"))  # the turns around this command, and which run of each it is
         path = turns_of(os.path.realpath(os.getcwd())) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         lock, run, who = open_file(path.with_name(f"{name}.lock"), "a"), secrets.token_hex(6), who_runs()
-        ours = take_turn(lock, path, inside)
-        if ours:
+        if take_turn(lock, path, inside):
             ended = {"program": Path(command[0]).name}  # never a word behind it: that can be a password, and `join` shows this to every new agent
             note_turn(path, {**ended, "run": run, "who": who, "since": time.time()})
-            keeper = keep_turn(path, ended)
+            keep_turn(lock, path, ended)
+            os.environ["AGENT_TURN"] = json.dumps({**inside, turn_key(path): run})
     except NO_ANSWER as e:
         sys.exit(f"nothing was run: {plain(e)}")
-    except KeyboardInterrupt as e:
-        end_as(-e.args[0])
-    if not ours:
-        end_as(run_command(command))
-    try:
-        code = run_command(command, keeper, AGENT_TURN=json.dumps({**inside, turn_key(path): run}))
-    except KeyboardInterrupt as e:  # it has not begun
-        code = -e.args[0]
-    finally:
-        end_run(path, ended)
-        with contextlib.suppress(OSError):  # somebody may have killed it
-            os.write(keeper, b"end\n")
-        fcntl.flock(lock, fcntl.LOCK_UN)  # also for the keeper
-    end_as(code)
+    except KeyboardInterrupt as e:  # a shell stops its script only when it sees the signal
+        signal.signal(e.args[0], signal.SIG_DFL)
+        os.kill(os.getpid(), e.args[0])
+    become(found, command)
 
 
 def on_signals(what) -> None:
@@ -6653,12 +6641,6 @@ def turn_key(path: Path) -> str:
 
 def note_turn(path: Path, note: dict) -> None:
     replace_file(path.with_name(f"{path.name}.json"), json.dumps(note, ensure_ascii=False) + "\n")
-
-
-def end_run(path: Path, ended: dict) -> None:
-    """Said before the lock is let go: what this run has left in the background has that turn no more, also while the next one has not noted itself yet."""
-    with contextlib.suppress(OSError):
-        note_turn(path, ended)
 
 
 def read_turns(path: Path) -> dict:
@@ -6700,9 +6682,10 @@ def take_turn(lock, path: Path, inside: dict) -> bool:
         told = -math.inf
         while time.sleep(0.2) or not free():
             if time.monotonic() - told >= 60:
-                told, has = time.monotonic(), turn_note(path)
-                said = f" since {age(time.time() - has['since'])} ({has['program']})" if "since" in has else ""
-                print(f"{has.get('who', 'somebody')} has {path.name}{said}. This goes on when that has ended", file=sys.stderr)
+                told, has, said = time.monotonic(), turn_note(path), f"somebody has {path.name}"
+                with contextlib.suppress(*NO_ANSWER, OverflowError):  # a note of another form is none
+                    said = f"{has['who']} has {path.name} since {age(time.time() - has['since'])} ({has['program']})"
+                print(f"{said}. This goes on when that has ended", file=sys.stderr)
     return True
 
 
@@ -6720,7 +6703,8 @@ def noted_wait(path: Path, inside: dict):
 
     def change(what) -> None:
         with locked(turns / "waits.lock"):
-            waits = read_turns(turns / "waits.json")
+            waits = {who: its for who, its in read_turns(turns / "waits.json").items()
+                     if isinstance(its, dict) and isinstance(its.get("for"), str) and isinstance(its.get("inside"), dict)}
             what(waits)
             replace_file(turns / "waits.json", json.dumps({who: its for who, its in waits.items() if any(run_of(key) == run for key, run in its["inside"].items())}))
 
@@ -6742,77 +6726,59 @@ def noted_wait(path: Path, inside: dict):
         change(lambda waits: waits.pop(me, None))
 
 
-def keep_turn(path: Path, ended: dict) -> int:
-    """When only agent-turn is killed, its command goes on, and the turn must stay with it. So a process that no signal to the others reaches
-    has the lock, too, until the command has ended. Returns where to write which process that is."""
-    read, write = os.pipe()
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, TURN_SIGNALS)  # the keeper gets none, for `pkill -f "npm test"` finds it by its name
+def keep_turn(lock, path: Path, ended: dict) -> None:
+    """A process of its own session has the lock from here on, until this one has ended, which becomes the command. The run is over before the
+    lock is let go: what it has left in the background has that turn no more, also while the next one has not noted itself yet."""
+    command, before = os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, TURN_SIGNALS)  # for `pkill -f "npm test"` finds the keeper by its name, too
     if child := os.fork():
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
-        os.close(read)
         os.waitpid(child, 0)
-        return write
+        return
     try:
         os.setsid()
         if os.fork():
             os._exit(0)
-        os.close(write)
-        nothing, said = os.open(os.devnull, os.O_RDWR), b""
-        for fd in range(3):  # or whoever reads what the command prints would wait for this process
-            os.dup2(nothing, fd)
-        while more := os.read(read, 99):  # until agent-turn has ended
-            said += more
-        if (last := said.split()[-1:]) and last != [b"end"]:  # killed; a script without its first line has begun twice
-            while not is_gone(int(last[0])):
-                time.sleep(0.2)
-            end_run(path, ended)
+        for fd in range(256):  # whoever reads what the command writes would wait for this process, too
+            with contextlib.suppress(OSError):
+                fd == lock.fileno() or os.close(fd)
+        wait_for_end(command)
+        with contextlib.suppress(OSError):
+            note_turn(path, ended)
     finally:
         os._exit(0)
 
 
-def run_command(command: list[str], keeper: int | None = None, **env) -> int:
-    """It gets the terminal and all that is open as they are. A signal that only agent-turn gets is passed on, and this returns when the command has
-    ended: its exit code, or the number of its signal below 0."""
-    child, early = None, []
+def wait_for_end(pid: int) -> None:
+    """The system tells it at once, also of a process that nobody has fetched. Where it does not, ask."""
+    with contextlib.suppress(OSError, AttributeError):
+        if hasattr(select, "kqueue"):
+            event, = select.kqueue().control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 1)
+            if not event.flags & select.KQ_EV_ERROR:
+                return
+        else:
+            select.select([os.pidfd_open(pid)], [], [])
+            return
+    while not is_gone(pid):
+        time.sleep(0.2)
 
-    def pass_on(number: int, _) -> None:
-        if number in (signal.SIGINT, signal.SIGQUIT) and has_terminal():
-            return  # Ctrl-C has reached the command by itself, and twice means something else to many
-        child.send_signal(number) if child else early.append(number)
 
-    on_signals(pass_on)
+def become(found: str, command: list[str]) -> None:
+    """From here on this process is the command. So the terminal, each signal, what is open and how it ends are as without agent-turn."""
+    for number in (*TURN_SIGNALS, signal.SIGPIPE, signal.SIGXFSZ):  # Python has begun with ignoring the last two
+        if number not in TURN_SIGNALS or signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, signal.SIG_DFL)
     try:
-        child = subprocess.Popen(command, env={**os.environ, **env}, close_fds=False,  # make -j and bash's <(...) hand something open down
-                                 preexec_fn=lambda: keeper and os.write(keeper, b"%d\n" % os.getpid()))
+        os.execv(found, command)
     except OSError as e:
-        if e.errno == errno.ENOEXEC and command[0] != "/bin/sh":  # a script without its first line: a shell runs it so
-            return run_command(["/bin/sh", shutil.which(command[0]) or command[0], *command[1:]], keeper, **env)
-        return not_started(command[0], e.errno)
-    for number in early:
-        child.send_signal(number)
-    return child.wait()
+        if e.errno == errno.ENOEXEC:  # a script without its first line: a shell runs it so
+            os.execv("/bin/sh", ["/bin/sh", found, *command[1:]])
+        sys.exit(not_started(command[0], e.errno))
 
 
 def not_started(program: str, why: int) -> int:
     """As a shell says it."""
     print(f"agent-turn: {program}: {os.strerror(why)}", file=sys.stderr)
     return 127 if why == errno.ENOENT else 126
-
-
-def end_as(code: int) -> None:
-    """As the command has ended. After Ctrl-C a shell stops its script only when it sees that signal, and not for an exit code."""
-    if -code in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(-code, signal.SIG_DFL)
-        os.kill(os.getpid(), -code)
-    sys.exit(code if code >= 0 else 128 - code)
-
-
-def has_terminal() -> bool:
-    try:
-        os.close(os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY))
-        return True
-    except OSError:
-        return False
 
 
 def turns_known(folder: str) -> list[str]:
