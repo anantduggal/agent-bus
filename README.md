@@ -65,7 +65,7 @@ agent-bus task add --owner builder --pri P0 "retry login on an expired token"
 agent-bus task add --owner reviewer --pri P1 --after T1 "review the retry change"
 ```
 
-Two agents that run the tests at the same moment take each other's port or database, and both look for a bug that is not there.
+Two agents that run the tests at the same moment take each other's port or database, and look for a bug that is not there.
 In a turn only one of them runs at a time. The next one waits, and reads who has it:
 
 ```sh

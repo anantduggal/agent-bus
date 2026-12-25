@@ -161,7 +161,7 @@ class Turn(Bus):
             self.assertEqual((r.returncode, r.stderr), (0, ""), closed)
         r = subprocess.run(["bash", "-c", f"'{sys.executable}' '{self.turn}' tests -- cat <(echo handed down)"], cwd=self.shop, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual((r.stdout, r.stderr), ("handed down\n", ""))
-        ignored = f"trap '' HUP; exec '{sys.executable}' '{self.turn}' tests -- '{sys.executable}' -c 'import signal; print(signal.getsignal(signal.SIGHUP) == signal.SIG_IGN)'"
+        ignored = f"trap '' HUP INT; exec '{sys.executable}' '{self.turn}' tests -- '{sys.executable}' -c 'import signal; print(signal.getsignal(signal.SIGHUP) == signal.getsignal(signal.SIGINT) == signal.SIG_IGN)'"
         self.assertEqual(self.ends(subprocess.Popen(["sh", "-c", ignored], cwd=self.shop, env=self.env, stdout=subprocess.PIPE, text=True))[0], "True\n")  # nohup
 
     def test_what_is_no_command(self):
@@ -277,6 +277,17 @@ class Turn(Bus):
             bus["wait_for_end"](pid)
         self.assertTrue(0.3 < time.monotonic() - begin < 20)
 
+    def test_a_command_that_nobody_fetches(self):
+        """Its parent does not ask how it has ended, and it ended before the keeper began to look: its number is still there."""
+        bus, ended = runpy.run_path(str(self.tool)), subprocess.Popen(["true"])
+        self.addCleanup(ended.wait)
+        state = ["ps", "-o", "stat=", "-p", str(ended.pid)]
+        self.assertTrue(self.soon(lambda: subprocess.run(state, capture_output=True, text=True).stdout.startswith("Z")))
+        keeper = threading.Thread(target=bus["wait_for_end"], args=[ended.pid], daemon=True)
+        keeper.start()
+        keeper.join(5)
+        self.assertFalse(keeper.is_alive(), "it waits for ever")
+
     def test_stopped_by_its_name(self):
         """`pkill -f "npm test"` finds the command and what keeps the turn: that name stands in the line of each."""
         first, _, pid = self.holder(code=f"signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1.5), pathlib.Path({str(self.dir / 'closed')!r}).touch(), os._exit(5)))")
@@ -331,12 +342,29 @@ class Turn(Bus):
         self.told(check)
         go.touch()
         self.assertTrue(self.soon(passed.exists))
-        self.assertTrue(self.soon(lambda: json.loads(next((self.home / ".agent-bus/@turns").glob("waits.json")).read_text()) == {}))
+        self.assertEqual([*self.home.glob(".agent-bus/@turns/*.wait")], [])
         lint = self.start("lint", sys.executable, self.turn, "check", "--", "echo", "both")
         self.told(lint)
         end.touch()
         self.assertEqual(self.done(lint)[0], "both\n")
         self.done(check)
+
+    def test_a_waiter_that_was_killed(self):
+        """`check` goes on without it, and ends. So whoever has `lint` now may wait for `check`."""
+        first, go, _ = self.holder("lint")
+        pid, end = self.dir / "pid", self.dir / "end"
+        turn = f"{sys.executable} {self.turn}"
+        check = self.start("check", "sh", "-c", f"{turn} lint -- true & echo $! > {pid}; wait; while [ ! -e {end} ]; do sleep 0.02; done")
+        self.told(check)
+        os.kill(int(pid.read_text()), signal.SIGKILL)
+        go.touch()
+        self.done(first)
+        lint = self.start("lint", sys.executable, self.turn, "check", "--", "echo", "both")
+        self.told(lint)
+        end.touch()
+        self.assertEqual(self.done(lint)[0], "both\n")
+        self.done(check)
+        self.assertEqual([*self.home.glob(".agent-bus/@turns/*.wait")], [])
 
     def test_a_real_circle(self):
         """Each has what the other one waits for. One of them is told, and the other one gets its turn."""
@@ -421,11 +449,11 @@ class Turn(Bus):
     def test_a_damaged_note(self):
         """The lock says whose turn it is, a note only what is told."""
         note = '{"run": "a", "who": "codex", "program": "npm", "since": %s}'
-        for damage in "[]", "{", "[" * 100000, note % '"noon"', note % "null", note % "[]", note % "Infinity", '{"run": "a", "since": 1}':
+        for damage in "[]", "{", "[" * 100000, note % '"noon"', note % "null", note % "[]", note % "Infinity", '{"run": "a", "since": 1}', b"\xff\xfe{":
             first, go, _ = self.holder()
             for file in self.home.glob(".agent-bus/@turns/*/tests.json"):
-                file.write_text(damage)
-                (file.parent.parent / "waits.json").write_text(damage)
+                file.write_bytes(damage if isinstance(damage, bytes) else damage.encode())
+                (file.parent.parent / "left.wait").write_bytes(file.read_bytes())
             second = self.start("check", sys.executable, self.turn, "tests", "--", "true")
             self.assertEqual(self.told(second), "somebody has tests. This goes on when that has ended\n")
             go.touch()
@@ -433,6 +461,24 @@ class Turn(Bus):
             self.done(first)
             (self.dir / "at-work-tests").unlink()
             go.unlink()
+
+    def test_a_damaged_note_of_one_who_waits(self):
+        """Its lock is held, so it counts as one who waits; what it says counts for nothing, and stops nobody."""
+        first, go, _ = self.holder("lint")
+        file = next(self.home.glob(".agent-bus/@turns/*/lint.lock")).parent.parent / "other.wait"
+        with open(file, "wb") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            waits = []
+            for damage in b"", b"{", b"[]", b"5", b"null", b"\xff", b"[" * 100000, b'{"for": "x/lint"}', b'{"for": "x/lint", "inside": 5}', b'{"for": 5, "inside": {}}':
+                file.write_bytes(damage)
+                waits.append(self.start("check", sys.executable, self.turn, "lint", "--", "true"))
+                self.told(waits[-1])
+                os.killpg(waits[-1].pid, signal.SIGKILL)
+            last = self.start("check", sys.executable, self.turn, "lint", "--", "echo", "linted")
+            self.told(last)
+            go.touch()
+            self.assertEqual(self.done(last)[0], "linted\n")
+        self.done(first)
 
     def test_a_folder_without_git(self):
         plain = self.home / "plain"
