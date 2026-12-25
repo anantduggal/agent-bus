@@ -38,7 +38,7 @@ Messages
 
 Task board (one shared list of priorities and tasks)
   agent-bus board [--all]                                            open tasks by priority, then blocked, then done in 24 h
-  agent-bus task add --owner NAME --pri P00|P0|P1|P2|P3 [--after IDS] [--with ID] [--files PATHS] [--pr N]
+  agent-bus task add --owner NAME --pri P000|P00|P0|P1|P2|P3|P4 [--after IDS] [--with ID] [--files PATHS] [--pr N]
                      [--from NAME] [--no-bell] TITLE
         --no-bell leaves the task notice for the next read without ending a wait or ringing later
   agent-bus task list [--owner NAME] [--all]                         open tasks (all statuses with --all)
@@ -194,7 +194,8 @@ PROJECT_BUS = re.compile(r"@[A-Za-z0-9._-]+-[0-9a-f]{12}")  # the folder of a pr
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"  # UTC; sorts as text
 MAX_TEXT = 1500
 MAX_TITLE = 300
-PRIORITIES = ("P00", "P0", "P1", "P2", "P3")
+PRIORITIES = ("P000", "P00", "P0", "P1", "P2", "P3", "P4")
+AT_ONCE = ("P000", "P00")  # whoever gets such a task hears of it as urgent mail
 STATUSES = ("open", "doing", "blocked", "done", "dropped")
 LIVE = ("doing", "open", "blocked")
 MAX_FILES = 50  # files and folders one task can hold
@@ -829,15 +830,19 @@ def name_here() -> str:
     if around or not at_a_terminal():
         sys.exit("say who you are: --me/--from NAME or AGENT_BUS_NAME" +
                  (f", or once in this session: {this_command()} join NAME --here" if around else ""))
-    if PERSON not in config()["agents"]:
-        meet_person()
+    agents = config()["agents"]
+    if PERSON not in agents or (agents[PERSON] or {}).get("untold"):
+        meet_person(typing=True)
         print(f"here you are {PERSON!r}: read what is sent to you with {this_command()} read", file=sys.stderr)
     return PERSON
 
 
-def meet_person() -> str:
+def meet_person(typing: bool = False) -> str:
+    """Somebody writes to the person, or the person types a command. Only then can they be told of their name, and of what may lie there."""
     with config_change() as cfg:
-        cfg["agents"].setdefault(PERSON, {"pane": None})
+        person = cfg["agents"].setdefault(PERSON, {"pane": None, "untold": True})
+        if typing:
+            person.pop("untold", None)
     return PERSON
 
 
@@ -2924,7 +2929,7 @@ def cmd_task_add(args) -> None:
             parts[owner] += [now_holds(files)] if files else []
         messages = keep_notices(board, [
             {"to": name, "sender": sender, **with_links(name, by, said, links), "topic": tid, "bell": not args.no_bell,
-             "urgent": name == owner and args.pri == "P00" and not waits, "says": tid if name == owner else ""}
+             "urgent": name == owner and args.pri in AT_ONCE and not waits, "says": tid if name == owner else ""}
             for name, said in parts.items() if name != signed], run)
     print(f"added {task_line(shown)}")
     if signed in links:
@@ -3067,8 +3072,8 @@ def cmd_task_update(args) -> None:
             for name in follow[i]:
                 if name != board["tasks"][i]["owner"]:
                     parts.setdefault(name, []).append(f"task {i} open")
-        urgent = {board["tasks"][i]["owner"] for i in opened if board["tasks"][i]["pri"] == "P00"}
-        if owner != before["owner"] and task["pri"] == "P00" and new != "waiting":
+        urgent = {board["tasks"][i]["owner"] for i in opened if board["tasks"][i]["pri"] in AT_ONCE}
+        if owner != before["owner"] and task["pri"] in AT_ONCE and new != "waiting":
             urgent.add(owner)
         # `head` tells the whole change, but for links and for a wait that ended.
         in_full = not relinked and (new == "waiting" or task.get("after", []) == before.get("after", []))
@@ -3389,8 +3394,8 @@ def wait_wakes(name: str, here: bool = False) -> bool:
 
 
 def lacks_a_wait(name: str, here: bool = False) -> bool:
-    """Should this agent start a `wait`, because nothing else wakes it?"""
-    return config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name) and wait_wakes(name, here)
+    """Should this agent start a `wait`, because nothing else wakes it? A person looks when they like."""
+    return name != PERSON and config()["agents"].get(name, {}).get("pane") is None and not someone_waits(name) and wait_wakes(name, here)
 
 
 def cmd_wait(args) -> None:
@@ -4303,7 +4308,8 @@ def cmd_now(args) -> None:
 
 
 def cmd_look(args) -> None:
-    pane = config()["agents"][known_agent(args.name)].get("pane")
+    name = known_agent(args.name)  # it may be new here
+    pane = config()["agents"][name].get("pane")
     if pane is None:  # no pane on the bus, but the swarm command may know it
         pane = next((r.get("pane") for r in swarm_rows() or [] if r.get("name") == args.name), None)
     agents = herdr_agents()

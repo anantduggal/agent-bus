@@ -204,6 +204,20 @@ class TwoProjects(Projects):
             self.assertIn(said, out)
             self.assertIn(f"tell {name}: every turn", out)
 
+    def test_a_letter_from_before_the_person_typed_anything(self):
+        """They are told of their name with their first command all the same, once: a letter lies there."""
+        coder = self.claude(1, self.shop, "coder")
+        self.assertIn("no running agent in Herdr", coder.run("look", "you")[1])
+        coder.run("send", "--to", "you", "it is done")
+        coder.run("ask", "--to", "you", "ship it?")
+        for command in "board", "question":
+            out = coder.run(command)[0]
+            self.assertIn("Q1 coder -> you", out)
+            self.assertNotIn("nobody waits for you", out)
+        self.assertIn("here you are 'you': read what is sent to you", self.typed("task", "list", "--owner", "coder", cwd=self.shop) + self.typed("peek", cwd=self.shop))
+        self.assertNotIn("here you are", self.typed("read", "--keep", cwd=self.shop))
+        self.assertIn("it is done", self.typed("read", cwd=self.shop))
+
     def test_an_entry_that_was_written_by_hand(self):
         """It says nothing of a pane. The window that joins with the name gets it."""
         self.claude(1, self.shop, "lead")
