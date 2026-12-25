@@ -223,11 +223,12 @@ class Lead(Events):
 
     def test_a_message_the_view_leaves_out_hides_no_change(self):
         self.add("b", by="boss")
+        self.ok("subscribe", "T1", "--me", "boss")
         self.look()
-        self.update("T1", "--status", "done", by="x")
+        self.update("T1", "--pri", "P0", by="x")
         out = self.look()
         self.assertNotIn("x -> boss", out, "between two who are not in this group")
-        self.assertIn(" x: T1 open -> done\n", out)
+        self.assertIn(" x: T1 P1 -> P0\n", out)
         self.add("b", by="lead")
         self.look()
         self.update("T2", "--status", "done", by="b")
