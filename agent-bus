@@ -633,8 +633,9 @@ def cmd_join(args) -> None:
                         before = holder(local, name)
                     else:
                         ask_before_taking(local, name, kind, here)
-                    if holder(local, name)[1] != here:  # what was said under this name until now may be another project's
-                        local.setdefault("since", {})[name] = utc()
+                    if holder(local, name)[1] != here:
+                        was = projects_of({name: agent}).get(name) if args.project and not new else None
+                        note_since(local, name, bool(was) and not was[0].isdisjoint(project_of(args.folder)[0]))
                     take_name(local, kind, name, here, identity)
                     local.get("back", {}).pop(name, None)
                     local.get("nameless", {}).pop(nameless(local).get(here), None)
@@ -774,7 +775,6 @@ def give_up(local: dict, here: str, but: str = "") -> None:
                     local[key][name] = before
                 else:
                     del local[key][name]
-                    local.get("since", {}).pop(name, None)
 
 
 def take_name(local: dict, kind: str, name: str, here: str, identity: list | None) -> None:
@@ -787,6 +787,12 @@ def take_name(local: dict, kind: str, name: str, here: str, identity: list | Non
     known.pop(name, None)
     if identity:
         known[name] = identity
+
+
+def note_since(local: dict, name: str, stays: bool) -> None:
+    """Another chat gets this name: note since when what stands under it is surely of the project that has it. That is as before if the name
+    `stays` in its project, else, or if nobody can tell, from now on."""
+    local.setdefault("since", {})[name] = utc(stays and since_when({name}).get(name) or None)
 
 
 def sessions_here() -> tuple[str, str]:
@@ -2355,8 +2361,7 @@ def give_back(me: str = "", to: str = "") -> list[str]:
                 running = claude_sessions()
                 for kind, name, sid in given:
                     about, before = running.get(sid), local[kind][name]
-                    if name not in local.setdefault("since", {}):  # only the last chat before is remembered, the one that joined may be older
-                        local["since"][name] = utc(since_when({name}).get(name) or opened_at(sid, running))
+                    note_since(local, name, True)
                     take_name(local, kind, name, sid, [sid, about["pid"], " ".join(about["procStart"].split())] if about else None)
                     local.setdefault("back", {})[name] = {"before": before, "opened": utc(opened_at(sid, running))}
         except PermissionError:  # Codex' sandbox: it can know its name, and whoever writes to it from outside notes it
@@ -5809,49 +5814,43 @@ def nobody_at_work():
 
 
 def since_when(names: set[str]) -> dict[str, float]:
-    """From when on what stands under a name is surely of the agent that has it now: since its chat has the name. Before that it may have been
-    another project's. Who has no chat, but a pane or a script, always was the one."""
-    local, found = noted(), dict.fromkeys(names, 0.0)
+    """From when on what stands under a name is surely of the project that has it now. Before that it may have been another one's. Who never had
+    a chat, but a pane or a script, always was the one."""
+    local = noted()
+    known = local.get("since", {})
+    found = {name: seconds(known[name]) if name in known else 0.0 for name in names}
     for kind, program in ("here", "claude"), ("codex", "codex"):
-        for name in names & local.get(kind, {}).keys():
-            if name in local.get("since", {}):
-                found[name] = seconds(local["since"][name])
-            else:  # it joined with a version that did not note that; who got it back by itself has it from the chat before
-                found[name] = joined_at(program, local.get("back", {}).get(name, {}).get("before") or local[kind][name], name)
+        for name in names & local.get(kind, {}).keys() - known.keys():  # it joined with a version that did not note that
+            before = local.get("back", {}).get(name, {}).get("before")  # who got it back by itself has it from that chat
+            found[name] = joined_at(program, before or local[kind][name], name)
     return {name: at for name, at in found.items() if at is not None}
 
 
 def joined_at(program: str, session: str, name: str) -> float | None:
-    """When a join with that name last ended well in this chat, by its log, or in the one that it goes on from after /clear. None where they show
-    none: then nobody can tell. A command that only speaks of joining counts, too, for too late is safe: what is older stays and is listed. Too
-    early would give it to the wrong project."""
-    word, seen, last = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])"), set(), None
-
-    def joins(command: str) -> bool:
-        return "agent-bus" in command and "join" in command and bool(word.search(command))
-
+    """When agent-bus last said in this chat that a join with that name had worked, by the chat's log, or by that of the one which it goes on from
+    after /clear. None where they show none: then nobody can tell."""
+    said, seen, last = re.compile(rf"^{re.escape(name)} (joined|is updated): ", re.M), set(), None
     while last is None and session and session not in seen:
         seen.add(session)
-        log, session, asked = session_file(program, session), "", set()
+        log, session = session_file(program, session), ""
         with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if not ("join" in line or '"derived-from"' in line or any(call in line for call in asked)):
-                    continue
-                with contextlib.suppress(*NO_ANSWER, AttributeError, StopIteration):
-                    row = json.loads(line)
-                    if row["type"] == "derived-from":
-                        session = came_from(row)
-                    item = (row.get("payload") or {}).get("item") or {}
-                    ended = item.get("type") == "CommandExecution" and item["exit_code"] == 0 and joins(" ".join(item["command"]))
-                    for part in tool_parts(row):
-                        if part["type"] == "tool_use" and joins(str(part["input"].get("command"))):
-                            asked.add(part["id"])
-                        elif part.get("tool_use_id") in asked:
-                            asked.remove(part["tool_use_id"])
-                            ended = ended or not part.get("is_error")
-                    if ended:
-                        last = seconds(f"{row['timestamp'][:19]}Z")
+                if " joined: " in line or " is updated: " in line or '"derived-from"' in line:
+                    with contextlib.suppress(*NO_ANSWER, AttributeError, StopIteration):
+                        row = json.loads(line)
+                        if row["type"] == "derived-from":
+                            session = came_from(row)
+                        elif said.search(printed_in(row)):
+                            last = seconds(f"{row['timestamp'][:19]}Z")
     return last
+
+
+def printed_in(row: dict) -> str:
+    """What the commands printed that ended in this row of a chat's log."""
+    item = (row.get("payload") or {}).get("item") or {}
+    parts = [part.get("content") for part in tool_parts(row) if part["type"] == "tool_result"]
+    return "\n".join([str(item["aggregated_output"]) if item.get("type") == "CommandExecution" else "",
+                      *(part if isinstance(part, str) else "\n".join(str(text.get("text")) for text in part) for part in parts if part)])
 
 
 def finish_leaving() -> None:

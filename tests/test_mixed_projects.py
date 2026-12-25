@@ -1,6 +1,7 @@
 """Two projects got onto one bus before each had its own. Who works together, only their user knows."""
 import contextlib
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -22,7 +23,7 @@ class MixedProjects(Projects):
     def stamp(self):
         return self.world.time.strftime("%Y-%m-%dT%H:%M:%SZ", self.world.time.gmtime(self.now))
 
-    def ran(self, chat, command, failed=False, takes=1, meanwhile=lambda: None):
+    def ran(self, chat, command, printed, code=0, takes=1, meanwhile=lambda: None):
         """What a chat's log shows of a command: Claude Code asks for it in one row and has its result in another, Codex writes one at its end."""
         if isinstance(chat, Window):
             call = f"call{self.now}"
@@ -33,11 +34,11 @@ class MixedProjects(Projects):
         self.later(takes / 2)
         if isinstance(chat, Window):
             chat.write({"type": "user", "cwd": chat.folder, "timestamp": self.stamp(), "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": call, "is_error": failed, "content": "what it printed"}]}})
+                {"type": "tool_result", "tool_use_id": call, "is_error": bool(code), "content": printed}]}})
         else:
             with open(next(self.dir.glob(f"home/.codex/sessions/*/*/*/*{chat}.jsonl")), "a") as f:
                 f.write(json.dumps({"timestamp": self.stamp(), "type": "event_msg", "payload": {"type": "item_completed", "item": {
-                    "type": "CommandExecution", "command": ["/bin/zsh", "-lc", command], "exit_code": int(failed)}}}) + "\n")
+                    "type": "CommandExecution", "command": ["/bin/zsh", "-lc", command], "aggregated_output": printed, "exit_code": code}}}) + "\n")
         self.later(1)
 
     def before(self, groups=None, joined=True, **where):
@@ -50,7 +51,7 @@ class MixedProjects(Projects):
                 windows[name] = Window(self, n, str(folder))
                 windows[name].says("hello")
             if joined and name in windows:
-                self.ran(windows[name], f"agent-bus join {name} --here")
+                self.ran(windows[name], f"agent-bus join {name} --here", f"{name} joined: no pane, so no bells")
         self.today(*where)
         if groups:
             config = json.loads((self.bus / "config.json").read_text())
@@ -215,27 +216,27 @@ class MixedProjects(Projects):
         self.assertGreater(step, 9)
 
     def test_a_name_that_a_version_before_gave(self):
-        """That one did not note when. blog's windows are open since the morning, and in them a join got the names later: the log shows when it ended
-        well, however it was written, also when the person allowed it hours later or has typed /clear since. What the names had said until then
-        stays with coder. Where the log shows no such join, nobody can tell, and that is said."""
-        for how, command in (("plain", "agent-bus join {} --here"), ("other order", "agent-bus join --here '{}'"), ("two lines", "AB=~/bin/agent-bus; $AB join \\\n  {} --here"),
-                             ("a variable", "ME={}; agent-bus join $ME --here"), ("allowed late", "agent-bus join {} --here"), ("cleared", "agent-bus join {} --here"),
-                             ("opened again", "agent-bus join {} --here"),
-                             ("for the second time", "agent-bus join {} --here"), ("not in the log", "")):
+        """That one did not note when. blog's windows are open since the morning, and in them a join got the names later: the log shows when it said
+        so, also when the person allowed it hours later, or when the window has been cleared or opened again since. What the names had said until
+        then stays with coder. Where the log shows no such join, nobody can tell, and that is said."""
+        for how in "in the log", "allowed late", "for the second time", "cleared", "opened again", "not in the log":
             with self.subTest(how):
                 self.setUp()
                 w = self.before(claude=self.blog, codex=self.blog, coder=self.shop, joined=how == "for the second time")
-                rows = []
-                for text in "morning", "noon":
-                    self.later()
-                    rows += [{"ts": self.stamp(), "from": name, "to": "coder", "text": f"{text} of {name}"} for name in ("claude", "codex")]
-                    self.later()
-                    for name in ("claude", "codex") if text == "morning" else ():
-                        self.ran(w[name], f"agent-bus join {name} --here", failed=True)  # it was refused
-                        if command:
-                            self.ran(w[name], command.format(name), takes=3600 if how == "allowed late" else 1, meanwhile=lambda: rows.append(
-                                {"ts": self.stamp(), "from": name, "to": "coder", "text": f"meanwhile of {name}"}) if how == "allowed late" and name == "claude" else None)
-                    self.later()
+                rows, late = [], how == "allowed late"
+                write = lambda text, *names: rows.extend({"ts": self.stamp(), "from": name, "to": "coder", "text": f"{text} of {name}"} for name in names)
+                self.later()
+                write("morning", "claude", "codex")
+                self.later()
+                for name in "claude", "codex":
+                    self.ran(w[name], f"agent-bus join {name} --here | tail", f"{name} is taken: an open window of Claude Code has it")  # and the shell ends well
+                    self.ran(w[name], "agent-bus join helper", f"helper joined: no pane, so no bells")
+                    if how != "not in the log":
+                        self.ran(w[name], f"ME={name}; agent-bus join $ME --here", f"{name} is updated: no pane, so no bells", takes=3600 if late else 1,
+                                 meanwhile=lambda: write("meanwhile", *["claude"] * (late and name == "claude")))
+                self.later()
+                write("noon", "claude", "codex")
+                self.later()
                 local = lambda: json.loads((self.home / ".config/agent-bus/local.json").read_text())[str(self.bus)]
                 if how == "cleared":  # and that version had given the name to each new chat
                     w["claude"].clear(7)
@@ -251,21 +252,23 @@ class MixedProjects(Projects):
                 (self.bus / "coder").mkdir()
                 (self.bus / "coder/inbox.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
                 said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
-                stay = [row["text"] for row in rows if "noon" not in row["text"] or not command]
+                stay = [row["text"] for row in rows if "noon" not in row["text"] or how == "not in the log"]
                 self.assertEqual(self.letters("coder", self.shop), stay)
                 self.assertIn(f", so they stay with the one who has them: letter of claude: {stay[0]}", said)
 
-    def test_a_name_that_goes_to_another_chat_by_todays_join(self):
-        """The time is noted then, whatever a log shows: of a line that the refusal itself shows, and of a join that somebody typed at a terminal."""
-        for kind in "claude", "codex":
-            with self.subTest(kind):
+    def test_a_name_that_goes_to_another_project_by_todays_join(self):
+        """The time is noted then, whatever a log shows: of a line that the refusal itself shows, and of a join that somebody typed at a terminal. It
+        stays with the name in that project: when its chat gives it up, and when the next window there takes it."""
+        for kind, then in itertools.product(("claude", "codex"), ("goes on", "gives it up", "and the next window takes it")):
+            with self.subTest(kind, then=then):
                 self.setUp()
                 w = self.before(claude=self.shop, codex=self.shop, coder=self.shop, builder=self.blog)
                 chat = Window(self, 7, str(self.blog)) if kind == "claude" else self.chat(7, str(self.blog))
+                run = chat.run if kind == "claude" else lambda *args: self.by(chat, *args)
                 if kind == "claude":
                     chat.says("hello")
                     refused = chat.run("join", "claude", "--here")[1]
-                    self.ran(chat, "agent-bus join claude --here", failed=True)
+                    self.ran(chat, "agent-bus join claude --here", refused, code=1)
                     w["claude"].close()
                 else:
                     self.leave(w["codex"])
@@ -280,12 +283,36 @@ class MixedProjects(Projects):
                 self.later()
                 tasks = {n: {**t, "id": n} for n, t in {**tasks, "T2": task("blogs", kind)}.items()}
                 (self.bus / "board.json").write_text(json.dumps({"next": 3, "tasks": tasks}))
+                self.later()
+                if then != "goes on":
+                    run("join", "other", "--here")
+                if then == "and the next window takes it":
+                    if kind == "claude":
+                        Window(self, 8, str(self.blog)).run("join", "claude", "--here")
+                    else:
+                        self.by(self.chat(8, str(self.blog)), "join", "codex", "--here")
                 w["coder"].run("join", "coder", "--here", "--bus", "own")
                 self.assertEqual((self.tasks(self.shop), self.tasks(self.blog)), ([("coder", "shops")], [("coder", "blogs")]))
-                since = lambda: json.loads((self.home / ".config/agent-bus/local.json").read_text())[str(self.bus)].get("since", {})
-                self.assertEqual({*since()}, {kind})
-                (chat.run if kind == "claude" else lambda *args: self.by(chat, *args))("join", "other", "--here")
-                self.assertEqual({*since()}, {"other"})
+
+    def test_the_next_window_of_a_project(self):
+        """In the morning a new window takes the name of the one that was closed, by a join. It is the same project's, so all that it said stays its own."""
+        for program, first in itertools.product(("claude", "codex"), ("join", "read")):
+            with self.subTest(program, first=first):
+                self.setUp()
+                w = self.before(**{program: self.shop, "builder": self.blog})
+                w["builder"].run("join", "builder", "--here", "--bus", "shared")
+                (w[program].run if program == "claude" else lambda *args: self.by(w[program], *args))("send", "--to", "builder", "--no-bell", "of yesterday")
+                w[program].close() if program == "claude" else self.leave(w[program])
+                self.later(3600)
+                chat = Window(self, 7, str(self.shop)) if program == "claude" else self.chat(7, str(self.shop))
+                run = chat.run if program == "claude" else lambda *args: self.by(chat, *args)
+                if program == "claude":
+                    chat.says("hello")
+                if first == "read":
+                    run("read")
+                run("join", program, "--here")
+                run("join", program, "--here", "--bus", "own")
+                self.assertEqual((self.letters("builder", self.shop), self.letters("builder", self.blog)), (["of yesterday"], []))
 
     def test_a_broken_row(self):
         """Half of a row, as a full disk leaves it, and one that is cut within a letter. The move goes on, and both stay where they are. What
@@ -337,7 +364,7 @@ class MixedProjects(Projects):
         self.ok("join", "helper", cwd=self.blog)
         chat = self.chat(7, str(self.blog))
         self.by(chat, "read", "--me", "helper", cwd=self.blog)
-        self.ran(chat, "agent-bus read --me helper")
+        self.ran(chat, "agent-bus read --me helper", "no unread for helper")
         w["builder"].run("join", "builder", "--here", "--bus", "shared")
         w["coder"].run("send", "--to", "helper", "from shop")
         self.assertRegex(w["coder"].run("join", "coder", "--here", "--bus", "own")[1], 'wait for it: letter of coder: from shop. .*Run "[^"]* join helper --here"')
