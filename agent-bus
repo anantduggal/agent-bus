@@ -3217,7 +3217,7 @@ def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[s
             if state(t) == "waiting":
                 set_state(t, "open")
                 t["updated"] = utc()
-                t["notes"].append({"ts": utc(), "by": "agent-bus", "text": f"{tid} done: opened"})
+                note_opened(t, f"{tid} done")
                 opened.append(i)
                 news = "Open now"
             elif t["status"] == "blocked":
@@ -3278,7 +3278,8 @@ def cmd_task_update(args) -> None:
         if not changes:
             sys.exit("nothing to update: give --status, --pri, --owner, --after, --with, --files or --note")
         text = "; ".join(changes)
-        task["notes"].append({"ts": utc(), "by": sender, "text": by + text, "run": run, **written_in(sender)})
+        did = {f"{k}_{end}": of[k] for k in ("owner", "status") if task[k] != before[k] for end, of in (("from", before), ("to", task))}
+        task["notes"].append({"ts": utc(), "by": sender, "text": by + text, "did": did, "run": run, **written_in(sender)})
         task["updated"] = utc()
         told, opened = pass_on(args.id, old, board["tasks"])
         links = introduce([args.id, *linked(task), *linked(before)], board["tasks"])
@@ -3307,7 +3308,7 @@ def cmd_task_update(args) -> None:
             known = config()["agents"]
         working = before["status"] == "doing" and former in known
         if owner != former:
-            since = how_long(task, rf"(?:\w+ -> doing\b|owner .+ -> {re.escape(former)}(?:;|$))")
+            since = how_long(task, lambda did: did.get("status_to") == "doing" or did.get("owner_to") == former)
             had = f"{former} had it in work{since and ', ' + since}: its notes say how far it is" if working else ""
             parts.setdefault(owner, [head] if new != old else []).append(f"task {tid} is now yours, see agent-bus task show {tid}{had and '. ' + had}")
             if former in known and signed != PINGER:  # that one hands over what a silent agent has, and tells it all at once
@@ -3316,11 +3317,12 @@ def cmd_task_update(args) -> None:
             if had and signed == owner:
                 own_news.append(had)
         elif owner != signed:  # whoever has it hears when others close or open it, and what one does who had it before
-            had = (new != old or note) and how_long(task, f"owner {re.escape(signed)} -> ")
+            had = (new != old or note) and how_long(task, lambda did: did.get("owner_from") == signed)
             if had or new != old and {old, new} != {"open", "doing"}:
                 parts.setdefault(owner, [head])
             if had:
-                own_news.append(f"{tid} is with {owner} since {how_long(task, 'owner .+ -> ')}, not with you: {owner} has been told")
+                since = how_long(task, lambda did: "owner_to" in did)
+                own_news.append(f"{tid} is with {owner}{since and ' since ' + since}, not with you: {owner} has been told")
         for name in links:
             parts.setdefault(name, [head])
         if signed in links:
@@ -3353,12 +3355,20 @@ def cmd_task_update(args) -> None:
     deliver_each(messages)
 
 
-def how_long(task: dict, change: str) -> str:
-    """Since when a change of this kind is noted on the task; "" for never. Of the board only a length of time gets into a letter."""
+def note_opened(task: dict, why: str) -> None:
+    task["notes"].append({"ts": utc(), "by": "agent-bus", "text": f"{why}: opened", "did": {"status_from": "waiting", "status_to": "open"}})
+
+
+def how_long(task: dict, change) -> str:
+    """Since when agent-bus itself has made such a change of the task; "" for never. Its text is not asked: there a person writes, too. An entry
+    without `did` is from an older version, and what it changed is not known: then nothing is said. Only a length of time gets into a letter."""
     for n in reversed(task["notes"]):
-        if re.search(rf"(?:^|; |\) ){change}", str(n["text"])):
+        if not isinstance(n.get("did"), dict):
+            break
+        if change(n["did"]):
             with contextlib.suppress(*NO_ANSWER):
                 return age(time.time() - seconds(n["ts"]))
+            break
     return ""
 
 
@@ -6540,7 +6550,7 @@ def open_what_waited(tasks: dict) -> None:
     for t in tasks.values():
         if is_live(t) and state(t) == "waiting" and not unfinished(t, tasks):
             set_state(t, "open")
-            t["notes"].append({"ts": utc(), "by": "agent-bus", "text": "what it waited for is on the list of another project now: opened"})
+            note_opened(t, "what it waited for is on the list of another project now")
 
 
 def divide_local(file: str, to: Path, goes) -> None:
