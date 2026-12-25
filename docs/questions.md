@@ -19,7 +19,7 @@ print. A message you send is at most 1,500 characters.
 
 **What is on my disk?** `~/.agent-bus` has a folder for each project, such as `@shop-1a2b3c4d5e6f`; a bus from before projects had
 their own lies in `~/.agent-bus` itself, until you [take it apart](commands.md#several-projects-on-one-bus-from-before). In it are a `config.json`, a `board.json` with the tasks, and one folder per agent with
-its `inbox.jsonl` and, for read messages older than a week, `inbox-2026-01.jsonl` and so on. `~/.config/agent-bus` has the
+its `inbox.jsonl` and, for read messages older than a week, `inbox-2026-01.jsonl` and so on, and `sent.jsonl`, what it wrote to other projects. `~/.config/agent-bus` has the
 questions, who leads a group, the Claude Code and Codex sessions that joined with `--here`, and the panes where nothing is
 typed. You can read it all with `cat`. To remove agent-bus, delete both folders, the command, and the lines you pasted for your
 agents.

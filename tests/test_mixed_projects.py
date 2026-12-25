@@ -670,6 +670,21 @@ class MixedProjects(Projects):
         self.assertIn("which project wrote these to builder, so they stay with the one who has them: T2 whose", said)
         self.assertEqual([re.findall(r"^ *(T\d)", self.ok("task", "list", "--parked", cwd=folder), re.M) for folder in (self.shop, self.blog)], [["T1"], ["T2"]])
 
+    def test_what_went_to_a_third_project(self):
+        """The line that stays with whoever sent it goes with the project in which it was written, though one name wrote both."""
+        w = self.before(coder=self.shop, builder=self.blog)
+        Window(self, 9, str(self.folder("code/lab"))).join("other")
+        for name in "coder", "builder":
+            w[name].run("send", "--to", "other@lab", f"retry says {name}")
+        (self.bus / "coder/sent.jsonl").write_text((self.bus / "coder/sent.jsonl").read_text() + (self.bus / "builder/sent.jsonl").read_text().replace('"from": "builder"', '"from": "coder"'))
+        w["coder"].run("send", "--to", "builder@blog", "it lies on the same bus")
+        self.assertIn("coder -> builder@blog: it lies", w["coder"].run("find", "lies")[0])
+        self.ok("send", "--to", "other@lab", "--from", "deploy", "retry says a script", cwd=self.shop)
+        w["coder"].run("join", "coder", "--here", "--bus", "own")
+        self.assertEqual([sorted(re.findall(r"retry says \w+", self.typed("find", "says", cwd=folder))) for folder in (self.shop, self.blog)],
+                         [["retry says a", "retry says coder"], ["retry says builder"] * 2])
+        self.assertIn("coder -> builder@blog: it lies", self.typed("find", "lies", cwd=self.shop))
+
     def test_a_lead_who_moves_on_takes_the_name(self):
         """The window that had it hears that at once."""
         for before in ("claude", "codex"):
