@@ -1,4 +1,5 @@
 """Two projects got onto one bus before each had its own. Who works together, only their user knows."""
+import contextlib
 import fcntl
 import json
 import os
@@ -49,8 +50,11 @@ class MixedProjects(Projects):
     def test_it_is_asked_wherever_the_projects_meet(self):
         """Nobody ever has to write across for it. Nothing goes across, however often it is tried, until the user has said the word."""
         w = self.before({"team": ["coder", "builder"]}, lead=self.shop, coder=self.shop, builder=self.blog)
-        w["builder"].run("task", "add", "--owner", "builder", "--pri", "P1", "blogs")
+        w["builder"].run("task", "add", "--owner", "builder", "--pri", "P1", "--files", "blog/src/cart.py", "blogs")
         lead = w["lead"]
+        lead.run("send", "--to", "path:blog/src/cart.py", "may I?")  # it names the other repository, so it is meant so
+        self.assertEqual(len(w["builder"].got), 1)
+        del w["builder"].got[:]
         for command in (["send", "--to", "builder", "hello"], ["send", "--to", "coder,builder", "hello"], ["ask", "--to", "builder", "well?"],
                         ["task", "add", "--owner", "builder", "--pri", "P1", "shops"]) * 2:
             with self.subTest(command):
@@ -76,24 +80,29 @@ class MixedProjects(Projects):
         self.assertNotRegex(lead.run("board")[0] + lead.run("join", "lead", "--here")[0], ASKED)
 
     def half_mixed(self):
-        """claude is blog's by now, codex still shop's, and shop's claude window has no name."""
+        """claude is blog's by now, codex still shop's, and shop's claude window has no name. What it wrote before that is shop's all the same."""
+        early = self.world.time.strftime("%Y-%m-%dT%H:%M:%SZ", self.world.time.gmtime(self.now - 3600))
         w = self.before({"team": ["claude", "codex"]}, claude=self.blog, codex=self.shop, builder=self.blog, bot="")
         old = Window(self, 8, str(self.shop))
         old.says("hello")
         self.assertEqual(self.run_bus("who", cwd=self.home).returncode, 0)
-        rows = {"claude": [("codex", "shops letter"), ("builder", "blogs letter"), ("bot", "whose letter")], "codex": [("claude", "blogs reply"), ("bot", "to codex")]}
+        late = self.world.time.strftime("%Y-%m-%dT%H:%M:%SZ", self.world.time.gmtime(self.now))
+        rows = {"claude": [("codex", "shops letter"), ("builder", "blogs letter"), ("bot", "whose letter")], "codex": [("claude", "blogs reply"), ("bot", "to codex"), ("claude", "from before")]}
         for name, letters in rows.items():
             (self.bus / name).mkdir()
-            seen = {"ts": "2026-12-24T10:00:00Z", "from": "codex", "to": name, "text": "an old one"}
-            (self.bus / name / "inbox.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [seen, *({**seen, "from": a, "text": t} for a, t in letters)]))
+            seen = {"ts": late, "from": "codex", "to": name, "text": "an old one"}
+            (self.bus / name / "inbox.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [seen, *(
+                {**seen, "from": a, "text": t, "ts": early if t == "from before" else late} for a, t in letters)]))
             (self.bus / name / "cursor").write_text("1")
-        made = [("claude", "codex", "shops"), ("claude", "builder", "blogs"), ("claude", "bot", "whose"), ("codex", "codex", "own"), ("codex", "claude", "reply")]
+        made = [("claude", "codex", "shops"), ("claude", "builder", "blogs"), ("claude", "bot", "whose"), ("codex", "codex", "own"), ("codex", "claude", "reply"),
+                ("codex", "claude", "before"), ("codex", "claude", "begun")]
         tasks = {f"T{n}": {"id": f"T{n}", "pri": "P1", "owner": owner, "title": title, "status": "open", "pr": "", "by": by, "notes": [],
-                           "created": "2026-12-24T10:00:00Z", "updated": "2026-12-24T10:00:00Z"} for n, (owner, by, title) in enumerate(made, 1)}
+                           "created": early if title == "before" else late, "updated": late} for n, (owner, by, title) in enumerate(made, 1)}
         tasks["T4"].update(status="blocked", waiting=True, after=["T2"])  # behind one that stays
-        (self.bus / "board.json").write_text(json.dumps({"next": 6, "tasks": tasks, "subs": {"topic:x": {"who": ["claude", "codex"]}}}))
+        tasks["T7"].update(status="doing")  # whoever gave it, codex is at it
+        (self.bus / "board.json").write_text(json.dumps({"next": 8, "tasks": tasks, "subs": {"topic:x": {"who": ["claude", "codex"]}}}))
         questions = {f"Q{n}": {"id": f"Q{n}", "from": by, "to": to, "text": by, "short": "", "pane": None, "dialog": None, "state": "raised", "answer": "",
-                               "created": "2026-12-24T10:00:00Z", "updated": "2026-12-24T10:00:00Z", "told": self.now, "times": 1}
+                               "created": late, "updated": late, "told": self.now, "times": 1}
                      for n, (by, to) in enumerate((("codex", "claude"), ("builder", "claude")), 1)}
         (self.home / ".config/agent-bus/questions.json").write_text(json.dumps({str(self.bus): questions}))
         return w, old
@@ -101,9 +110,9 @@ class MixedProjects(Projects):
     def apart(self, w, old):
         """Each has what is its own, once; shop's old window has its name back with the next plain join."""
         self.assertRegex(old.run("join", "claude", "--here")[0], "claude (joined|is updated)")
-        self.assertEqual((self.letters("claude", self.shop), self.letters("codex", self.shop)), (["shops letter"], ["to codex"]))
+        self.assertEqual((self.letters("claude", self.shop), self.letters("codex", self.shop)), (["shops letter"], ["to codex", "from before"]))
         self.assertEqual((self.letters("claude", self.blog), self.letters("codex", self.blog)), (["blogs letter", "whose letter"], ["blogs reply"]))
-        self.assertEqual(self.tasks(self.shop), [("claude", "shops"), ("codex", "own")])
+        self.assertEqual(self.tasks(self.shop), [("claude", "shops"), ("codex", "before"), ("codex", "begun"), ("codex", "own")])
         self.assertEqual(self.tasks(self.blog), [("claude", "blogs"), ("claude", "whose"), ("codex", "reply")])
         self.assertRegex(self.ok("task", "show", "T4", cwd=self.shop), r"codex +open ")
         for folder, asker in ((self.shop, "codex"), (self.blog, "builder")):
@@ -127,7 +136,9 @@ class MixedProjects(Projects):
                     refused = old.run("join", "claude", "--here")[1]
                     self.assertIn("claude is taken", refused)
                     said = "".join(old.run(*self.words(refused)["own"]))
-                self.assertRegex(said, r"(?s)Nobody can tell whose .*whose letter.*T3 whose")
+                self.assertRegex(said, r"Nobody can tell whose claude is meant in these, so they stay with the one who has them: letter of bot: whose letter; T3 whose\n")
+                self.assertRegex(said, r"No window of shop has the name claude yet, and these wait for it: letter of codex: shops letter; T1 shops; Q1 codex\n")
+                self.assertRegex(said, r"No window of blog has the name codex yet, and these wait for it: letter of claude: blogs reply; T5 reply\n")
                 self.assertIn("bot stays", said)
                 self.apart(w, old)
 
@@ -168,6 +179,74 @@ class MixedProjects(Projects):
                 self.apart(w, old)
         self.assertGreater(step, 9)
 
+    def test_a_broken_row(self):
+        """Half of a row, as a full disk leaves it, and one that is cut within a letter. The move goes on, and both stay where they are."""
+        w, old = self.half_mixed()
+        box = self.bus / "claude/inbox.jsonl"
+        rows = box.read_bytes().splitlines(keepends=True)
+        box.write_bytes(b'{"text": "caf\xc3\n' + b"".join(rows) + b'{"ts": "x\n')
+        with open(self.bus / "codex/inbox.jsonl", "ab") as f:
+            f.write(b'{"ts": "x\n')
+        (self.bus / "claude/cursor").write_text("2")
+        self.assertIn("codex is updated", self.by(w["codex"], "join", "codex", "--here", "--bus", "own"))
+        new, = self.bus.glob("@shop-*")
+        self.assertNotIn("leaving", json.loads((self.bus / "config.json").read_text()))
+        self.assertIn("shops letter", (new / "claude/inbox.jsonl").read_text())
+        self.assertEqual((box.read_bytes().count(b"caf\xc3\n"), box.read_bytes().count(b'{"ts": "x\n')), (1, 1))
+        self.assertEqual((len(self.tasks(self.shop)), len(self.tasks(self.blog))), (4, 3))
+
+    def test_the_person_and_their_questions(self):
+        """What is meant for `you` goes along, and an answer never reaches an agent of the other project that asked under the same number."""
+        w = self.before(lead=self.shop, claude=self.blog)
+        w["lead"].run("ask", "--to", "you", "which cart?")
+        w["lead"].run("task", "add", "--owner", "you", "--pri", "P1", "try it")
+        w["lead"].run("join", "lead", "--here", "--bus", "own")
+        w["claude"].run("ask", "--to", "you", "which blog?")
+        read = self.typed("read", cwd=self.home)
+        for text in "which cart", "which blog", "for you: try it", "you            open    try it":
+            self.assertEqual(read.count(text), 1, read)
+        self.assertRegex(read, r"(?s)which blog.*\[shop\].*which cart.*try it")
+        self.assertIn("is closed", self.typed("answer", "Q1", "the red one", cwd=self.blog, code=1))
+        self.typed("answer", "Q1", "the red one", cwd=self.shop)
+        self.assertEqual(("red one" in "".join(w["lead"].got), "red one" in "".join(w["claude"].got)), (True, False))
+
+    def test_a_word_that_has_nothing_to_say_here(self):
+        """It is refused, and makes no bus. In a folder below, it is the word of the project above."""
+        w = self.before(lead=self.shop, claude=self.blog)
+        for folder, word in ((self.home, "own"), (self.folder("code/other"), "own"), (self.home, "shared")):
+            self.assertIn("Nothing was changed", self.typed("join", "lead", "--bus", word, cwd=folder, code=1))
+        self.assertEqual([*self.bus.glob("@*")], [])
+        self.typed("join", "lead", "--bus", "own", cwd=self.folder("code/shop/docs"))
+        self.assertEqual(len([*self.bus.glob("@shop-*")]), 1)
+        self.assertIn("Nothing was changed", w["lead"].run("join", "lead", "--here", "--bus", "shared")[1])
+        self.assertIn("lead is updated", w["lead"].run("join", "lead", "--here", "--bus", "own")[0])
+
+    def test_a_letter_that_comes_while_a_move_hangs(self):
+        """From a sandbox that cannot end the move. Its agent's folder has gone already."""
+        w, old = self.half_mixed()
+        real, count = os.rename, []
+        with patch("os.rename", lambda *a, **kw: (count.append(1), real(*a, **kw), (_ for _ in ()).throw(Killed))):
+            with contextlib.suppress(Killed):
+                self.by(w["codex"], "join", "codex", "--here", "--bus", "own")
+        self.assertEqual(len(count), 1)
+        (self.home / ".config/agent-bus/local.json.lock").chmod(0o400)
+        self.run_bus("send", "--from", "bot", "--to", "codex", "meanwhile", cwd=self.shop)
+        (self.home / ".config/agent-bus/local.json.lock").chmod(0o600)
+        self.ok("who", cwd=self.blog)
+        self.assertIn("meanwhile", self.letters("codex", self.shop))
+
+    def test_a_project_in_a_folder_that_is_called_like_a_word(self):
+        """It is shown with the folder above it, so the line that is offered means the project."""
+        for word in ("own", "shared"):
+            with self.subTest(word):
+                self.setUp()
+                self.claude(1, self.folder(f"code/{word}"), "lead")
+                offered = re.search(r"join claude --here --bus \S+", Window(self, 2, str(self.shop)).run("join", "claude", "--here")[0])[0]
+                third = Window(self, 3, str(self.blog))
+                third.run(*shlex.split(offered))
+                third.run("send", "--to", "lead", "hello")
+                self.assertRegex(third.run("who")[0], r"(?s)claude .*\nlead ")
+
     def test_two_say_it_at_the_same_moment(self):
         """Two of one project, or of two projects: each project has one bus in the end, with all of its agents."""
         for second in ("shop", "blog"):
@@ -207,7 +286,7 @@ class MixedProjects(Projects):
         w = self.before(lead=self.shop, coder=self.shop, builder=self.blog)
         self.ok("join", "tester", "--pane", "w1:p1", cwd=self.shop)
         wait = lambda: self.begin("wait", "--me", "coder", env={"CLAUDE_CODE_SESSION_ID": sid(2)})
-        first = wait()
+        first, screen = wait(), self.begin("now", "--watch", "30", cwd=self.shop)  # it only looks, and stops nobody
         for text in ("one", "two"):  # the second bell is a late one
             w["lead"].run("send", "--to", "tester", text)
         self.assertEqual(len(self.bells()), 1)

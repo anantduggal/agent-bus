@@ -43,11 +43,13 @@ folder gets another name: by the `origin` of its repository, or else the join as
 Before each project had its own bus, all agents of a computer shared one. If yours come from two projects, nobody but you knows whether
 they work together, so the agents ask you: when one writes to a name of the other project, when a name is taken, and below `board`,
 `task list` and `who`. Until you have said it, a name, a group and `all` mean one's own project there, and nothing else is sent;
-`send --to codex@blog` still writes across on purpose. You say it once, through any agent of the project:
+`send --to codex@blog` still writes across on purpose, and `path:blog/src/cart.py` names its project, too. You say it once, through
+any agent of the project:
 
-- `join NAME --here --bus own`: this project gets a bus of its own. Its agents go there with their mail and tasks. An unread message, a
-  task or a question under a name that both projects use goes with whoever wrote it. What you or a script wrote stays where it is, and
-  the command lists it. An open `wait` ends, and `read` says to start it again.
+- `join NAME --here --bus own`: this project gets a bus of its own. Its agents go there with their mail and tasks. What a name of the
+  other project wrote goes back to that project, if its window of today was open by then: unread messages, tasks and questions. Before
+  that the name may have been yours, so it stays with the agent that has it, like a task that somebody is doing. The command lists
+  what nobody can tell, and what waits for a name that has no window there yet. An open `wait` ends, and `read` says to start it again.
 - `join NAME --here --bus shared`: they are one team, as before, and nobody asks again.
 
 [Back to the front page](../README.md)
