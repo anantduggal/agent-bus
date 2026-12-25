@@ -46,11 +46,12 @@ they work together, so the agents ask you: when one writes to a name of the othe
 `send --to codex@blog` still writes across on purpose, and `path:blog/src/cart.py` names its project, too. You say it once, through
 any agent of the project:
 
-- `join NAME --here --bus own`: this project gets a bus of its own. Its agents go there with their mail and tasks. What an
-  agent wrote goes to the side of its project, also when it wrote to a name that only the other one has now: unread messages, tasks
-  and questions, from the moment its window of today joined. What is older stays with the agent that has it, for the name may have
-  been the other project's then, and so does a task that somebody is doing. The command lists what nobody can tell, and what waits for
-  a name that has no window there yet. An open `wait` ends, and `read` says to start it again.
+- `join NAME --here --bus own`: this project gets a bus of its own. Its agents go there with their mail and tasks. Each unread
+  message, task and question goes to the project in which it was written, also when it is for a name that only the other one has
+  now, and a task that somebody is doing goes where they are at it. What an older version has written does not say where: it goes
+  with its author if their chat's log shows since when the name is theirs. Else it stays with the agent that has it. The command
+  lists what nobody can tell, and what waits for a name that has no window there yet. An open `wait` ends, and `read` says to start
+  it again.
 - `join NAME --here --bus shared`: they are one team, as before, and nobody asks again.
 
 [Back to the front page](../README.md)
