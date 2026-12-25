@@ -6597,10 +6597,8 @@ def turn(args: list[str]) -> None:
     if not (found := shutil.which(command[0])):  # it takes no turn, and nothing is noted: a line that is typed wrongly can have a password in this place
         sys.exit(not_started(command[0], errno.EACCES if "/" in command[0] and os.path.exists(command[0]) else errno.ENOENT))
 
-    def stop(number: int, _) -> None:
-        raise KeyboardInterrupt(number)  # who asks for a name takes a SystemExit for "none is known"
-
-    on_signals(stop)
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:  # as with nohup
+        signal.signal(signal.SIGINT, signal.SIG_DFL)  # until it is the command it holds nothing that has to be cleared: each signal just ends it
     try:
         inside = dict(json.loads(os.environ.get("AGENT_TURN") or "{}"))  # the turns around this command, and which run of each it is
         path = turns_of(os.path.realpath(os.getcwd())) / name
@@ -6613,16 +6611,7 @@ def turn(args: list[str]) -> None:
             os.environ["AGENT_TURN"] = json.dumps({**inside, turn_key(path): run})
     except NO_ANSWER as e:
         sys.exit(f"nothing was run: {plain(e)}")
-    except KeyboardInterrupt as e:  # a shell stops its script only when it sees the signal
-        signal.signal(e.args[0], signal.SIG_DFL)
-        os.kill(os.getpid(), e.args[0])
     become(found, command)
-
-
-def on_signals(what) -> None:
-    for number in TURN_SIGNALS:
-        if signal.getsignal(number) != signal.SIG_IGN:  # as with nohup
-            signal.signal(number, what)
 
 
 def turns_of(folder: str) -> Path:
@@ -6692,38 +6681,36 @@ def take_turn(lock, path: Path, inside: dict) -> bool:
 @contextlib.contextmanager
 def noted_wait(path: Path, inside: dict):
     """While a command inside of one turn waits for another one, that is noted for all. So the one that would close a circle is refused, and
-    the others get their turn."""
+    the others get their turn. Each holds the lock of its own note, so that of one who was killed counts no more."""
     if not inside:
         yield
         return
-    turns, me = path.parent.parent, secrets.token_hex(6)
-
-    def run_of(key: str) -> str:
-        return turn_note(turns / key).get("run", "")
-
-    def change(what) -> None:
-        with locked(turns / "waits.lock"):
-            waits = {who: its for who, its in read_turns(turns / "waits.json").items()
-                     if isinstance(its, dict) and isinstance(its.get("for"), str) and isinstance(its.get("inside"), dict)}
-            what(waits)
-            replace_file(turns / "waits.json", json.dumps({who: its for who, its in waits.items() if any(run_of(key) == run for key, run in its["inside"].items())}))
-
-    def begin(waits: dict) -> None:
-        ask, seen = [turn_key(path)], set()
+    turns, waits, ask, seen = path.parent.parent, [], [turn_key(path)], set()
+    mine = turns / f"{secrets.token_hex(6)}.wait"
+    with locked(turns / "waits.lock"):
+        for file in turns.glob("*.wait"):
+            with contextlib.suppress(FileNotFoundError), open_file(file) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    remove_file(file)
+                except BlockingIOError:
+                    waits.append(json.load(f))
         while ask:
-            if (run := run_of(key := ask.pop())) in inside.values():
+            if (run := turn_note(turns / (key := ask.pop())).get("run", "")) in inside.values():
                 sys.exit(f"nothing was run: whoever has {path.name} waits for {key.partition('/')[2]}, which this command is inside of. "
                          "Neither would ever end. Take one name for both, or always the same one first")
             if key not in seen:
                 seen.add(key)
-                ask += [its["for"] for its in waits.values() if run in its["inside"].values()]
-        waits[me] = {"for": turn_key(path), "inside": inside}
-
-    change(begin)
+                ask += [its["for"] for its in waits if run in its["inside"].values()]
+        note = open_file(mine, "x")
+        fcntl.flock(note, fcntl.LOCK_EX)
+        json.dump({"for": turn_key(path), "inside": inside}, note)
+        note.flush()
     try:
         yield
     finally:
-        change(lambda waits: waits.pop(me, None))
+        remove_file(mine)
+        note.close()
 
 
 def keep_turn(lock, path: Path, ended: dict) -> None:
@@ -6753,7 +6740,7 @@ def wait_for_end(pid: int) -> None:
     with contextlib.suppress(OSError, AttributeError):
         if hasattr(select, "kqueue"):
             event, = select.kqueue().control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 1)
-            if not event.flags & select.KQ_EV_ERROR:
+            if not event.flags & select.KQ_EV_ERROR or event.data == errno.ESRCH:  # so it says of one that has ended before we ask, and is not fetched yet
                 return
         else:
             select.select([os.pidfd_open(pid)], [], [])
@@ -6764,9 +6751,8 @@ def wait_for_end(pid: int) -> None:
 
 def become(found: str, command: list[str]) -> None:
     """From here on this process is the command. So the terminal, each signal, what is open and how it ends are as without agent-turn."""
-    for number in (*TURN_SIGNALS, signal.SIGPIPE, signal.SIGXFSZ):  # Python has begun with ignoring the last two
-        if number not in TURN_SIGNALS or signal.getsignal(number) != signal.SIG_IGN:
-            signal.signal(number, signal.SIG_DFL)
+    for number in signal.SIGPIPE, signal.SIGXFSZ:  # Python has begun with ignoring them
+        signal.signal(number, signal.SIG_DFL)
     try:
         os.execv(found, command)
     except OSError as e:
