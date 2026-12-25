@@ -4,8 +4,9 @@
 |---|---|
 | `init`, `join NAME` | make the bus; add an agent, change its pane or reminders, or add it to a group |
 | `join NAME --here` | run by a Claude Code or Codex agent: its mail wakes that session, and later [the one that follows it](delivery.md#closing-and-opening-again) in that folder |
+| `join NAME --here --bus blog` | work with the agents of the project `blog`, on their bus; for a project that has no other agents yet |
 | `join none --here` | this chat has no name, and gets none by itself |
-| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`) |
+| `send --to NAME "text"` | message one agent, several (`a,b`), or a group (`join NAME --group team`). A name means your own project's agent; `codex@blog` is the one of the project `blog` |
 | `read --me NAME` | print new messages, mark them read, then list your open tasks. An agent that names another one sees that mail, and it stays unread there |
 | `read --group team --me lead` | for whoever leads: messages, task changes and commits since the last look |
 | `peek --me NAME` | count new messages without marking them |
@@ -27,6 +28,11 @@
 `AGENT_BUS_NAME` is set. When you type a command in a terminal of your own, you are `you`: `agent-bus send --to lead "ship it"`
 comes from you, and `agent-bus read` shows what the agents send back. A session that signs with a name no agent has, such as
 `--from ci`, sends under its own, with that one in front of the text, so an answer arrives. A program of another kind that gives its commands a terminal
-counts as you, too: set `AGENT_BUS_NAME` there. `AGENT_BUS_ROOT` moves the bus to another folder.
+counts as you, too: set `AGENT_BUS_NAME` there.
+
+**Which project a command means:** that of its chat, wherever the chat has gone since; else that of the folder. In a folder that
+belongs to no project, `who`, `board` and `now` show each project, and a name is enough if only one project has it: else the command
+lists the addresses and sends nothing. What is sent to `you` is shown in every folder. `AGENT_BUS_ROOT` puts everything on one bus, in
+the folder that it names.
 
 [Back to the front page](../README.md)

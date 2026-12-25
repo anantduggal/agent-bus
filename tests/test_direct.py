@@ -220,7 +220,7 @@ class Direct(Bus):
         code = ("import argparse, importlib.machinery, importlib.util, sys; l = importlib.machinery.SourceFileLoader('bus', sys.argv[1]); "
                 "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('bus', l)); l.exec_module(m); row = {'from': 'b'}; "
                 "looks = [[row], [], [row], [row]]; m.news = lambda me, *but: looks.pop(0); slept = []; m.time.sleep = slept.append; "
-                "m.cmd_wait(argparse.Namespace(me='a')); print(len(looks), slept == [m.QUEUE_LOOK_S, 1, m.QUEUE_LOOK_S])")
+                "m.cmd_wait(argparse.Namespace(me='a', buses=[])); print(len(looks), slept == [m.QUEUE_LOOK_S, 1, m.QUEUE_LOOK_S])")
         r = self.world.run([sys.executable, "-B", "-c", code, str(self.tool)], env=self.env, capture_output=True, text=True, timeout=WAIT_S)
         self.assertEqual(r.stdout.splitlines()[-1:], ["0 True"], r.stderr)
 
