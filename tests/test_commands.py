@@ -399,7 +399,7 @@ class Commands(Bus):
 
     def test_failed_means_not_sent(self):
         """Otherwise the sender tries again and the agent gets it twice."""
-        for name, damage in (("cursor", b"x"), ("inbox.jsonl", b"\xff\n"), ("last_bell/x", b"")):
+        for name, damage, code in ("cursor", b"x", 1), ("inbox.jsonl", b"\xff\n", 0), ("last_bell/x", b"", 1):  # a damaged line stops no letter
             with self.subTest(name=name):
                 shutil.rmtree(self.root / "a", ignore_errors=True)
                 (self.root / "a").mkdir()
@@ -407,9 +407,9 @@ class Commands(Bus):
                 (self.root / "a" / name).write_bytes(damage)
                 before = len(self.inbox("b"))
                 r = self.run_bus("send", "--to", "g", "--from", "boss", "hi")
-                self.assertEqual((r.returncode, len(self.inbox("b"))), (1, before + 1))
+                self.assertEqual((r.returncode, len(self.inbox("b"))), (code, before + 1))
                 stored = b"hi" in ((self.root / "a/inbox.jsonl").read_bytes() if (self.root / "a/inbox.jsonl").exists() else b"")
-                self.assertEqual("sent #" in r.stderr, stored, r.stderr)
+                self.assertEqual("sent #" in r.stderr or not code, stored, r.stderr)
 
     def test_misspelled_name_in_a_group_stops_the_send(self):
         self.cfg["groups"]["g"] = ["a", "bulder"]

@@ -125,11 +125,11 @@ class Tidy(Bus):
                 self.assertEqual(self.shown("--all"), [("1", "m1"), ("2", "m2"), ("3", "m3"), ("4", "m4")])
 
     def test_stopped_halfway_every_view_is_right(self):
-        """The archive is written, in full or to the middle of a letter, and the inbox still has the same messages: at the first
-        tidying, and at one after that."""
+        """The archive is written, in full or to the middle of a letter, also of the first one of a month, and the inbox still has the
+        same messages: at the first tidying, and at one after that."""
         self.ok("join", "boss", "--group", "g")
         inbox = self.root / "boss/inbox.jsonl"
-        self.fill([12, 11, 11, 2])
+        self.fill([45, 11, 11, 2])
         rows = inbox.read_text().replace("m3", "é").splitlines(keepends=True)
         for tidied in (0, 1):
             for p in (self.root / "boss").glob("*"):
@@ -147,15 +147,16 @@ class Tidy(Bus):
         self.ok("read", "--me", "boss")
         archive = sorted((self.root / "boss").glob("inbox-*.jsonl"))[-1]
         whole = archive.read_bytes()
-        for cut in (len(whole), whole.index("é".encode()) + 1):
+        for cut in (len(whole), whole.index("é".encode()) + 1, 9):
             with self.subTest(tidied=tidied, cut=cut):
                 inbox.write_bytes(before)
                 archive.write_bytes(whole[:cut])
                 (self.root / "looked.json").unlink(missing_ok=True)
-                out = self.ok("read", "--group", "g", "--me", "b", "--since", "720")
+                out = self.ok("read", "--group", "g", "--me", "b", "--since", "1440")
                 self.assertEqual([out.count(t) for t in ("m1", "m2", "é", "m4")], [1, 1, 1, 1], out)
-                self.assertIn("boss", self.ok("graph", "--since", "720"))
+                self.assertIn("boss", self.ok("graph", "--since", "1440"))
                 self.assertEqual([t for _, t in self.shown("--all")], ["m1", "m2", "é", "m4"])
+                self.assertNotIn("damaged", self.ok("read", "--me", "boss", "--all"))
                 self.ok("read", "--me", "boss")
                 self.assertEqual([r["n"] for r in self.archived()], [1, 2, 3])
 
@@ -184,6 +185,7 @@ class Tidy(Bus):
                                  for x in inbox.read_text().splitlines()), encoding="utf-8")
         self.ok("read", "--me", "boss")
         self.assertEqual(self.ok("read", "--me", "boss", "--all").count("m1"), 1)
+        self.assertNotIn("damaged", self.ok("read", "--me", "boss", "--all"))
         self.assertIn("m1", self.ok("read", "--group", "g", "--me", "b", "--since", "720"))
         self.ok("graph", "--since", "720")
 
