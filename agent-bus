@@ -641,7 +641,7 @@ def cmd_join(args) -> None:
                 if not args.take:
                     ask_before_taking(noted(), name, kind, here)
                 barred = e
-        moved = agent["pane"] not in (None, had) and args.seen and not registered(name)  # who has a chat works where that was opened
+        moved = agent.get("pane") not in (None, had) and args.seen and not registered(name)  # who has a chat works where that was opened
         if args.project and (here and (new or not barred) or (new or moved) and not is_nobodys(args.folder)):
             note_project(agent, args.folder)
     if args.project:
@@ -5321,7 +5321,9 @@ def projects_of(agents: dict) -> dict[str, tuple[set, str]]:
     found, where = {}, functools.cache(lambda: folders_of(agents))
     for name, agent in agents.items():
         with contextlib.suppress(KeyError, TypeError):
-            found[name] = {*agent["project"]["marks"]}, str(agent["project"]["main"])
+            found[name] = {*agent["project"]["marks"]}, (main := str(agent["project"]["main"]))
+            if (now := os.path.realpath(main)) != main:  # it was moved, and a link in its place says where to
+                found[name] = found[name][0] | project_of(now)[0], now
         if name not in found and name in where():
             found[name] = project_of(where()[name])[:2]
     return found
@@ -5801,7 +5803,7 @@ def leave(args, to: str, ours: set[str], theirs: set[str], kind: str, here: str)
         noted_of = [[cfg["agents"][name].get("project", {}) for name in names & cfg["agents"].keys()] for names in (ours, theirs)]
         marks = [{mark for project in projects for mark in project.get("marks", ())} for projects in noted_of]
         # a folder that is gone was renamed, perhaps by those who leave now: it does not say that a thing belongs to those who stay
-        gone = {digest(project["main"]) for project in noted_of[1] if "main" in project and not os.path.isdir(project["main"])}
+        gone = {digest(main) for project in noted_of[1] if (main := project.get("main")) and not os.path.isdir(main)}
         cfg["leaving"] = {"to": to, "home": args.project, "marks": [sorted(marks[0]), sorted(marks[1] - gone)], "ours": sorted(ours), "theirs": sorted(theirs), "since": since_when(ours | theirs), "by": args.name}
     finish_leaving()
 
@@ -5959,32 +5961,33 @@ def finish_leaving() -> None:
         agents.update(nobody_yet(ROOT))
         cfg["groups"] = {group: left for group, names in cfg.get("groups", {}).items() if (left := [n for n in names if n not in ours]) or not names}
         del cfg["leaving"]
+
+        def in_lines(texts) -> str:
+            return "".join(f"\n  {text}" for text in texts)  # all of them: it is said only once
+
         said = [f"{short(plan['home'])} has a bus of its own now, with {', '.join(sorted(ours))}, their mail, open tasks and questions."]
         for name in sorted(nobodys):
             lies = " What lies there cannot be read."
             with contextlib.suppress(*NO_ANSWER):
-                lies = "".join(f" There lie: {some_of([text for *_, text in found])}" for found in open_things({name}, of_task).values())
+                lies = "".join(f" There lie:{in_lines(text for *_, text in found)}" for found in open_things({name}, of_task).values())
             said.append(f"{name} stays: nobody knows whose it is.{lies}")
         twice = {name for _, name, _ in alone} | {plan.get("by")} & theirs
-        for name in sorted(there.keys() | here.keys()):  # a name on both sides, or one that the other project, nobody knows who, or the one who had an author's name wrote to
-            if found := [text for things, side in ((here, ours), (there, theirs)) for author, at, project, text in things.get(name, [])
-                         if not sure(author, at, project) and (name in twice or author in side | nobodys or author in plan["since"])]:
+        for name in sorted(there.keys() | here.keys()):
+            if found := [(author in its_own, text) for things, its_own in ((here, theirs), (there, ours)) for author, at, project, text in things.get(name, [])
+                         if not sure(author, at, project)]:
                 whom = f'the bus name "{PERSON}" (the person)' if name == PERSON else name
                 what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {whom}"
-                said.append(f"Nobody can tell {what}, so they stay with the one who has them: {some_of(found)}")
+                said.append(f"Nobody can tell {what}, so they stay with the one who has them:"
+                            + in_lines(text for _, text in sorted(found, key=lambda one: one[0])))  # what may have come across first
         for root, name, found in alone:
             if (found := [text for author, at, project, text in found if sure(author, at, project)]) and name not in (PERSON, plan.get("by") if root == new else ""):
                 where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
                 main = plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")
-                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}." + (f" {paste_it(name, main)}" if name in windows else ""))
+                said.append(f"{where} nobody has the name {name} yet, and these wait for it:{in_lines(found)}" + (f"\n{paste_it(name, main)}" if name in windows else ""))
         for name in ours:
             wake_after_move(name, new)
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
     print(*said, sep="\n", file=sys.stderr)
-
-
-def some_of(texts: list[str]) -> str:
-    return "; ".join(texts[:10]) + (f"; and {len(texts) - 10} more" if len(texts) > 10 else "")
 
 
 def wake_after_move(name: str, new: Path) -> None:
@@ -6094,7 +6097,7 @@ def open_things(names: set[str], of_task) -> dict[str, list[tuple[str, str, obje
         for line in lines:
             with contextlib.suppress(ValueError, TypeError, LookupError):  # a broken row is nobody's
                 row = clean(json.loads(line))
-                if "went" not in row and row["from"] != "agent-bus" and row.get("topic") not in asked:
+                if "went" not in row and row["from"] not in ("agent-bus", PINGER) and row.get("topic") not in asked:
                     found.setdefault(name, []).append((row["from"], row["ts"], row.get("project"), f"letter of {row['from']}: {clip(row['text'], 80)}"))
     for t in filter(is_live, board_load()["tasks"].values()):
         if t["owner"] in names:

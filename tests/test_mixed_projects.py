@@ -66,6 +66,10 @@ class MixedProjects(Projects):
         self.assertRegex(said, ASKED)
         return {line.split()[-1]: shlex.split(line)[1:] for line in said.splitlines() if re.search(r" --bus (own|shared)$", line)}
 
+    def flat(self, said):
+        """Each thing stands in a line of its own. Here they are one behind the other."""
+        return said.replace(":\n  ", ": ").replace("\n  ", "; ")
+
     def letters(self, name, folder):
         return re.findall(r"^#\d+ .*?: (.*)$", self.ok("read", "--keep", "--me", name, cwd=folder), re.M)
 
@@ -163,12 +167,13 @@ class MixedProjects(Projects):
                     refused = old.run("join", "claude", "--here")[1]
                     self.assertIn("claude is taken", refused)
                     said = "".join(old.run(*self.words(refused)["own"]))
+                said = self.flat(said)
                 self.assertRegex(said, r"Nobody can tell whose claude is meant in these, so they stay with the one who has them: letter of bot: whose letter; T3 whose\n")
                 self.assertRegex(said, r"Nobody can tell which project wrote these to builder, .*: letter of codex: to builder before\n")
                 paste = r'Ask your user to paste this into its window in \S+/code/%s, or into a new one there: Run "\S*agent-bus join %s --here"'
-                waits = "In shop nobody has the name claude yet, and these wait for it: letter of codex: shops letter; T1 shops; Q1 codex. "
+                waits = "In shop nobody has the name claude yet, and these wait for it: letter of codex: shops letter; T1 shops; Q1 codex\n"
                 self.assertEqual(waits in said, said_by == "codex", "where it is said by that window, it has the name now")
-                self.assertRegex(said, "On the bus from before nobody has the name codex yet, and these wait for it: letter of claude: blogs reply; T5 reply. "
+                self.assertRegex(said, "On the bus from before nobody has the name codex yet, and these wait for it: letter of claude: blogs reply; T5 reply\n"
                                  + paste % ("blog", "codex"))
                 if said_by == "codex":
                     self.assertRegex(said, waits + paste % ("shop", "claude"))
@@ -263,7 +268,7 @@ class MixedProjects(Projects):
                         row["ts"] = self.stamp()
                 (self.bus / "coder").mkdir()
                 (self.bus / "coder/inbox.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
-                said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
+                said = self.flat(w["coder"].run("join", "coder", "--here", "--bus", "own")[1])
                 stay = [row["text"] for row in rows if "noon" not in row["text"] or how == "not in the log" or how in ("given up", "a pane") and row["from"] == "claude"]
                 self.assertEqual(self.letters("coder", self.shop), stay)
                 self.assertIn(f", so they stay with the one who has them: letter of claude: {stay[0]}", said)
@@ -320,31 +325,60 @@ class MixedProjects(Projects):
         shutil.rmtree(self.home / "elsewhere/login")
         for name in "coder", "builder":
             self.ok("send", "--from", "visitor", "--to", name, "--no-bell", "from a third", cwd=self.folder("code/lab"))
-        said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
+        said = self.flat(w["coder"].run("join", "coder", "--here", "--bus", "own")[1])
         self.assertEqual((self.tasks(self.shop), self.tasks(self.blog)), ([("builder", "review")], [("builder", "begun")]))
         self.assertRegex("; ".join(self.letters("builder", self.shop)), "a letter; new task T1 .*review; question Q1 ")
         self.assertEqual((self.letters("coder", self.shop), self.letters("builder", self.blog)[-3:]), (["from a third"], ["from home", "from a script", "from a third"]))
         self.assertRegex(self.ok("question", cwd=self.shop), "Q1 codex -> builder")
-        self.assertRegex(said, "so they stay with the one who has them: .*letter of boss: from home; letter of robot: from a script; letter of visitor: from a third\n")
+        self.assertRegex(said, "so they stay with the one who has them: .*letter of robot: from a script; letter of visitor: from a third; letter of boss: from home\n")
 
     def test_a_project_whose_folder_was_renamed(self):
         """What it wrote before does not count as blog's because one of its own agents was not opened again and is still noted in the old folder.
-        That folder is gone, so it says nothing: what the lead has goes along, and what others have is named."""
+        That folder is gone, so it says nothing: a thing goes with who has it. Each one is named, however many they are, also what a person typed;
+        what an agent has from its own side stands last."""
+        for leaves in "coder", "builder":
+            with self.subTest(leaves):
+                self.setUp()
+                w = self.before(codex=self.shop, coder=self.shop, builder=self.blog, joined=False)
+                w["builder"].run("join", "builder", "--here", "--bus", "shared")
+                for by, to in ("coder", "coder"), ("codex", "coder"), ("coder", "codex"), ("coder", "builder"):
+                    args = "task", "add", "--owner", to, "--pri", "P1", f"{by}s"
+                    self.by(w[by], *args) if by == "codex" else w[by].run(*args)
+                for n in range(12):
+                    w["coder"].run("task", "add", "--owner", "coder", "--pri", "P1", f"more{n}")
+                self.by(w["codex"], "send", "--to", "coder", "--no-bell", "a letter")
+                self.typed("send", "--to", "builder", "--no-bell", "by hand", cwd=self.shop)
+                there = self.shop.rename(self.shop.with_name("shop2"))
+                new = Window(self, 8, str(there))
+                new.says("hello")
+                new.run("join", "coder", "--here", "--take", "--bus", "shop")
+                said = (new if leaves == "coder" else w["builder"]).run("join", leaves, "--here", "--bus", "own")[1]
+                shops, others = [("coder", "coders"), ("coder", "codexs"), *[("coder", f"more{n}") for n in sorted(range(12), key=str)]], [("builder", "coders")]
+                self.assertEqual((self.tasks(there), self.tasks(self.blog)), (shops, [*others, ("codex", "coders")]) if leaves == "coder" else ([*shops, ("codex", "coders")], others))
+                self.assertIn("a letter", self.letters("coder", there))
+                lists = dict(re.findall(r"Nobody can tell .*?(builder|codex|coder)\b.*:((?:\n  .*)+)", said))
+                named = {name: re.findall(r"^  (?:T\d+ |letter of )(.*)$", its, re.M) for name, its in lists.items()}
+                self.assertEqual((named["builder"], named["codex"]), (["you: by hand", "coders"], ["coder: new task T3 P1 for you: coders", "coders"]))
+                self.assertEqual(sorted(named["coder"]), sorted(["codex: a letter", "coders", "codexs", *[f"more{n}" for n in range(12)]]))
+                if leaves == "coder":
+                    self.assertEqual(named["coder"][:3], ["codex: a letter", "codexs", "coders"])
+
+    def test_a_link_where_the_project_was(self):
+        """It says where the project is now. So who is still noted in the old folder goes along, and so does what was written there."""
         w = self.before(codex=self.shop, coder=self.shop, builder=self.blog, joined=False)
         w["builder"].run("join", "builder", "--here", "--bus", "shared")
-        for by, to in ("coder", "coder"), ("codex", "coder"), ("coder", "codex"), ("coder", "builder"):
+        for by, to in ("codex", "codex"), ("codex", "builder"), ("builder", "codex"):
             args = "task", "add", "--owner", to, "--pri", "P1", f"{by}s"
             self.by(w[by], *args) if by == "codex" else w[by].run(*args)
-        self.by(w["codex"], "send", "--to", "coder", "--no-bell", "a letter")
-        there = self.shop.rename(self.shop.with_name("shop2"))
+        w["coder"].run("read")
+        there = self.shop.rename(self.folder("work") / "shop")
+        self.shop.symlink_to(there)
         new = Window(self, 8, str(there))
         new.says("hello")
-        new.run("join", "coder", "--here", "--take", "--bus", "shop")
+        new.run("join", "coder", "--here", "--take")
         said = new.run("join", "coder", "--here", "--bus", "own")[1]
-        self.assertEqual((self.tasks(there), self.tasks(self.blog)), ([("coder", "coders"), ("coder", "codexs")], [("builder", "coders"), ("codex", "coders")]))
-        self.assertIn("a letter", self.letters("coder", there))
-        for name in "builder", "codex":
-            self.assertRegex(said, f"which project wrote these to {name}, so they stay with the one who has them: .*coders")
+        self.assertRegex(said, "^shop has a bus of its own now, with coder, codex, ")
+        self.assertEqual((self.tasks(there), self.tasks(self.blog)), ([("builder", "codexs"), ("codex", "codexs")], [("codex", "builders")]))
 
     def test_a_codex_chat_without_a_log_in_the_folder_of_the_other_project(self):
         """Nothing says where it was opened: what it writes there is not blog's for that. It stays with who has it, and is named."""
@@ -387,7 +421,7 @@ class MixedProjects(Projects):
             (self.bus / to / "inbox.jsonl").write_text(json.dumps({"ts": self.stamp(), "from": by, "to": to, "text": text}) + "\n")
         (self.bus / "board.json").write_text(json.dumps({"next": 2, "tasks": {"T1": {
             "id": "T1", "pri": "P1", "owner": "claude", "title": "review", "status": "open", "pr": "", "by": "coder", "notes": [], "created": self.stamp(), "updated": self.stamp()}}}))
-        said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
+        said = self.flat(w["coder"].run("join", "coder", "--here", "--bus", "own")[1])
         self.assertIn("claude stays: nobody knows whose it is. There lie: letter of coder: for claude; T1 review\n", said)
         for name, text in ("coder", "from claude"), ("codex", "to blog"):
             self.assertIn(f"which project wrote these to {name}, so they stay with the one who has them: letter of claude: {text}\n", said)
@@ -407,7 +441,7 @@ class MixedProjects(Projects):
             "T1": {**task, "id": "T1", "owner": "claude", "by": "coder", "title": "shops", "status": "doing", "notes": [
                 {"ts": morning, "by": "claude", "text": "open -> doing"}, {"ts": self.stamp(), "by": "coder", "text": "hurry"}]},
             "T2": {**task, "id": "T2", "owner": "builder", "by": "claude", "title": "whose", "status": "open", "notes": []}}}))
-        said = w["coder"].run("join", "coder", "--here", "--bus", "own")[1]
+        said = self.flat(w["coder"].run("join", "coder", "--here", "--bus", "own")[1])
         self.assertEqual((self.tasks(self.shop), self.tasks(self.blog)), ([("claude", "shops")], [("builder", "whose")]))
         self.assertIn("which project wrote these to builder, so they stay with the one who has them: T2 whose\n", said)
 
@@ -504,7 +538,7 @@ class MixedProjects(Projects):
         self.ran(chat, "agent-bus read --me helper", "no unread for helper")
         w["builder"].run("join", "builder", "--here", "--bus", "shared")
         w["coder"].run("send", "--to", "helper", "from shop")
-        self.assertRegex(w["coder"].run("join", "coder", "--here", "--bus", "own")[1], 'wait for it: letter of coder: from shop. .*Run "[^"]* join helper --here"')
+        self.assertRegex(w["coder"].run("join", "coder", "--here", "--bus", "own")[1], 'wait for it:\n  letter of coder: from shop\n.*Run "[^"]* join helper --here"')
 
     def test_a_word_that_has_nothing_to_say_here(self):
         """It is refused, and makes no bus. In a folder below, it is the word of the project above."""
