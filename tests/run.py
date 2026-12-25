@@ -58,6 +58,7 @@ MUTANTS = [
     ('mixed: a letter goes with its writer', '            pass_letters(name, new, goes)\n', '            pass\n', ['test_each_project_by_itself']),
     ('mixed: a letter that is not ours', '            at_bus(new, pass_letters, name, ROOT, lambda *letter: not goes(*letter))\n', '', ['test_each_project_by_itself']),
     ('mixed: a task of before goes with its maker', '(author if sure(author, at, project) else has_it) in ours', 'has_it in ours', ['test_each_project_by_itself']),
+    ('mixed: an entry without a pane', 'if kind == "here" and agent.get("pane") and', 'if kind == "here" and (agent.get("pane") or sys.exit("no pane")) and', ['test_an_entry_that_was_written_by_hand']),
     ('mixed: what cannot be told', 'if not sure(author, at, project)]:', 'if False]:', ['test_each_project_by_itself']),
     ('mixed: whoever wrote it', 'if not sure(author, at, project)]:', 'if not sure(author, at, project) and author != PERSON]:', ['test_a_project_whose_folder_was_renamed']),
     ('mixed: all of them are named', 'for text in texts)  # all of them', 'for text in [*texts][:10])  # all of them', ['test_a_project_whose_folder_was_renamed']),

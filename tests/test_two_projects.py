@@ -195,6 +195,14 @@ class TwoProjects(Projects):
         self.mail("claude", "a question", "you", cwd=self.shop)
         self.assertEqual(len(second.got), 1)
 
+    def test_an_entry_that_was_written_by_hand(self):
+        """It says nothing of a pane. The window that joins with the name gets it."""
+        self.claude(1, self.shop, "lead")
+        config, = self.bus.glob("@shop-*/config.json")
+        config.write_text(json.dumps({"agents": {**json.loads(config.read_text())["agents"], "coder": {"bell_s": 120}}, "groups": {}}))
+        self.claude(2, self.shop, "coder")
+        self.assertRegex(self.ok("who", cwd=self.shop), "(?m)^coder +pane=none +bell_s=120 ")
+
     def test_two_windows_that_join_at_the_same_moment(self):
         """One gets the name. The other hears that and nothing else, and leaves nothing behind, also if it began first."""
         for before in ("nobody", "a closed window"):

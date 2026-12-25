@@ -645,7 +645,7 @@ def cmd_join(args) -> None:
         if args.project and (here and (new or not barred) or (new or moved) and not is_nobodys(args.folder)):
             note_project(agent, args.folder)
     if args.project:
-        if kind == "here" and agent["pane"] and agent["pane"] == os.environ.get("HERDR_PANE_ID"):
+        if kind == "here" and agent.get("pane") and agent["pane"] == os.environ.get("HERDR_PANE_ID"):
             free_pane(agent["pane"])
         if first and (others := neighbours()):
             join = f"{this_command()} join {shlex.quote(name)}" + (" --here" if args.here else f" --codex {args.codex}" if args.codex else "")
@@ -5972,6 +5972,11 @@ def finish_leaving() -> None:
                 lies = "".join(f" There lie:{in_lines(text for *_, text in found)}" for found in open_things({name}, of_task).values())
             said.append(f"{name} stays: nobody knows whose it is.{lies}")
         twice = {name for _, name, _ in alone} | {plan.get("by")} & theirs
+        for root, name, found in alone:
+            if (found := [text for author, at, project, text in found if sure(author, at, project)]) and name not in (PERSON, plan.get("by") if root == new else ""):
+                where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
+                main = plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")
+                said.append(f"{where} nobody has the name {name} yet, and these wait for it:{in_lines(found)}" + (f"\n{paste_it(name, main)}" if name in windows else ""))
         for name in sorted(there.keys() | here.keys()):
             if found := [(author in its_own, text) for things, its_own in ((here, theirs), (there, ours)) for author, at, project, text in things.get(name, [])
                          if not sure(author, at, project)]:
@@ -5979,11 +5984,6 @@ def finish_leaving() -> None:
                 what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {whom}"
                 said.append(f"Nobody can tell {what}, so they stay with the one who has them:"
                             + in_lines(text for _, text in sorted(found, key=lambda one: one[0])))  # what may have come across first
-        for root, name, found in alone:
-            if (found := [text for author, at, project, text in found if sure(author, at, project)]) and name not in (PERSON, plan.get("by") if root == new else ""):
-                where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
-                main = plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")
-                said.append(f"{where} nobody has the name {name} yet, and these wait for it:{in_lines(found)}" + (f"\n{paste_it(name, main)}" if name in windows else ""))
         for name in ours:
             wake_after_move(name, new)
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")

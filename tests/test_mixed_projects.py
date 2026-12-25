@@ -179,6 +179,7 @@ class MixedProjects(Projects):
                     self.assertRegex(said, waits + paste % ("shop", "claude"))
                     self.assertRegex(self.by(w["codex"], "send", "--to", "claude", "shops letter"), "sent #.*nobody has the name claude yet. " + paste % ("shop", "claude"))
                 self.assertIn("bot stays", said)
+                self.assertLess(said.rindex("Ask your user"), said.index("Nobody can tell"))  # what is to be done stands above a list that may be long
                 self.apart(w, old, ["shops letter"] * (2 if said_by == "codex" else 1))
                 self.ok("join", "codex", cwd=self.blog)  # a script's name: it has no window, and wants none
                 self.assertIn("no pane configured", w["claude"].run("send", "--to", "codex", "to a script")[0])
