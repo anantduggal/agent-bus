@@ -197,7 +197,7 @@ If the agent has a name in Herdr, it must be the same as its name here: the bell
 belongs to another agent. `herdr agent rename w1:p2 builder` sets it. Use only letters, digits, `.`, `_` and `-` in names,
 at most 40 characters.
 
-To space out typed bells, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in `~/.agent-bus/config.json`.
+To space out typed bells, give an agent `"bell_s"` and `"urgent_s"`, in seconds, in the `config.json` of its bus; `agent-bus init` says where that is.
 Before typing in a Claude Code or Codex pane, the bus reads the input box. If a draft or dialog is in the way,
 it checks every ten seconds for an empty box. It keeps trying for up to 30 bell intervals. The message is already in the inbox.
 
@@ -205,6 +205,7 @@ If you chat with an agent in a pane yourself, run `agent-bus join lead --quiet-p
 there or puts messages in its chat, so no bell rings there either. Each agent can have one such pane.
 
 `agent-bus ping --to team --watch 60 &` does five things for the group. You can also give one agent’s name.
+One watcher is enough for all your projects: in each it looks after the agents or the group with that name, and rings for Codex.
 For an agent with a pane, the watcher uses Herdr even after the agent restarts in that pane. A missed
 Herdr reply leaves the idle time intact. The watcher checks focus and the input box before typing.
 Without a pane, the watcher checks the registered Claude Code process or Codex chat. If it cannot verify

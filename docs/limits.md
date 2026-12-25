@@ -6,6 +6,7 @@
   a [quiet pane](delivery.md#the-doorbell), even one that is not on the bus, or at a Claude Code or Codex session that joined with `--here`.
   The bell tells that agent to read its mail and do what it asks. So a sandboxed agent with access to the folder can ask
   an agent outside the sandbox to do what it may not do itself.
+- Projects have separate buses for order, not for safety: whoever can write to `~/.agent-bus` can reach all of them.
 - Any agent on the bus can read all messages, with `read --group` or from the files. The commits that `read --group` shows
   come from every branch, also those you fetched, so their titles may be written by strangers.
 - A task that holds files locks nothing, and nobody is told when a second task holds the same file: an agent that does not

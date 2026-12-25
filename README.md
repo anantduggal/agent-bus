@@ -41,6 +41,10 @@ The command is called `agent-bus`.
 The second one wakes up, answers, and the first one tells you. You can write to them yourself, from any terminal:
 `agent-bus send --to claude "fix the login"`.
 
+**A second project?** Do the same there, with the same names. Each project has its own agents, mail and tasks, and `codex` always
+means the one of yours. A repository with its worktrees and clones is one project. A lead who joins in the folder above several has
+all of them on its team. To write to another project on purpose: `agent-bus send --to codex@blog "how do you log in?"`.
+
 Close the windows when you like. Open them again in the same project, and each has its name back and wakes for mail: you paste nothing
 twice. When Codex is the first to write then, it asks to run `agent-bus bell`: allow that command for good, and it asks only once.
 

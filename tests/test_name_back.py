@@ -95,8 +95,8 @@ class Shop(Bus):
     def later(self, seconds=5):
         self.world.advance(self.now + seconds)
 
-    def mail(self, name, text, sender="boss"):
-        said = self.ok("send", "--to", name, "--from", sender, text)
+    def mail(self, name, text, sender="boss", **kw):
+        said = self.ok("send", "--to", name, "--from", sender, text, **kw)
         self.later()
         return said
 
@@ -104,6 +104,26 @@ class Shop(Bus):
         """What Herdr shows."""
         self.state["agents"] = [{"name": None, "pane_id": pane.replace("_", ":"), "agent": "claude", "agent_session": {"value": sid(n)}} for pane, n in chats.items()]
         (self.dir / "state.json").write_text(json.dumps(self.state))
+
+    def chat(self, n, folder=SHOP, **about):
+        day = self.dir / "home/.codex/sessions/2026/12/24"
+        day.mkdir(parents=True, exist_ok=True)
+        made = f"{int(self.now * 1000):012x}"
+        chat = f"{made[:8]}-{made[8:]}-7{str(n) * 3}-8{str(n) * 3}-{str(n) * 12}"
+        log = day / f"rollout-x-{chat}.jsonl"
+        log.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
+        for path in (log, day):
+            os.utime(path, (self.now,) * 2)
+        self.world.held.append(Held(self.world, log, True))
+        self.later()
+        return chat
+
+    def leave(self, chat):
+        self.world.held = [h for h in self.world.held if chat not in h.path]
+        self.later()
+
+    def threads(self):
+        return [call[3] for call in self.queued()]
 
 
 class NameBack(Shop):
@@ -261,6 +281,7 @@ class NameBack(Shop):
         after = Window(self, 6)
         self.mail("lead", "a question")
         self.assertEqual([len(w.got) for w in (window, beside, after)], [0, 0, 1], "the next one has the name")
+        after.close()
         window.join("lead")
         self.mail("lead", "a question")
         self.assertEqual((len(window.got), len(after.got)), (1, 1), "until it takes one")
@@ -329,26 +350,6 @@ class NameBack(Shop):
 
 class Codex(Shop):
     """A Codex chat has no process of its own: it is open while somebody writes its log."""
-
-    def chat(self, n, folder=SHOP, **about):
-        day = self.dir / "home/.codex/sessions/2026/12/24"
-        day.mkdir(parents=True, exist_ok=True)
-        made = f"{int(self.now * 1000):012x}"
-        chat = f"{made[:8]}-{made[8:]}-7{str(n) * 3}-8{str(n) * 3}-{str(n) * 12}"
-        log = day / f"rollout-x-{chat}.jsonl"
-        log.write_text(json.dumps({"type": "session_meta", "payload": {"cwd": folder, "originator": "codex-tui", "thread_source": "user", **about}}) + "\n")
-        for path in (log, day):
-            os.utime(path, (self.now,) * 2)
-        self.world.held.append(Held(self.world, log, True))
-        self.later()
-        return chat
-
-    def leave(self, chat):
-        self.world.held = [h for h in self.world.held if chat not in h.path]
-        self.later()
-
-    def threads(self):
-        return [call[3] for call in self.queued()]
 
     def test_mail_wakes_the_next_chat_of_the_folder(self):
         old = self.chat(1)
