@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from harness import WAIT_S
-from test_name_back import Window
+from test_name_back import Window, sid
 from test_two_projects import Projects
 
 
@@ -138,6 +138,29 @@ class Parked(Projects):
         self.assertEqual((out, (self.root / "board.json").read_bytes()), ("", before), args)
         self.assertRegex(err, f"^T1: .*{why}.*Ask them")
 
+    def test_its_agent_moves_to_another_project(self):
+        """Nobody would ask for it over there. The agent may not close it either, so it hears what helps."""
+        mover = Window(self, 4, str(self.folder("code/third"))).join("mover")
+        mover.run("task", "add", "--owner", "mover", "--pri", "P1", "a page")
+        self.types(mover, "park it")
+        self.assertIn("updated", self.update("--status", "parked", "--until", "3d", "--note", "later", "--yes", "park it", by=mover)[0])
+        move = "join", "mover", "--here", "--bus", "shop"
+        self.assertRegex(mover.run(*move)[1], "^T1 is parked .*ask your user to open or drop it.* task list --parked.*Nothing was changed")
+        self.types(mover, "drop it")
+        self.assertIn("updated", self.update("--status", "dropped", "--yes", "drop it", by=mover)[0])
+        self.assertIn("mover joined", mover.run(*move)[0])
+
+    def test_the_newest_of_two_chats(self):
+        """A Codex that was started in a Claude chat has both logs."""
+        self.types(self.lead, "yes, park it")
+        self.assertIn("updated", self.update("--status", "parked", "--until", "3d", "--note", "later", "--yes", "yes")[0])
+        chat = self.chat(5, str(self.shop))
+        with open(next(self.dir.glob(f"home/.codex/sessions/*/*/*/*{chat}.jsonl")), "a") as log:
+            log.write(json.dumps({"timestamp": self.stamp(), "type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "type": "UserMessage", "content": [{"type": "text", "text": "yes, open it"}]}}}) + "\n")
+        r = self.run_bus("task", "update", "T1", "--status", "open", "--yes", "yes", "--from", "lead", env={"CLAUDE_CODE_SESSION_ID": sid(1), "CODEX_THREAD_ID": chat})
+        self.assertRegex(r.stdout, "^updated +T1 P1 .* open ", r.stderr)
+
     def test_who_has_no_such_chat(self):
         """In a Codex chat its own log says it. A person at a terminal needs nobody's word, and a script has none."""
         chat = self.chat(5, str(self.shop))
@@ -180,6 +203,7 @@ class Parked(Projects):
     def test_two_that_would_wait_for_each_other(self):
         self.lead.run("task", "add", "--owner", "builder", "--pri", "P1", "ask three customers")
         self.park("--after", "T2")
+        self.assertIn("T2 -.-> T1", self.lead.run("graph", "--mermaid")[0])
         self.assertIn("T1 is parked, and only open tasks are one problem", self.lead.run("task", "update", "T2", "--with", "T1")[1])
         self.types(self.lead, "park the customers, too")
         for args in ("--status", "parked", "--after", "T1", "--note", "x", "--yes", "park the customers"), ("--after", "T1"):

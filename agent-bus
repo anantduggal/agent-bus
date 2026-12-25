@@ -3068,7 +3068,8 @@ def words_of_user(words: str, since: str) -> tuple[str, str]:
     else:  # a thumb up is an answer, a dash in a sentence is none
         said = re.compile(r"\A\W*?" + re.escape(words) + r"\W*\Z")
     early = utc(seconds(f"{since[:19]}Z") - TYPED_LATE_S)
-    for program, session in zip(("claude", "codex"), sessions_here()):
+
+    def last_in(program: str, session: str | None) -> tuple[str, str]:
         for row in rows_back(session_file(program, session)):
             with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):
                 if row_time(row) < early:
@@ -3078,7 +3079,10 @@ def words_of_user(words: str, since: str) -> tuple[str, str]:
                     if found := said.search(given):
                         begin = max(len(text) - len(given) + found.start() - 100, 0)
                         return ("…" if begin else "") + clip(text[begin:], MAX_TITLE), row["timestamp"]
-    return "", ""
+        return "", ""
+
+    # A Codex that was started in a Claude chat has both logs.
+    return max(map(last_in, ("claude", "codex"), sessions_here()), key=lambda found: found[1])
 
 
 def users_word(args) -> tuple[str | None, str]:
@@ -4576,7 +4580,7 @@ def print_mermaid(edges: dict, work: dict) -> None:
             print(f'  {ids[n]} --- {t["id"]}["{label}"]:::{t["status"]}')
     drawn = {t["id"] for tasks in work.values() for t in tasks}
     for t in (t for tasks in work.values() for t in tasks):
-        for first in sorted(drawn.intersection(t.get("after", []))):
+        for first in sorted(drawn.intersection([*t.get("after", []), *parked_of(t)["after"]])):
             print(f"  {first} -.-> {t['id']}")
     print("  classDef doing fill:#cfe8ff\n  classDef open fill:#ffffff\n  classDef blocked fill:#ffd9d9\n  classDef parked fill:#efe6ff")
     print("  classDef done fill:#d9f2d9\n  classDef dropped fill:#eeeeee")
@@ -5898,8 +5902,12 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
         with on_bus(root):
             if others := found[root].keys() - own - {PERSON}:
                 sys.exit(f"{bus_name()} has a bus of its own, with {', '.join(sorted(others))} on it, who would stay behind. Nothing was changed")
-            if any(unread(name) for name in own) or any(t["owner"] in own and t["status"] in LIVE for t in board_tasks()):
+            tasks = [t for t in board_tasks() if t["owner"] in own]
+            if any(unread(name) for name in own) or any(t["status"] in LIVE for t in tasks):
                 sys.exit(f"mail or tasks of yours would stay behind on the bus of {bus_name()}: read and finish them first. Nothing was changed")
+            if parked := ", ".join(t["id"] for t in tasks if t["status"] == "parked"):  # nobody would ask for it there
+                sys.exit(f"{parked} is parked and would stay behind on the bus of {bus_name()}: ask your user to open or drop it first, see "
+                         f"{this_command()} task list --parked. Nothing was changed")
     at_bus(fits[0], run_here, args)
     if moves:
         with on_bus(root):
