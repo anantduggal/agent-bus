@@ -6634,7 +6634,7 @@ def note_turn(path: Path, note: dict) -> None:
 
 def read_turns(path: Path) -> dict:
     """The lock says whose turn it is. What is damaged here takes it from nobody."""
-    with contextlib.suppress(Damaged, RecursionError):
+    with contextlib.suppress(ValueError, RecursionError):  # bytes that are no text, too
         if isinstance(found := read_json(path, {}), dict):
             return found
     return {}
@@ -6694,7 +6694,9 @@ def noted_wait(path: Path, inside: dict):
                     fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
                     remove_file(file)
                 except BlockingIOError:
-                    waits.append(json.load(f))
+                    its = read_turns(file)
+                    if isinstance(its.get("for"), str) and isinstance(its.get("inside"), dict):
+                        waits.append(its)
         while ask:
             if (run := turn_note(turns / (key := ask.pop())).get("run", "")) in inside.values():
                 sys.exit(f"nothing was run: whoever has {path.name} waits for {key.partition('/')[2]}, which this command is inside of. "

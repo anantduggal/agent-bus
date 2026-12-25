@@ -449,11 +449,11 @@ class Turn(Bus):
     def test_a_damaged_note(self):
         """The lock says whose turn it is, a note only what is told."""
         note = '{"run": "a", "who": "codex", "program": "npm", "since": %s}'
-        for damage in "[]", "{", "[" * 100000, note % '"noon"', note % "null", note % "[]", note % "Infinity", '{"run": "a", "since": 1}':
+        for damage in "[]", "{", "[" * 100000, note % '"noon"', note % "null", note % "[]", note % "Infinity", '{"run": "a", "since": 1}', b"\xff\xfe{":
             first, go, _ = self.holder()
             for file in self.home.glob(".agent-bus/@turns/*/tests.json"):
-                file.write_text(damage)
-                (file.parent.parent / "left.wait").write_text(damage)
+                file.write_bytes(damage if isinstance(damage, bytes) else damage.encode())
+                (file.parent.parent / "left.wait").write_bytes(file.read_bytes())
             second = self.start("check", sys.executable, self.turn, "tests", "--", "true")
             self.assertEqual(self.told(second), "somebody has tests. This goes on when that has ended\n")
             go.touch()
@@ -461,6 +461,24 @@ class Turn(Bus):
             self.done(first)
             (self.dir / "at-work-tests").unlink()
             go.unlink()
+
+    def test_a_damaged_note_of_one_who_waits(self):
+        """Its lock is held, so it counts as one who waits; what it says counts for nothing, and stops nobody."""
+        first, go, _ = self.holder("lint")
+        file = next(self.home.glob(".agent-bus/@turns/*/lint.lock")).parent.parent / "other.wait"
+        with open(file, "wb") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            waits = []
+            for damage in b"", b"{", b"[]", b"5", b"null", b"\xff", b"[" * 100000, b'{"for": "x/lint"}', b'{"for": "x/lint", "inside": 5}', b'{"for": 5, "inside": {}}':
+                file.write_bytes(damage)
+                waits.append(self.start("check", sys.executable, self.turn, "lint", "--", "true"))
+                self.told(waits[-1])
+                os.killpg(waits[-1].pid, signal.SIGKILL)
+            last = self.start("check", sys.executable, self.turn, "lint", "--", "echo", "linted")
+            self.told(last)
+            go.touch()
+            self.assertEqual(self.done(last)[0], "linted\n")
+        self.done(first)
 
     def test_a_folder_without_git(self):
         plain = self.home / "plain"
