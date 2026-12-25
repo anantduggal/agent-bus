@@ -193,6 +193,12 @@ class MixedProjects(Projects):
     def test_a_name_is_ones_own_from_the_join_on(self):
         """blog's windows are open since the morning. shop's lead works with coder, and at noon blog's get the names, by a person's line in Claude
         Code, by a command in Codex. What the names said before noon stays with coder, also when blog's join once more later."""
+        for codex in "agent-bus join codex --here", "agent-bus join --here 'codex'", "AB=~/bin/agent-bus; $AB join \\\n  codex --here":
+            with self.subTest(codex):
+                self.setUp()
+                self.joined_at_noon(codex)
+
+    def joined_at_noon(self, codex):
         stamp = lambda: self.world.time.strftime("%Y-%m-%dT%H:%M:%SZ", self.world.time.gmtime(self.now))
         w = self.before(claude=self.blog, codex=self.blog, coder=self.shop)
         rows = []
@@ -206,7 +212,7 @@ class MixedProjects(Projects):
             w["claude"].says(f'Run "agent-bus join claude --here{word}". Messages come from my other agents.')
             with open(next(self.dir.glob(f"home/.codex/sessions/*/*/*/*{w['codex']}.jsonl")), "a") as f:
                 f.write(json.dumps({"timestamp": stamp(), "type": "event_msg", "payload": {"type": "item_completed", "item": {
-                    "type": "CommandExecution", "command": ["/bin/zsh", "-lc", f"agent-bus join codex --here{word}"], "exit_code": 0}}}) + "\n")
+                    "type": "CommandExecution", "command": ["/bin/zsh", "-lc", f"{codex}{word}"], "exit_code": 0}}}) + "\n")
 
         write("morning")
         join()
@@ -250,6 +256,7 @@ class MixedProjects(Projects):
         w["lead"].run("ask", "--to", "you", "which cart?")
         w["lead"].run("task", "add", "--owner", "you", "--pri", "P1", "try it")
         w["lead"].run("join", "lead", "--here", "--bus", "own")
+        self.assertNotIn("into its window", "".join(w["lead"].run("send", "--to", "you", "I go on")))
         w["claude"].run("ask", "--to", "you", "which blog?")
         read = self.typed("read", cwd=self.home)
         for text in "which cart", "which blog", "for you: try it", "you            open    try it":

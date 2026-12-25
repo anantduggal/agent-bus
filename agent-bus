@@ -5805,9 +5805,10 @@ def since_when(names: set[str]) -> dict[str, float]:
 
 
 def joined_at(log: Path | None, name: str) -> float | None:
-    """When this chat was last told to join with that name, or ran the command; where neither stands in its log, when it began."""
+    """When this chat was last told to join with that name, or ran the command, in whatever order its words stand; where neither is in its log,
+    when it began. Too late is safe, since what is older stays and is listed; too early would give it to the wrong project."""
     first, last = None, None
-    word = re.compile(rf"agent-bus\S*\s+join\s+{re.escape(name)}(?![A-Za-z0-9._-])(?!.*--bus\s+(own|shared))")
+    word = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])")
     with contextlib.suppress(OSError, TypeError), open(log, encoding="utf-8", errors="replace") as f:
         for line in f:
             with contextlib.suppress(*NO_ANSWER, AttributeError):
@@ -5815,7 +5816,11 @@ def joined_at(log: Path | None, name: str) -> float | None:
                     row = json.loads(line)
                     at = seconds(f"{row['timestamp'][:19]}Z")
                     first = at if first is None else first
-                    last = at if word.search(asked_or_run(row)) else last
+                    text = asked_or_run(row)
+                    for command in re.split(r"(?<!\\)\n|[;|&]", text if "agent-bus" in text else ""):
+                        _, *said = re.split(r"\bjoin\s", command, maxsplit=1)
+                        if said and word.search(said[0]) and not (last and re.search(r"--bus[\s=]+(own|shared)", said[0])):  # the word is no new beginning
+                            last = at
     return last or first
 
 
@@ -5842,6 +5847,7 @@ def finish_leaving() -> None:
             pass
         new, agents, ours, theirs = HOME_BUS / plan["to"], cfg["agents"], {*plan["ours"]}, {*plan["theirs"]}
         new.mkdir(parents=True, exist_ok=True)
+        windows = {name for name in ours | theirs if agents.get(name, {}).get("pane") or registered(name) or at_bus(new, registered, name)}
 
         def sure(name: str, at: str) -> bool:
             with contextlib.suppress(*NO_ANSWER):
@@ -5874,8 +5880,9 @@ def finish_leaving() -> None:
         record = {name: {key: agent[key] for key in ("folder", "project") if key in agent} for name, agent in agents.items()}
 
         def nobody_yet(root: Path) -> dict[str, dict]:
-            """For whom something lies there, without a window that has the name: of the project of whoever made it."""
-            return {name: {"pane": None, "no_window": True, **next((record[author] for author, _, _ in found if author in record), {})} for its, name, found in alone if its == root}
+            """For whom something lies there, without a window that has the name: of the project of whoever made it. The person and a script
+            never had one, and want none."""
+            return {name: {"pane": None, **({"no_window": True} if name in windows else {}), **next((record[author] for author, _, _ in found if author in record), {})} for its, name, found in alone if its == root}
 
         with on_bus(new), config_change() as cfg_there:
             cfg_there["folder"] = plan["home"]
@@ -5895,13 +5902,14 @@ def finish_leaving() -> None:
         for name in sorted(there.keys() | here.keys()):  # a name on both sides, or one that the other project wrote to
             if found := [text for things, side in ((here, ours), (there, theirs)) for author, at, text in things.get(name, [])
                          if not sure(author, at) and (name in twice or author in side)]:
-                what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {name}"
+                whom = f'the bus name "{PERSON}" (the person)' if name == PERSON else name
+                what = f"whose {name} is meant in these" if name in twice - {PERSON} else f"which project wrote these to {whom}"
                 said.append(f"Nobody can tell {what}, so they stay with the one who has them: {some_of(found)}")
         for root, name, found in alone:
             if (found := [text for author, at, text in found if sure(author, at)]) and name not in (PERSON, plan.get("by") if root == new else ""):
                 where = f"In {short(plan['home'])}" if root == new else "On the bus from before"
                 main = plan["home"] if root == new else nobody_yet(ROOT)[name].get("project", {}).get("main", "")
-                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}. {paste_it(name, main)}")
+                said.append(f"{where} nobody has the name {name} yet, and these wait for it: {some_of(found)}." + (f" {paste_it(name, main)}" if name in windows else ""))
         for name in ours:
             wake_after_move(name, new)
         replace_file(ROOT / "config.json", json.dumps(cfg, indent=1, ensure_ascii=False) + "\n")
