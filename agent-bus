@@ -126,7 +126,7 @@ is enough that only one of them has. $AGENT_BUS_ROOT, or a ~/.agent-bus that is 
 Files: a bus is a folder @PROJECT-... in ~/.agent-bus, or ~/.agent-bus itself for one from before projects had their own. In it are
 <name>/inbox.jsonl (appended under a lock),
 <name>/inbox-YEAR-MONTH.jsonl (messages that were read and are older than a week; `read --all`, `read --group` and `graph` look there
-too), <name>/sent.jsonl (what this agent wrote to other projects, for `find`), <name>/cursor (messages read), <name>/reader.json (who moved it last), <name>/looked.json (how far a lead has looked), board.json
+too), <name>/sent.jsonl (what this agent wrote to other projects, for `find`), <name>/before.json (the buses on which it was before, for `find`), <name>/cursor (messages read), <name>/reader.json (who moved it last), <name>/looked.json (how far a lead has looked), board.json
 (changed under board.lock) and config.json, written by init and join, or by hand:
   {"agents": {"planner": {"pane": null, "ping": false}, "builder": {"pane": "w1:p2", "bell_s": 120, "urgent_s": 60}},
    "groups": {"team": ["planner", "builder"]}, "folder": "/work/shop"}
@@ -827,6 +827,10 @@ def agent_here() -> str:
         if (seen.get("agent_session") or {}).get("value") == around[0][1] and not other_agent(owner, seen):
             names = [owner]
     return names[0] if names[0] and len(set(names)) == 1 else ""
+
+
+def is_the_person(me: str) -> bool:
+    return me == PERSON and not any(sessions_here()) and at_a_terminal()
 
 
 def at_a_terminal() -> bool:
@@ -3329,16 +3333,29 @@ def cmd_task_list(args) -> None:
 
 
 def cmd_task_show(args) -> None:
-    task = board_load()["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
-    print(task_line(task))
-    print(f"added by {task['by']} at {task['created']}; updated {task['updated']}")
+    """A task, also one that `find` has shown from the time before an agent came to this bus: T3@shop."""
+    tid, at, project = args.id.partition("@")
+    me = reader(args.me) if at else ""
+    places = places_before(me, not args.me and is_the_person(me)) if at else ()
+    bus, until = next(((bus, until) for bus, place, _, until in places if place == at + project), (ROOT, "" if at else "~"))
+    at_bus(bus, show_task, tid, at + project, until)
+
+
+def show_task(tid: str, place: str, until: str) -> None:
+    tasks = board_load()["tasks"]
+    task = tasks.get(tid)
+    if not task or task["created"] > until:
+        sys.exit(f"no task {tid}{place}; see agent-bus task list --all")
+    notes = [n for n in task["notes"] if n["ts"] <= until]
+    print(task_line({**task, "id": called(tid, place), "owner": called(task["owner"], place), "notes": notes}))
+    print(f"added by {called(task['by'], place)} at {task['created']}; updated {task['updated']}")
     if files_of(task):
         print(f"files: {', '.join(files_of(task))}")
-    together = partners(task, board_load()["tasks"])
+    together = [t for t in partners(task, tasks) if str(t.get("created")) <= until]
     if together:
-        print("one problem with:", *(f"  {t['owner']}: {map_line(t)}" for t in together), sep="\n")
-    for n in task["notes"]:
-        print(f"  {n['ts']} {n['by']}: {n['text']}")
+        print("one problem with:", *(f"  {called(t['owner'], place)}: {map_line({**t, 'id': called(t['id'], place)})}" for t in together), sep="\n")
+    for n in notes:
+        print(f"  {n['ts']} {called(n['by'], place)}: {n['text']}")
 
 
 # ---- questions -------------------------------------------------------------------------------------------------------
@@ -4225,23 +4242,33 @@ def cmd_read_group(args) -> None:
 
 def cmd_find(args) -> None:
     """A plain search in what the asker may read: letters, archived ones too, and all tasks. It marks nothing. A person at a terminal reads
-    everything here, as `board` shows them everything; an agent what it got or sent, and who leads, also what its group did."""
+    everything here, as `board` shows them everything; an agent what it got or sent, and who leads, also what its group did. An agent that
+    came from another bus finds what it could find there until then, and so does the person."""
     me = reader(args.me)
     leads = [group for group, who in noted().get("orchestrators", {}).items() if who == me]
     mine = {me, *(name for group in leads for name in (agents_in(None) if group == "all" else config().get("groups", {}).get(group, [])))}
-    letters = letters_for(mine, everything=me == PERSON and not args.me and not any(sessions_here()) and at_a_terminal())
+    person = not args.me and is_the_person(me)
+    before = places_before(me, person)
+    letters = with_those_before(letters_for(mine, person), before, person)
     again = f"{this_command()} find" + (f" --me {shlex.quote(args.me)}" if args.me else "")
     if args.letter:
         show_letter(args.letter, letters)
         return
     words = folded(" ".join(args.words)).split() or sys.exit("say what to look for: find WORDS")
     hits, tasks = [], set()
-    for tid, at, by, text in in_tasks(words):
-        tasks.add(tid)
-        hits.append((at, 0, f"{tid} {at} {by}: ", text))
+    for bus, place, _, until in [(ROOT, "", me, "~"), *before]:
+        try:
+            for tid, at, by, text in at_bus(bus, lambda: [*in_tasks(words, until, place)]):
+                if tid not in tasks:
+                    tasks.add(tid)
+                    hits.append((at, 0, f"{tid} {at} {by}: ", text))
+        except (*NO_ANSWER, AttributeError, RecursionError) as e:
+            if not place:
+                raise
+            print(f"left out: the tasks of {place[1:]}, {plain(e)}", file=sys.stderr)
     for m in letters:
         if has_all(f"{m['topic']} {m['text']}", words) and not (m["says"] - {""} and m["says"] - {""} <= tasks):  # the task itself says it
-            name = me if me in m["at"] else min(m["at"])
+            name = next((own for own in (me, *(called(name, place) for _, place, name, _ in before)) if own in m["at"]), min(m["at"]))
             hits.append((m["ts"], m["at"][name], f"{name}#{m['at'][name]} {m['ts']} {m['from']} -> {', '.join(sorted(m['to']))}"
                          + (f" [{m['topic']}]" if m["topic"] else "") + ": ", m["text"]))
     hits.sort(reverse=True)
@@ -4270,8 +4297,8 @@ def sent_by(name: str) -> list[dict]:
             for n, line in enumerate(f, 1):
                 try:
                     if "went" not in (r := clean(json.loads(line))):
-                        m = {key: str(r[key]) for key in ("ts", "from", "topic", "text")}
-                        found.setdefault((r["run"], m["text"]), {**m, "to": [], "says": set(), "at": {f"{clean(name)}/sent": n}})["to"].append(str(r["to"]))
+                        m = {key: str(r[key]) for key in ("ts", "from", "topic", "text", "run")}
+                        found.setdefault((r["run"], m["text"]), {**m, "to": [], "says": set(), "sent": True, "at": {f"{clean(name)}/sent": n}})["to"].append(str(r["to"]))
                 except (ValueError, KeyError, TypeError, RecursionError):
                     damaged = True
     except (OSError, ValueError):
@@ -4279,6 +4306,66 @@ def sent_by(name: str) -> list[dict]:
     if damaged:
         print(f"left out: letters that {clean(name)} sent to other projects, {SENT} is damaged", file=sys.stderr)
     return list(found.values())
+
+
+def called(name: str, place: str) -> str:
+    """An agent, a task or a file of another project, as it is written from here: kim@shop, T1@shop, kim@shop/sent."""
+    name, slash, file = name.partition("/")
+    return f"{name}{'' if '@' in name else place}{slash}{file}"
+
+
+def with_those_before(letters: list[dict], places: list, everything: bool) -> list[dict]:
+    """These and what letters_for() gave on each of the buses from before. One from bus to bus lies in an inbox and with its sender: once is enough."""
+    if not places:
+        return letters
+    found = {}
+    for bus, place, name, until in places:
+        for m in at_bus(bus, letters_for, {name}, everything):
+            if m["ts"] <= until:
+                at = {called(name, place): n for name, n in m["at"].items()}
+                found[min(at.items())] = {**m, "from": called(m["from"], place), "to": [called(name, place) for name in m["to"]], "at": at,
+                                          "says": {called(tid, place) for tid in m["says"] - {""}}, "place": place}
+    letters = [*letters, *found.values()]
+    inboxes = {(m["run"], m["text"]): m.get("place") for m in letters if not m.get("sent")}
+    return [m for m in letters if not m.get("sent") or inboxes.get((m["run"], m["text"]), m.get("place")) == m.get("place")]
+
+
+def places_before(me: str, person: bool) -> list[tuple[Path, str, str, str]]:
+    """Where somebody finds what was said before an agent came to this bus: the bus, what its project is called, the name there, and until when.
+    An agent that of its own, and no other one with `--me`; the person that of all."""
+    names = sorted(path.parent.name for path in ROOT.glob("*/before.json")) if person else [me]
+    notes = [note for name in names for note in came_with(name)]
+    return [] if not notes or not person and stranger_to(me) else [(HOME_BUS / note["bus"], f"@{note['project']}", note["name"], note["until"]) for note in notes]
+
+
+def came_with(name: str) -> list[dict]:
+    try:
+        return [{key: str(note[key]) for key in ("bus", "project", "name", "until")} for note in read_json(agent_path(name) / "before.json", [])
+                if not note["bus"] or PROJECT_BUS.fullmatch(note["bus"])]
+    except (*NO_ANSWER, RecursionError):
+        print(f"left out: what {clean(name)} wrote and got before it came here, its before.json is damaged", file=sys.stderr)
+        return []
+
+
+def note_move(old: Path, new: Path, names: set[str], name: str) -> None:
+    """These names go from the old bus to the new one, as `name`. Their letters and tasks stay there, and `find` asks for them there: for those
+    until now, since whoever takes such a name there later has letters of their own. What they had come with goes along. What the old project
+    is called from here on is said once, for somebody may write T3@shop down; a second bus of that name is shop+2."""
+    homes = [at_bus(root, bus_home) for root in buses()]
+    with on_bus(old):
+        bus, home, known = ("", "", homes_here()) if old == HOME_BUS else (old.name, bus_home(), homes_here())
+        notes = [note for one in sorted(names) for note in (
+            *came_with(one), {"bus": bus, "project": short(home or known.get(one, ""), homes) or "before", "name": one, "until": utc()})]
+    with on_bus(new):
+        last = {(note["bus"], note["name"]): note for note in [*came_with(name), *notes] if HOME_BUS / note["bus"] != new}
+        called = {note["bus"]: note["project"] for path in ROOT.glob("*/before.json") for note in came_with(path.parent.name)}
+        for note in last.values():
+            free = (project for n in itertools.count(1) if (project := note["project"] + (f"+{n}" if n > 1 else "")) not in called.values())
+            note["project"] = called[note["bus"]] = called.get(note["bus"]) or next(free)
+        replace_file(agent_dir(name) / "before.json", json.dumps([*last.values()], ensure_ascii=False, indent=1) + "\n")
+    with on_bus(old):
+        for one in names:
+            remove_file(agent_path(one) / "before.json")
 
 
 def folded(text: str) -> str:
@@ -4290,16 +4377,18 @@ def has_all(text: str, words: list[str]) -> bool:
     return all(word in text for word in words)
 
 
-def in_tasks(words: list[str]):
-    """Where in the tasks these words stand: for each task one (its id, when, who, text), that with the most of them, the newest of these."""
+def in_tasks(words: list[str], until: str, place: str):
+    """Where in the tasks these words stood at that time: for each task one (its id, when, who, text), that with the most of them, the newest of these."""
     for tid, t in tasks_of(board_load()).items():
+        wanted = [folded(tid) if word == folded(f"{tid}{place}") else word for word in words]  # T3@shop is meant whole: shop is no word of it
         try:
             parts = [(str(t["created"]), str(t["by"]), str(t["title"])), *((str(n["ts"]), str(n["by"]), str(n["text"])) for n in t["notes"])]
         except (KeyError, TypeError):
             print(f"left out: {clean(tid)} is damaged", file=sys.stderr)
             continue
-        if has_all(" ".join((tid, *(text for *_, text in parts))), words):
-            yield (clean(tid), *clean(list(max(parts, key=lambda part: (sum(word in folded(part[2]) for word in words), part[0])))))
+        if (parts := [part for part in parts if part[0] <= until]) and has_all(" ".join((tid, *(text for *_, text in parts))), wanted):
+            at, by, text = clean(list(max(parts, key=lambda part: (sum(word in folded(part[2]) for word in words), part[0]))))
+            yield called(clean(tid), place), at, called(by, place), text
 
 
 def passage(text: str, words: list[str]) -> str:
@@ -4314,7 +4403,7 @@ def show_letter(which: str, letters: list[dict]) -> None:
     """One letter whole, and what the same two wrote to each other right before and after it."""
     name, _, n = which.rpartition("#")
     it = next((m for m in letters if n.isdecimal() and m["at"].get(name) == int(n)), None) or sys.exit(f"no letter {which} that you can read")
-    others = {*it["to"]} if name.endswith("/sent") else {name}
+    others = {*it["to"]} if it.get("sent") else {name}
     two = [m for m in letters if m["from"] == it["from"] and others.intersection(m["to"]) or m["from"] in others and it["from"] in m["to"]]
     two.sort(key=lambda m: (m["ts"], m["at"].get(name) or m["at"].get(it["from"]) or 0))  # of one second by their numbers
     at = two.index(it)
@@ -6060,6 +6149,7 @@ def join_team(args, root: Path | None, found: dict, claude: str, codex: str) -> 
             leave_nothing_open(own)
     at_bus(fits[0], run_here, args)
     if moves:
+        note_move(root, fits[0], own, args.name)
         with on_bus(root):
             if claude or codex:
                 with local_change("local.json") as local:
@@ -6441,7 +6531,7 @@ def divide_questions(to: Path, goes) -> None:
 
 
 def leave_nothing_open(own: set[str]) -> None:
-    """The last agents go to another bus, and no command looks at this one again. So whatever is open here holds them, whoever has it."""
+    """The last agents go to another bus, and only `find` looks at this one again. So whatever is open here holds them, whoever has it."""
     parked = {t["id"] for t in board_tasks() if t["status"] == "parked"}
     yours, users = [], []
     for name, found in open_things({PERSON, *own, *(t["owner"] for t in board_tasks() if is_live(t, (*LIVE, "parked")))}, lambda t: ("", "", "", "")).items():
@@ -6453,7 +6543,7 @@ def leave_nothing_open(own: set[str]) -> None:
             else:
                 yours.append(text)
     if yours or users:
-        sys.exit("\n".join((f"Nothing was changed, for no command looks at the bus of {bus_name()} any more when you are gone, and these are open there.",
+        sys.exit("\n".join((f"Nothing was changed, for only `find` looks at the bus of {bus_name()} when you are gone, and these are open there.",
                             *(["  Yours, read and finish them first:", *(f"    {text}" for text in yours)] if yours else []),
                             *([f"  Your user's, or parked by them. So ask your user to read ({this_command()} read), answer, open or drop them first:", *(f"    {text}" for text in users)] if users else []),
                             "To keep a task and move all the same: drop it here, and add it again when you are over there. Its notes stay here.")))
@@ -6673,6 +6763,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--parked", action="store_true", help="the tasks that the user has put off, with why and until when")
     p = command("show", cmd_task_show, task)
     p.add_argument("id")
+    p.add_argument("--me")
 
     p = command("subscribe", cmd_subscribe)
     p.add_argument("event", nargs="?", metavar="EVENT", help="T4, topic:NAME or path:REPO/FOLDER; without it: list yours")
