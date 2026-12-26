@@ -311,16 +311,28 @@ class PickUp(Shop):
         self.assertRegex(said, r"T1 P1  claude +doing +retry the login  \| doing; the test is missing|T1 P1  claude +doing +retry the login  \| .*the test is missing")
         self.assertRegex(said, r"these become yours with: \S*agent-bus pick-up claude --take\n")
         self.assertNotRegex(said, "(?m)^ +T2 ")
-        self.page(run, "claude", "--take")
+        self.assertRegex(self.page(run, "claude", "--take"), r"updated\s+T1 P1\s+codex ")
         self.assertRegex(self.ok("task", "list"), r"T1 P1  codex ")
         self.assertIn("task T1 is now with codex, not with you any more: stop there", self.letters())
 
-    def pick_up_after_board_changes(self, *change):
+    def test_taking_a_blocked_task_shows_its_previous_note(self):
+        self.ok("task", "add", "--owner", "claude", "--pri", "P1", "--from", "boss", "retry the login")
+        self.claude.run("task", "update", "T1", "--status", "blocked", "--note", "needs a key")
+        self.works().close()
+        _, run = self.codex()
+
+        said = self.page(run, "claude", "--take")
+        self.assertRegex(said, r"(?m)^ +T1 P1\s+claude\s+blocked\s+retry the login .*needs a key$")
+        self.assertRegex(said, r"updated\s+T1 P1\s+codex\s+blocked ")
+
+    def pick_up_after_board_changes(self, *change, second_task=False):
         self.claude.close()
         for name in ("first", "second"):
             self.ok("join", name)
         self.ok("task", "add", "--from", "boss", "--owner", "claude", "--pri", "P1", "retry the login")
-        script = """import importlib.machinery, importlib.util, json, sys
+        if second_task:
+            self.ok("task", "add", "--from", "boss", "--owner", "claude", "--pri", "P1", "write the test")
+        script = """import contextlib, importlib.machinery, importlib.util, io, json, sys
 change = sys.argv[2:]
 loader = importlib.machinery.SourceFileLoader("bus", sys.argv[1])
 bus = importlib.util.module_from_spec(importlib.util.spec_from_loader("bus", loader))
@@ -332,7 +344,8 @@ def run(*command):
 def late_snapshot():
     before = load()
     bus.board_load = load
-    run(*change)
+    with contextlib.redirect_stdout(io.StringIO()):
+        run(*change)
     return before
 bus.board_load = late_snapshot
 run("pick-up", "claude", "--take", "--me", "second")
@@ -341,14 +354,28 @@ print(json.dumps([current["status"], current["owner"]]))
 """
         result = self.world.run([sys.executable, "-c", script, str(self.tool), *change], env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout.splitlines()[-1])
+        return json.loads(result.stdout.splitlines()[-1]), result.stdout
 
     def test_two_readers_cannot_take_the_same_task(self):
-        self.assertEqual(self.pick_up_after_board_changes("pick-up", "claude", "--take", "--me", "first"), ["open", "first"])
+        board, said = self.pick_up_after_board_changes("pick-up", "claude", "--take", "--me", "first")
+        self.assertEqual(board, ["open", "first"])
+        self.assertIn("T1 is with first now\n", said)
+        self.assertTrue(any(text.startswith("first goes on with your work") for text in self.letters()))
+        self.assertFalse(any(text.startswith("second goes on with your work") for text in self.letters()))
 
     def test_pick_up_leaves_a_just_finished_task_with_its_owner(self):
-        self.assertEqual(self.pick_up_after_board_changes("task", "update", "T1", "--status", "done", "--from", "claude"),
-                         ["done", "claude"])
+        board, _ = self.pick_up_after_board_changes("task", "update", "T1", "--status", "done", "--from", "claude")
+        self.assertEqual(board, ["done", "claude"])
+
+    def test_pick_up_names_the_winner_and_takes_the_work_still_available(self):
+        board, said = self.pick_up_after_board_changes(
+            "task", "update", "T1", "--owner", "first", "--from", "first", second_task=True
+        )
+        self.assertEqual(board, ["open", "first"])
+        self.assertIn("T1 is with first now\n", said)
+        self.assertRegex(said, r"updated\s+T2 P1\s+second ")
+        self.assertRegex(self.ok("task", "list"), r"T2 P1\s+second ")
+        self.assertTrue(any(text.startswith("second goes on with your work") for text in self.letters()))
 
     def test_from_codex(self):
         """The other way round. Codex describes no command, so of one only what names a program or a file that is there."""

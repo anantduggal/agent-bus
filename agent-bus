@@ -3248,7 +3248,8 @@ def pass_on(tid: str, old: str, tasks: dict) -> tuple[dict[str, dict[str, list[s
     return told, opened
 
 
-def cmd_task_update(args) -> None:
+def cmd_task_update(args) -> str | None:
+    """Update the board, or return the current owner if a guarded handoff lost its claim."""
     signed, sender, by = who_signs(args.sender)
     files, run, relinked = file_list(args.files) if args.files is not None else None, secrets.token_hex(6), False
     word, at = users_word(args)  # it may read a long chat, so before the board is locked
@@ -3257,7 +3258,7 @@ def cmd_task_update(args) -> None:
     with board_change() as board:
         task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
         if hasattr(args, "held_by") and (args.held_by != task["owner"] or not is_live(task)):  # the task was moved or is no longer open
-            return
+            return str(task["owner"])
         if word is None and needs_word(task, args):
             sys.exit(f"{args.id} was parked just now, see agent-bus task show {args.id}")
         # The last word of the user wins. One sentence may put a time right, but it does not take back what it did, nor put off for ever.
@@ -3372,6 +3373,7 @@ def cmd_task_update(args) -> None:
     for line in own_news:
         print(line)
     deliver_each(messages)
+    return None
 
 
 def note_opened(task: dict, why: str) -> None:
@@ -4786,10 +4788,17 @@ def cmd_pick_up(args) -> None:
         return
     if me == PERSON:
         return
-    if args.take:
+    if args.take and tasks:
+        took = False
         for t in tasks:
-            cmd_task_update(argparse.Namespace(id=t["id"], sender=args.me, owner=known_agent(me), held_by=name,
-                                               note=None, files=None, after=None, until=None, yes=None, partner=None, pri=None, status=None))
+            holder = cmd_task_update(argparse.Namespace(id=t["id"], sender=args.me, owner=known_agent(me), held_by=name,
+                                                        note=None, files=None, after=None, until=None, yes=None, partner=None, pri=None, status=None))
+            if holder is None:
+                took = True
+            elif holder != name:
+                print(f"{t['id']} is with {holder} now")
+        if not took:
+            return
     elif tasks:
         print(f"these become yours with: {command} --take")
     if name != me and not any(m["topic"] == "pick-up" and m["from"] == (me or "agent-bus") and name in m["to"]
