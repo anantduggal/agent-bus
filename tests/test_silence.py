@@ -336,10 +336,10 @@ class Silence(Bus):
         self.ok("task", "add", "--owner", "a", "--pri", "P2", "--from", "b", "--no-bell", "the work")
         self.turn(5, fails=True)
         whole = self.tool.read_text()
-        look = "tasks = [t for t in board_load()"
-        self.assertEqual(whole.count(look), 1)
+        place = "        for t in tasks:\n            with contextlib.redirect_stdout"
+        self.assertEqual(whole.count(place), 1)
         given = "subprocess.run([sys.executable, __file__, 'task', 'update', 'T1', '--owner', 'b', '--from', 'b'], stdout=subprocess.DEVNULL)"
-        self.tool.write_text(whole.replace("        for t in tasks:\n            with contextlib.redirect_stdout", f"        {given}\n        for t in tasks:\n            with contextlib.redirect_stdout"))
+        self.tool.write_text(whole.replace(place, f"        {given}\n{place}"))
         self.look(700)
         self.assertEqual((self.task("T1")["owner"], len(self.reports()), self.handed()), ("b", 1, []))
 
