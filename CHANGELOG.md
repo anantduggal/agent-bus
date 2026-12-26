@@ -43,6 +43,7 @@ What you can do now, by the day it reached `main`. These are days of changes, no
 
 ## Unreleased
 
+- Any agent with a shell can pick up another agent's work with `agent-bus pick-up NAME`. The page brings together the board, recent mail and work from a local Claude Code or Codex log.
 - A command that was killed while it waited for a turn (`agent-turn`) no longer counts as waiting. Before, whoever had the turn that it had waited for could be refused the turn around it, as if both would wait for ever.
 - A task that you give to somebody else is no longer built twice. `task update T1 --owner codex` told only `codex`; whoever was at work on it went on, closed it, and `codex` heard nothing of that either. Now the one before hears it at once, `codex` reads who had it in work, and an owner hears when somebody else closes, blocks or opens its task.
 - This page begins with a short version now: what you can do with each day's changes, in a few lines. The full list stays below.

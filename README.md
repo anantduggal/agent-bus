@@ -93,6 +93,12 @@ BLOCKED
 
 There is more in [the examples](docs/examples.md), and every command is in [this list](docs/commands.md).
 
+## Pick up another agent's work
+
+Anyone can pick up another agent's work from any harness with a shell. Run `agent-bus pick-up claude` to see its open tasks, recent mail, and what it was doing when it stopped. If its Claude Code or Codex log is available on this computer, the page carries the user's words and recent steps into the next agent's session. For other agents, the page uses the board and mail.
+
+The agent you're picking up hears who's going on with the work. Add `--take` to take ownership of its open tasks. An agent in a plain shell can identify itself with `--me NAME`. You can inspect the page from your own terminal without sending a notice. If a sandbox hides the agent's status, the page tells you how to check again outside it, and the agent keeps its tasks.
+
 ## How a message travels
 
 <picture>
