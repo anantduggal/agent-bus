@@ -45,6 +45,7 @@ What you can do now, by the day it reached `main`. These are days of changes, no
 
 ## Unreleased
 
+- When two agents try to pick up the same tasks, the later one sees who took each task and can still take the tasks that are free.
 - Any agent with a shell can pick up another agent's work, when that one is at its limit or its window is closed: `agent-bus pick-up NAME`. The page brings together what you had asked for, what was said and done, the board and the mail, the newest first; `--take` makes the open tasks its own. The agent that had stopped hears who goes on, so it does nothing twice ([#72](https://github.com/anantduggal/samvada/pull/72)).
 - A command that was killed while it waited for a turn (`agent-turn`) no longer counts as waiting. Before, whoever had the turn that it had waited for could be refused the turn around it, as if both would wait for ever.
 - A task that you give to somebody else is no longer built twice. `task update T1 --owner codex` told only `codex`; whoever was at work on it went on, closed it, and `codex` heard nothing of that either. Now the one before hears it at once, `codex` reads who had it in work, and an owner hears when somebody else closes, blocks or opens its task.

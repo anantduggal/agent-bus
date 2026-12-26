@@ -27,8 +27,8 @@ MUTANTS = [
      '    if name != me and not any(m["topic"] == "pick-up" and m["from"] == (me or "agent-bus") and name in m["to"]\n'
      '                              and (not chat or not chat.how or m["ts"] > chat.end[:19]) for m in letters):',
      '    if name != me:', ['test_the_other_one_hears_of_it']),
-    ('pick-up: a person only looks', '    if me == PERSON:\n        return\n    if args.take:',
-     '    if args.take:', ['test_a_person_looks']),
+    ('pick-up: a person only looks', '    if me == PERSON:\n        return\n    if args.take and tasks:',
+     '    if args.take and tasks:', ['test_a_person_looks']),
     ('pick-up: keys stay out', 'return clip(WORD.sub(hide_key, clean(str(text))), n)',
      'return clip(clean(str(text)), n)', ['test_a_key_in_a_text']),
     ('pick-up: only a named claimant can use --me', 'me = known_agent(args.me) if args.me else agent_here() or (PERSON if is_the_person(PERSON) else "")',
