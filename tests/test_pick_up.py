@@ -347,6 +347,13 @@ print(json.dumps([current["status"], current["owner"]]))
         said = self.page(run, "claude")
         self.assertIn("the user: use [left out] for it, and commit 57337aa36a3ff10427291a1d9ba81294451351c2; see STATE-2026-12-25-EVENING-7.md\n", said)
 
+    def test_a_long_word_without_a_key_is_preserved(self):
+        word = "abcde" * 4000
+        self.claude.person(word)
+        self.claude.close()
+        _, run = self.codex()
+        self.assertIn(f"the user: {word}\n", self.page(run, "claude", "--words"))
+
     def test_two_chats_of_one_name(self):
         """The next window in the folder has the name now, and it is the one that asks."""
         self.works().close()
@@ -460,6 +467,19 @@ print(json.dumps([current["status"], current["owner"]]))
         r = self.run_bus("pick-up", "nobody", env={"AGENT_BUS_NAME": "codex"})
         self.assertIn("unknown agent 'nobody'", r.stderr)
         self.assertIn("that is this chat itself", self.run_bus("pick-up", "claude", env={"CLAUDE_CODE_SESSION_ID": sid(1)}).stderr)
+
+    def test_an_unknown_claimant_is_refused_before_output_or_mail(self):
+        self.ok("task", "add", "--from", "boss", "--owner", "claude", "--pri", "P1", "retry the login")
+        self.works().close()
+        previous = self.letters()
+
+        for take in (), ("--take",):
+            result = self.run_bus("pick-up", "claude", "--me", "nosuch", *take, may_fail=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unknown agent 'nosuch'", result.stderr)
+            self.assertEqual(result.stdout, "")
+        self.assertEqual(self.letters(), previous)
+        self.assertRegex(self.ok("task", "list"), r"T1 P1  claude ")
 
     def test_a_join_tells_the_command(self):
         self.assertRegex(self.codex()[1]("join", "codex", "--here"), r"(?m)^to go on with what another agent was doing: \S*agent-bus pick-up NAME$")

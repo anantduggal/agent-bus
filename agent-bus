@@ -4485,13 +4485,18 @@ STEPS_SHOWN, SAID_SHOWN, LETTERS_SHOWN = 10, 6, 6
 WORDS_FIRST, WORDS_LAST = 5, 35  # of the user's own words; all of them with --words
 # The rows of a long chat that count, however old: a row without any of these is not even parsed.
 KEPT = tuple(f'"{word}"'.encode() for word in ("human", "UserMessage", "questions", "backgroundTaskId", "TaskStop", "async_launched", "task-notification", "handback"))
-KEY = re.compile(r"[\w+=-]*(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{20,}[\w+=-]*")  # in one piece: STATE-2026-12-25.md is a file
+WORD = re.compile(r"[\w+=-]{20,}")
+KEY_PIECE = re.compile(r"[A-Za-z0-9]{20,}")  # in one piece: STATE-2026-12-25.md is a file
 PROGRAMS = {"here": "Claude Code", "codex": "Codex"}
+
+
+def hide_key(match: re.Match[str]) -> str:
+    return "[left out]" if any(re.search(r"\d", p) and re.search(r"[A-Z]", p) for p in KEY_PIECE.findall(match[0])) else match[0]
 
 
 def told(text: object, n: int) -> str:
     """A text of a chat for somebody else: in one line, and without what looks like a key."""
-    return clip(KEY.sub("[left out]", clean(str(text))), n)
+    return clip(WORD.sub(hide_key, clean(str(text))), n)
 
 
 def clock(stamp: str) -> str:
@@ -4710,7 +4715,7 @@ def show_pick_up(name: str, chat: Chat | None, other: Chat | None, letters: list
 def cmd_pick_up(args) -> None:
     """Show what another agent was doing, then tell it who is going on with its work."""
     name, here = known_agent(args.name), sessions_here()
-    me = args.me or agent_here() or (PERSON if is_the_person(PERSON) else "")
+    me = known_agent(args.me) if args.me else agent_here() or (PERSON if is_the_person(PERSON) else "")
     if name == me and not any(here):
         sys.exit(f"{name} is you")
     if args.take and me in ("", PERSON):
