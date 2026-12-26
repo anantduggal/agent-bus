@@ -16,6 +16,12 @@ Set up
         agents of that project, on their bus. Several projects on one bus from before: --bus own gives this one its own, with its
         agents, mail and open tasks, --bus shared says that they are one team
 
+Pick up another agent's work
+  agent-bus pick-up NAME [--me NAME] [--take] [--words] [--chat ID]
+        anyone can pick up another agent's work from any harness with a shell. The page draws on the shared board and mail,
+        and on locally available Claude Code or Codex logs. Use --take to claim its open tasks. The other agent is
+        told when you go on. A person looking from their terminal sends no notice. --words shows more of the user's words.
+
 Messages
   agent-bus send --to WHO [--from NAME] [--topic T] [--urgent] [--no-bell] TEXT|-
         WHO is an agent, a comma list, a group from the config or "all". A group or "all" skips the sender.
@@ -730,6 +736,7 @@ def cmd_join(args) -> None:
     if turns := turns_known(args.folder or folder_of_chat("", "")):
         print("only one agent at a time does these in this project:", *turns, sep="\n  ")
     print(f"tell {name}: every turn, run {this_command()} read --me {shlex.quote(name)}; for the rest, {this_command()} help")
+    print(f"to go on with what another agent was doing: {this_command()} pick-up NAME")
 
 
 def ask_before_taking(local: dict, name: str, kind: str, here: str) -> None:
@@ -779,10 +786,11 @@ def tell_the_one_before(name: str, kind: str, chat: str) -> None:
         print(f"CHECK: the window that had the name could not be told ({problem}): ask your user to tell it")
 
 
-def is_closed(about: dict) -> bool:
+def is_closed(about: dict, tree: dict | None = None) -> bool:
     """A window that crashed leaves its file behind. Only a process that is certainly not there, or is another one, counts as closed."""
     with contextlib.suppress(*NO_ANSWER):
-        pid, tree = about["pid"], process_tree()
+        pid = about["pid"]
+        tree = process_tree() if tree is None else tree
         return pid not in tree or not same_process(pid, tree[pid][2], about["procStart"])
     return False
 
@@ -2124,14 +2132,25 @@ def cmd_bell(args) -> None:
 
 # ---- direct delivery: into the session itself ------------------------------------------------------------------------
 
-def claude_sessions() -> dict[str, dict]:
-    """The running Claude Code sessions of this user by id, from the files that Claude Code keeps about them."""
+def claude_sessions(*, for_status: bool = False) -> dict[str, dict]:
+    """Read Claude Code's session files. A status check must distinguish a missing file from an unreadable one."""
     found = {}
-    for path in CLAUDE.glob("sessions/*.json"):
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+    if for_status:
+        paths = []
+        with contextlib.suppress(FileNotFoundError):
+            paths = [path for path in (CLAUDE / "sessions").iterdir() if path.suffix == ".json"]
+    else:
+        paths = CLAUDE.glob("sessions/*.json")
+    for path in paths:
+        try:
             about = json.loads(path.read_text(encoding="utf-8"))
-            if about["messagingSocketPath"] and SESSION_ID.fullmatch(about["sessionId"]):
+            if (for_status or about["messagingSocketPath"]) and SESSION_ID.fullmatch(about["sessionId"]):
                 found[about["sessionId"]] = about
+        except FileNotFoundError:
+            continue  # the window closed after the directory was listed
+        except (OSError, ValueError, KeyError, TypeError):
+            if for_status:
+                raise
     return found
 
 
@@ -3237,7 +3256,7 @@ def cmd_task_update(args) -> None:
         sys.exit("--until goes with --status parked")
     with board_change() as board:
         task = board["tasks"].get(args.id) or sys.exit(f"no task {args.id}; see agent-bus task list --all")
-        if hasattr(args, "held_by") and (args.held_by != task["owner"] or task["status"] == "parked"):  # somebody else has it by now, or nobody
+        if hasattr(args, "held_by") and (args.held_by != task["owner"] or not is_live(task)):  # the task was moved or is no longer open
             return
         if word is None and needs_word(task, args):
             sys.exit(f"{args.id} was parked just now, see agent-bus task show {args.id}")
@@ -4460,6 +4479,349 @@ def show_letter(which: str, letters: list[dict]) -> None:
         print(f"{'>' if m is it else ' '} {m['ts']} {m['from']} -> {', '.join(sorted(m['to']))}" + (f" [{m['topic']}]" if m["topic"] else "") + f": {m['text']}")
 
 
+# ---- going on with the work of another agent: pick-up ----------------------------------------------------------------
+
+STEPS_SHOWN, SAID_SHOWN, LETTERS_SHOWN = 10, 6, 6
+WORDS_FIRST, WORDS_LAST = 5, 35  # of the user's own words; all of them with --words
+# The rows of a long chat that count, however old: a row without any of these is not even parsed.
+KEPT = tuple(f'"{word}"'.encode() for word in ("human", "UserMessage", "questions", "backgroundTaskId", "TaskStop", "async_launched", "task-notification", "handback"))
+WORD = re.compile(r"[\w+=-]{20,}")
+KEY_PIECE = re.compile(r"[A-Za-z0-9]{20,}")  # in one piece: STATE-2026-12-25.md is a file
+PROGRAMS = {"here": "Claude Code", "codex": "Codex"}
+
+
+def hide_key(match: re.Match[str]) -> str:
+    return "[left out]" if any(re.search(r"\d", p) and re.search(r"[A-Z]", p) for p in KEY_PIECE.findall(match[0])) else match[0]
+
+
+def told(text: object, n: int) -> str:
+    """A text of a chat for somebody else: in one line, and without what looks like a key."""
+    return clip(WORD.sub(hide_key, clean(str(text))), n)
+
+
+def clock(stamp: str) -> str:
+    return time.strftime("%d %b %H:%M", time.localtime(seconds(f"{stamp[:19]}Z")))
+
+
+def named_words(command: str, folder: str) -> str:
+    """Of a command only what names a program or a file that is there: anything else in it may be a password. "" when it names no file: which
+    programs ran says nothing."""
+    out, files = [], 0
+    for word in command.strip().split("\n")[0].split()[:20]:
+        bare = word.strip("'\"();")
+        file = bare.split(":")[0]
+        file = file if file.strip("./") and "=" not in bare and os.path.exists(os.path.join(folder, file)) else ""
+        files += bool(file)
+        there = file or (bare if bare and "=" not in bare and shutil.which(bare) else "")
+        if there or out[-1:] != ["…"]:
+            out.append(there or "…")
+    return " ".join(out) if files else ""
+
+
+class Chat:
+    """What a chat file says of the work in it, read from its end. Never what a tool gave back: strangers' text stands there."""
+
+    def __init__(self, kind: str, sid: str):
+        self.kind, self.sid, self.path = kind, sid, session_file("claude" if kind == "here" else "codex", sid)
+        self.words, self.did, self.runs, self.helpers, self.folder, self.how, self.end = [], [], [], [], "", "", ""
+        self.steps = self.said = 0
+        self.over, self.failed, self.asked = set(), set(), set()  # by their ids: what has ended, what failed, whose call stands further up
+        start = 0
+        with contextlib.suppress(*NO_ANSWER, AttributeError):  # the file may be gone by now
+            start = codex_history(self.path, sid)[1] if kind == "codex" else 0
+        for row in rows_back(self.path, start, lambda line: self.near() or any(word in line for word in (*KEPT, *self.asked))):
+            with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+                if not row.get("isSidechain") and (at := clock(row["timestamp"]) and row["timestamp"]):
+                    (self.claude if kind == "here" else self.codex)(row, at)
+                    self.user(row, at)
+
+    def near(self) -> bool:
+        return self.steps < STEPS_SHOWN or self.said < SAID_SHOWN and self.steps < 20 * STEPS_SHOWN
+
+    def user(self, row: dict, at: str) -> None:
+        with contextlib.suppress(KeyError, TypeError, AttributeError):
+            for _, text in given_by_person("claude" if self.kind == "here" else "codex", row):
+                if text.strip() and not text.lstrip().startswith(("<command-", "<local-command")):
+                    self.words.append((at, "the user", text))
+
+    def stopped(self, how: str, at: str) -> None:
+        """The newest rows say it: a request that was refused stands before the end of its turn."""
+        if not self.how or self.how == "its turn had ended" and how.startswith("its model"):
+            self.how, self.end = how, self.end or at
+
+    def step(self, at: str, text: str, failed: bool) -> None:
+        self.steps += 1
+        if self.steps <= STEPS_SHOWN:
+            self.did.append((at, "", text + (" (failed)" if failed else "")))
+
+    def says(self, at: str, text: str) -> None:
+        self.said += 1
+        if self.said <= SAID_SHOWN and text.strip():
+            self.did.append((at, "it said", told(text, 900 if self.said == 1 else 300)))
+
+    def claude(self, row: dict, at: str) -> None:
+        kind, noted = row["type"], row.get("toolUseResult")
+        origin = (row["attachment"] if kind == "attachment" else row).get("origin") or {}
+        if origin.get("kind") == "task-notification":
+            text = row["attachment"]["prompt"] if kind == "attachment" else row["message"]["content"]
+            self.over.update(re.findall(r"<task-id>(\w+)</task-id>", text)[:1])
+        self.over.add(origin.get("senderTaskId"))
+        if row.get("cwd") and not self.folder:
+            self.folder = row["cwd"]
+        if request_failed(row):
+            self.stopped(f"its model does not answer: {told(' '.join(part['text'] for part in row['message']['content']), 200)}", at)
+        elif kind == "system" and row.get("subtype") == "turn_duration":
+            self.stopped("its turn had ended", at)
+        elif kind in ("user", "assistant") and not row.get("isMeta"):
+            self.stopped("in the middle of its work", at)
+        else:
+            return
+        if isinstance(noted, dict) and noted.get("backgroundTaskId") and noted["backgroundTaskId"] not in self.over:
+            call = row["message"]["content"][0]["tool_use_id"]
+            self.runs.append({"call": call, "at": at, "file": str(noted.get("backgroundOutputPath") or ""), "what": ""})
+            self.asked.add(call.encode())
+        if isinstance(noted, dict) and noted.get("status") == "async_launched" and noted["agentId"] not in self.over:
+            self.helpers.append((at, noted["description"]))
+        for part in tool_parts(row):
+            if part["type"] == "tool_result":
+                if part.get("is_error"):
+                    self.failed.add(part["tool_use_id"])
+                continue
+            its = part["input"]
+            what = its.get("description") or its.get("file_path") or its.get("command") and named_words(its["command"], row.get("cwd") or "") or ""
+            ours = re.match(r"\s*(\S*/)?agent-bus\b", str(its.get("command") or ""))  # its letters and tasks stand on the bus
+            for run in self.runs:
+                if run["call"] == part["id"]:
+                    run["what"] = "" if ours else what or part["name"]
+                    self.asked.discard(part["id"].encode())
+            if part["name"] == "TaskStop":
+                self.over.add(its.get("task_id"))
+            if not ours:
+                self.step(at, f"{part['name']}{':' * (part['name'] == 'Bash')} {told(what, 200)}".strip(), part["id"] in self.failed)
+        if kind == "assistant" and is_answer(row):
+            self.says(at, " ".join(part["text"] for part in row["message"]["content"] if part.get("type") == "text"))
+
+    def codex(self, row: dict, at: str) -> None:
+        about = row["payload"]
+        kind, item = about.get("type"), about.get("item") or {}
+        if not self.folder and (folder := item.get("cwd") or about.get("cwd")):
+            self.folder = str(folder).removeprefix("file://")
+        if request_failed(row):
+            self.stopped(f"its model does not answer: {told(about['error'].get('message') or about['error'].get('codex_error_info'), 200)}", at)
+        elif kind in ("task_complete", "turn_aborted"):
+            self.stopped("its turn had ended", at)
+        elif kind in ("task_started", "item_completed") or row["type"] == "response_item":
+            self.stopped("in the middle of its work", at)
+        if item.get("type") == "CommandExecution":
+            command, folder = str(item["command"][-1]), str(item.get("cwd") or "").removeprefix("file://")
+            if not re.match(r"\s*(\S*/)?agent-bus\b", command) and (what := named_words(command, folder)):
+                self.step(at, f"ran {told(what, 200)}", item.get("exit_code") not in (0, None))
+        elif item.get("type") == "FileChange":
+            self.step(at, f"edited {told(', '.join(item['changes']), 300)}", False)
+        elif item.get("type") == "AgentMessage":
+            self.says(at, " ".join(part["text"] for part in item["content"]))
+
+def pick_up_status(name: str, current: tuple[str, str], local: dict, chat: Chat | None) -> tuple[str, str, bool]:
+    """Ask the current session. A past chat can explain the work but cannot authorize taking it."""
+    kind, sid = current
+    process_refused = False
+
+    @functools.cache
+    def tree():
+        nonlocal process_refused
+        try:
+            return process_tree()
+        except PermissionError:
+            process_refused = True
+            raise
+
+    with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+        if kind == "here":
+            running = claude_sessions(for_status=True)
+            joined = local.get("here", {}).get(name)
+            if sid == joined:
+                sid = joined_claude(local, running, tree).get(name) or sid
+            about = running.get(sid)
+            if not about:
+                saved = local.get("process", {}).get(name)
+                if saved and saved[0] == sid:
+                    # Claude normally removes its record on close. Only a process seen alive overrules it.
+                    with contextlib.suppress(*NO_ANSWER, IndexError):
+                        _, pid, start = saved
+                        if (process := tree().get(pid)) and same_process(pid, process[2], start):
+                            return "working", sid, False
+                return ("gone" if session_file("claude", sid) else ""), sid, process_refused
+        if chat and chat.sid == sid and chat.how.startswith("its model"):
+            return "idle", sid, False  # repeated refusal in the current chat still allows pick-up
+        if kind == "codex":
+            return codex_activity(sid, tree())[0], sid, False
+        processes = tree()
+        status = "gone" if is_closed(about, processes) else claude_activity(name, about, processes)[0]
+        return status, sid, False
+    return "", sid, process_refused
+
+
+def pick_up_pane_status(name: str, pane: dict) -> str:
+    """Herdr can confirm a pane's activity even for programs whose chats the bus cannot read."""
+    if not pane.get("agent") or other_agent(name, pane):
+        return "gone"
+    status = pane.get("agent_status")
+    return status if status in ("working", "blocked", "idle", "done") else ""
+
+
+def chats_of(name: str, local: dict) -> tuple[list[tuple[str, str]], tuple[str, str] | None, str | None, bool]:
+    """Find readable chats and the current identity separately, even if the current log is missing."""
+    out = []
+    pane_id = config()["agents"][name].get("pane")
+    panes = herdr_agents() if pane_id else {}
+    pane = (panes or {}).get(pane_id) or {}
+    pane_chat = None if other_agent(name, pane) else (pane.get("agent_session") or {}).get("value")
+    pane_kind = {"claude": "here", "codex": "codex"}.get(pane.get("agent"))
+    hinted = hinted_chat(name)
+    in_pane = (pane_kind, pane_chat)
+    current = next(((kind, sid) for kind, sid in (
+        in_pane if pane.get("name") == name else (None, None),
+        ("here", local.get("here", {}).get(name)),
+        ("codex", hinted or local.get("codex", {}).get(name)),
+        in_pane,
+    ) if kind and isinstance(sid, str) and SESSION_ID.fullmatch(sid)), None)
+    for kind in PROGRAMS:
+        for sid in (hinted if kind == "codex" else None, pane_chat if kind == pane_kind else None, local.get(kind, {}).get(name),
+                    local.get("back", {}).get(name, {}).get("before")):
+            with contextlib.suppress(*NO_ANSWER):
+                chats = window_of(sid) if kind == "here" and sid else [sid]
+                out += [(kind, chat) for chat in reversed(chats) if (kind, chat) not in out and session_file("claude" if kind == "here" else "codex", chat)]
+    pane_status = ("" if panes is None else pick_up_pane_status(name, pane)) if pane_id else None
+    return out, current, pane_status, panes is None
+
+
+def pick_up_chats(known: list[tuple[str, str]], name: str, me: str, here: tuple[str, str],
+                  selected: str | None) -> tuple[Chat | None, Chat | None]:
+    chats = [(kind, sid) for kind, sid in known if sid not in here]
+    if selected:
+        chats = [each for each in chats if each[1] == selected] or sys.exit(f"{name} had no chat {selected} that can be read here")
+    elif name == me and not chats:
+        sys.exit(f"{name}: that is this chat itself, and no other one is known that had the name")
+    chat = other = None
+    for kind, sid in chats:
+        if chat and (chat.words or chat.did):
+            other = Chat(kind, sid)
+            break
+        chat = Chat(kind, sid)
+    return chat, other
+
+
+def show_pick_up(name: str, chat: Chat | None, other: Chat | None, letters: list[dict], tasks: list[dict],
+                 all_words: bool, command: str, pane_unreachable: bool, status: str | None, current_sid: str) -> None:
+    """Render the chosen chat and the independently checked status."""
+    if chat and chat.how:
+        if status in ("working", "blocked"):
+            state = (f"IS STILL AT WORK, its last sign is of {clock(chat.end)}" if chat.sid == current_sid
+                     else f"IS STILL AT WORK in its current session; showing earlier activity from {clock(chat.end)}")
+        elif status == "":
+            state = f"last activity {clock(chat.end)}, {chat.how}; whether it is still at work cannot be seen from here"
+        else:
+            state = f"stopped {clock(chat.end)}, {chat.how}" + ("; its window is closed" if status == "gone" else "")
+        print(f"{name} ({PROGRAMS[chat.kind]}) {state}")
+    else:
+        chat = None
+        if pane_unreachable:
+            print(f"{name}: Herdr cannot be reached from here, so its pane cannot be read. This is what the bus knows")
+        else:
+            print(f"{name}: its chat cannot be read: agent-bus reads those of Claude Code and Codex. This is what the bus knows")
+    entries = [(m["ts"], f"to {', '.join(sorted(m['to']))}" if m["from"] == name else f"from {m['from']}", told(m["text"], 300)) for m in letters if m["topic"] != "pick-up"][:LETTERS_SHOWN]
+    if chat:
+        show_folder(chat.folder)
+    if tasks:
+        print("its open tasks:", *(f"  {task_line(t)}" for t in tasks), sep="\n")
+    words = chat.words if chat else []
+    kept = words if all_words or len(words) <= WORDS_FIRST + WORDS_LAST else words[:WORDS_LAST] + words[-WORDS_FIRST:]
+    entries += [(at, who, told(text, 10 ** 6 if all_words else 1500 if at in {w[0] for w in words[:3]} else 400)) for at, who, text in kept] + (chat.did if chat else [])
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    print("what was asked, said and done, the newest first:")
+    for at, who, text in entries:
+        print(f"  {clock(at)}  {who}{': ' * bool(who)}{text.replace(f'{chat.folder}/', '') if chat and chat.folder and not who else text}")
+    if len(kept) < len(words):
+        print(f"{len(words) - len(kept)} more of the user's words between these: {command} --words")
+    runs = [f"  {clock(run['at'])}  {told(run['what'], 200)}{ended}" for run in (chat.runs if chat else []) if run["what"] and (ended := how_it_ended(run["file"]))]
+    if runs:
+        print("started in the background, and its end is not in the chat:", *runs[:8], sep="\n")
+    if chat and chat.helpers:
+        print("helpers that had not reported, they are gone with it:", *(f"  {clock(at)}  {told(what, 200)}" for at, what in chat.helpers[:8]), sep="\n")
+    if other and other.how:
+        print(f"{name} had another chat before this one, until {clock(other.end)}: {command} --chat {other.sid}")
+
+
+def cmd_pick_up(args) -> None:
+    """Show what another agent was doing, then tell it who is going on with its work."""
+    name, here = known_agent(args.name), sessions_here()
+    me = known_agent(args.me) if args.me else agent_here() or (PERSON if is_the_person(PERSON) else "")
+    if name == me and not any(here):
+        sys.exit(f"{name} is you")
+    if args.take and me in ("", PERSON):
+        sys.exit(f"--take is for an agent that has a name here: {this_command()} join NAME first")
+    local = read_local("local.json")
+    known, current, pane_status, pane_unreachable = chats_of(name, local)
+    chat, other = pick_up_chats(known, name, me, here, args.chat)
+    letters = sorted(letters_for({name}, False), key=lambda m: m["ts"], reverse=True)
+    tasks = [t for t in board_load()["tasks"].values() if t["owner"] == name and is_live(t)]
+    command = f"{this_command()} pick-up {shlex.quote(name)}" + (f" --me {shlex.quote(args.me)}" if args.me else "")
+    if current:
+        status, current_sid, process_refused = pick_up_status(name, current, local, chat)
+    else:
+        status, current_sid, process_refused = ("" if pane_status is None and known else pane_status), "", False
+    show_pick_up(name, chat, other, letters, tasks, args.words, command, pane_unreachable, status, current_sid)
+    working = status in ("working", "blocked")
+    if working:
+        print(f"{name} is at work, so nothing is handed over, and it was not told")
+        return
+    if status == "":
+        message = f"{name}'s status cannot be confirmed, so nothing is handed over, and it was not told."
+        if process_refused or pane_unreachable:
+            outside = command + (" --take" if args.take else "") + (" --words" if args.words else "")
+            if args.chat:
+                outside += f" --chat {shlex.quote(args.chat)}"
+            message += f" {OUTSIDE} {outside}"
+        print(message)
+        return
+    if me == PERSON:
+        return
+    if args.take:
+        for t in tasks:
+            cmd_task_update(argparse.Namespace(id=t["id"], sender=args.me, owner=known_agent(me), held_by=name,
+                                               note=None, files=None, after=None, until=None, yes=None, partner=None, pri=None, status=None))
+    elif tasks:
+        print(f"these become yours with: {command} --take")
+    if name != me and not any(m["topic"] == "pick-up" and m["from"] == (me or "agent-bus") and name in m["to"]
+                              and (not chat or not chat.how or m["ts"] > chat.end[:19]) for m in letters):
+        since = time.strftime("%H:%M", time.localtime(time.time()))
+        deliver_each([{"to": name, "sender": me or "agent-bus", "topic": "pick-up", "direct": True,
+                       "text": f"{me or 'somebody'} goes on with your work since {since}: read what it has done before you go on"}])
+
+
+def how_it_ended(file: str) -> str:
+    """Claude Code writes a line of its own at the end of what a command in the background has printed. "" without that file."""
+    with contextlib.suppress(OSError), open(file, "rb") as f:
+        f.seek(max(f.seek(0, os.SEEK_END) - 400, 0))
+        last = re.findall(rb"^\[(killed|exited with code -?\d+)\]$", f.read(), re.M)
+        return f", has {last[-1].decode()} since; what it printed: {file}" if last else f", writes to {file}"
+    return ""
+
+
+def show_folder(folder: str) -> None:
+    """Where it worked, and what git says of that place in this minute."""
+    if not folder:
+        return
+    print(f"it worked in {told(folder, 300)}")
+    changed = git("-C", folder, "status", "--short", "--branch").split("\n")
+    for line in changed[:12]:
+        print(f"  {line}" if line else "", end="\n" if line else "")
+    if len(changed) > 12:
+        print(f"  and {len(changed) - 12} more")
+    for line in git("-C", folder, "log", "-3", "--format=%h %s, %cr").split("\n"):
+        print(f"  {told(line, 160)}" if line else "", end="\n" if line else "")
+
+
 # ---- seeing the work: now, look, graph -------------------------------------------------------------------------------
 
 def swarm_rows() -> list[dict] | None:
@@ -4922,8 +5284,8 @@ def session_file(program: str | None, session: str | None) -> Path | None:
     return chat_file(session) if program == "claude" else next(CODEX.glob(f"sessions/*/*/*/*{session}.jsonl"), None)
 
 
-def rows_back(path: Path | None, offset: int = 0):
-    """The rows of a session's file, the last one first; it may be very long. Damaged ones are left out."""
+def rows_back(path: Path | None, offset: int = 0, wanted=None):
+    """The rows of a session's file, the last one first; it may be very long. Damaged ones are left out, and those whose raw line is not `wanted`."""
     with contextlib.suppress(OSError, TypeError), open(path, "rb") as f:
         end, rest = f.seek(0, os.SEEK_END), b""
         while end > offset:
@@ -4932,6 +5294,8 @@ def rows_back(path: Path | None, offset: int = 0):
             first, *lines = (f.read(end - start) + rest).split(b"\n")
             end, rest = start, first
             for line in reversed(lines if start > offset else [first, *lines]):
+                if wanted and not wanted(line):
+                    continue
                 with contextlib.suppress(ValueError, RecursionError):  # half a row, or damaged
                     if isinstance(row := json.loads(line), dict):
                         yield row
@@ -6867,6 +7231,8 @@ EXAMPLES = {
     "broadcast": ['agent-bus broadcast --to team --from planner "pause: the disk is nearly full"'],
     "read": ["agent-bus read --me builder", "agent-bus read --me builder --all     # the whole inbox, marks nothing",
              "agent-bus read --group team --me planner     # what the team said and did since the last look"],
+    "pick-up": ["agent-bus pick-up claude            # what it was asked, has said and done; it hears that you go on",
+                "agent-bus pick-up claude --take     # its open tasks are yours, too"],
     "find": ['agent-bus find "retry login"', "agent-bus find --letter 'builder#12'     # one of the letters found, whole, with the one before and after it"],
     "peek": ["agent-bus peek --me builder"],
     "who": ["agent-bus who", "agent-bus who path:shop/src/cart.py"],
@@ -6960,6 +7326,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--me")
     p.add_argument("--letter", metavar="NAME#N", help="show this letter whole, with the one before and after it between the same two")
     p.add_argument("--skip", type=from_zero, default=0, metavar="N", help="leave out the newest N hits")
+    p = command("pick-up", cmd_pick_up)
+    p.description = "Anyone can pick up another agent's work from any harness with a shell."
+    p.add_argument("name", help="the agent that has stopped")
+    p.add_argument("--take", action="store_true", help="its open tasks become yours, and it is told to stop there")
+    p.add_argument("--words", action="store_true", help="all that its user wrote to it, and whole")
+    p.add_argument("--chat", metavar="ID", help="another chat that had this name")
+    p.add_argument("--me")
     p = command("peek", cmd_peek)
     p.add_argument("--me")
     p = command("who", cmd_who)

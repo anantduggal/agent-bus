@@ -9,6 +9,8 @@ What you can do now, by the day it reached `main`. These are days of changes, no
 
 ### 25 December 2026
 
+- **Go on with what another agent was doing:** tell any agent "go on with what claude was doing", and it runs
+  `agent-bus pick-up claude`. It works between Claude Code and Codex, both ways, also after a limit or a closed window.
 - **One agent at a time runs the tests:** `agent-turn tests -- npm test`. The next one waits and reads who has them.
   Each agent has to use it, so put it into `CLAUDE.md` and `AGENTS.md`.
 - **Find what was said, however long ago:** `agent-bus find "retry login"`. It looks through messages and tasks,
@@ -43,6 +45,7 @@ What you can do now, by the day it reached `main`. These are days of changes, no
 
 ## Unreleased
 
+- Any agent with a shell can pick up another agent's work, when that one is at its limit or its window is closed: `agent-bus pick-up NAME`. The page brings together what you had asked for, what was said and done, the board and the mail, the newest first; `--take` makes the open tasks its own. The agent that had stopped hears who goes on, so it does nothing twice ([#72](https://github.com/anantduggal/samvada/pull/72)).
 - A command that was killed while it waited for a turn (`agent-turn`) no longer counts as waiting. Before, whoever had the turn that it had waited for could be refused the turn around it, as if both would wait for ever.
 - A task that you give to somebody else is no longer built twice. `task update T1 --owner codex` told only `codex`; whoever was at work on it went on, closed it, and `codex` heard nothing of that either. Now the one before hears it at once, `codex` reads who had it in work, and an owner hears when somebody else closes, blocks or opens its task.
 - This page begins with a short version now: what you can do with each day's changes, in a few lines. The full list stays below.
