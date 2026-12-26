@@ -179,6 +179,60 @@ class PickUp(Shop):
         self.assertEqual(self.letters(), before)
         self.assertRegex(self.ok("task", "list"), r"T1 P1  claude ")
 
+    def test_an_old_chat_cannot_authorize_taking_work_from_the_current_chat(self):
+        self.ok("task", "add", "--owner", "claude", "--pri", "P1", "--from", "boss", "retry the login")
+        self.works().close()
+        current = Chat(self, 3, str(self.folder))
+        current.person("go on with the previous chat")
+        current.run("pick-up", "claude")  # the new window has this name and remembers the preceding one
+        current.person("keep working here")
+        current.busy()
+        _, run = self.codex()
+        before = self.letters()
+
+        for selected in ("--chat", sid(1)), ():
+            if not selected:
+                current.log.unlink()
+            for programs in {}, {"ps": denied}:
+                for take in (), ("--take",):
+                    with self.subTest(selected=selected, take=take, sandbox=bool(programs)), patch.dict(self.world.programs, programs):
+                        said = self.page(run, "claude", *selected, *take)
+                        self.assertIn("nothing is handed over, and it was not told", said)
+                        self.assertIn("the token is not renewed", said)
+                        self.assertEqual(self.letters(), before)
+                        self.assertRegex(self.ok("task", "list"), r"T1 P1  claude ")
+
+    def test_a_missing_session_record_does_not_close_a_process_seen_alive(self):
+        self.ok("task", "add", "--owner", "claude", "--pri", "P1", "--from", "boss", "retry the login")
+        self.works().busy()
+        (self.claude.claude / "sessions" / f"{self.claude.process.pid}.json").unlink()
+        _, run = self.codex()
+        before = self.letters()
+
+        for take in (), ("--take",):
+            with self.subTest(take=take):
+                said = self.page(run, "claude", *take)
+                self.assertIn("nothing is handed over, and it was not told", said)
+                self.assertEqual(self.letters(), before)
+                self.assertRegex(self.ok("task", "list"), r"T1 P1  claude ")
+
+    def test_the_named_pane_can_show_a_new_session_before_it_registers(self):
+        self.ok("join", "claude", "--pane", "w1:p3")
+        self.ok("task", "add", "--owner", "claude", "--pri", "P1", "--from", "boss", "retry the login")
+        self.works().close()
+        current = Chat(self, 3, str(self.folder))
+        current.busy()
+        self.panes(w1_p3=3)
+        self.state["agents"][0]["name"] = "claude"
+        (self.dir / "state.json").write_text(json.dumps(self.state))
+        _, run = self.codex()
+        before = self.letters()
+
+        said = self.page(run, "claude", "--chat", sid(1), "--take")
+        self.assertIn("IS STILL AT WORK in its current session", said)
+        self.assertEqual(self.letters(), before)
+        self.assertRegex(self.ok("task", "list"), r"T1 P1  claude ")
+
     def test_a_sandbox_cannot_see_whether_it_is_still_at_work(self):
         self.ok("task", "add", "--owner", "claude", "--pri", "P1", "--from", "boss", "retry the login")
         self.works().busy()
@@ -386,6 +440,33 @@ print(json.dumps([current["status"], current["owner"]]))
         self.panes(w1_p5=5)
         _, run = self.codex()
         self.assertIn("the user: the page needs a footer\n", self.page(run, "kim"))
+
+    def test_a_pane_without_a_supported_chat_uses_herdrs_answer(self):
+        _, run = self.codex()
+        for index, (agent, state, owner) in enumerate((
+            ("gemini", "idle", "codex"),
+            ("gemini", "done", "codex"),
+            ("gemini", "working", "kim"),
+            ("gemini", "blocked", "kim"),
+            ("gemini", "unknown", "kim"),
+            (None, "unknown", "codex"),
+            ("absent", None, "codex"),
+        ), 1):
+            with self.subTest(agent=agent, state=state):
+                name, pane = f"kim{index}", f"w1:p{index + 4}"
+                self.ok("join", name, "--pane", pane)
+                self.ok("task", "add", "--owner", name, "--pri", "P1", "--from", "boss", "the page")
+                self.state["agents"] = [] if agent == "absent" else [
+                    {"name": None, "pane_id": pane, "agent": agent, "agent_status": state}
+                ]
+                (self.dir / "state.json").write_text(json.dumps(self.state))
+                before = self.letters(name)
+                said = self.page(run, name, "--take")
+                self.assertNotIn("Run this outside the sandbox", said)
+                self.assertRegex(self.ok("task", "list"), rf"T{index} P1  {name if owner == 'kim' else owner} ")
+                if owner == "kim":
+                    self.assertIn("nothing is handed over", said)
+                    self.assertEqual(self.letters(name), before)
 
     def test_a_sandbox_cannot_see_an_agent_known_only_by_its_pane(self):
         window = Chat(self, 5, str(self.folder))

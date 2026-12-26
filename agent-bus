@@ -4621,37 +4621,82 @@ class Chat:
         elif item.get("type") == "AgentMessage":
             self.says(at, " ".join(part["text"] for part in item["content"]))
 
-    def status(self, name: str) -> str:
-        """By the program's own record: "working", "idle", "gone" for a closed window, "" where that cannot be seen. An open window is no sign."""
-        with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
-            if self.kind == "codex":
-                return codex_activity(self.sid, process_tree())[0]
-            about = claude_sessions(for_status=True).get(self.sid)
+def pick_up_status(name: str, current: tuple[str, str], local: dict, chat: Chat | None) -> tuple[str, str, bool]:
+    """Ask the current session. A past chat can explain the work but cannot authorize taking it."""
+    kind, sid = current
+    process_refused = False
+
+    @functools.cache
+    def tree():
+        nonlocal process_refused
+        try:
+            return process_tree()
+        except PermissionError:
+            process_refused = True
+            raise
+
+    with contextlib.suppress(*NO_ANSWER, AttributeError, IndexError):
+        if kind == "here":
+            running = claude_sessions(for_status=True)
+            joined = local.get("here", {}).get(name)
+            if sid == joined:
+                sid = joined_claude(local, running, tree).get(name) or sid
+            about = running.get(sid)
             if not about:
-                return "gone"
-            tree = process_tree()
-            return "gone" if is_closed(about, tree) else claude_activity(name, about, tree)[0]
-        return ""
+                saved = local.get("process", {}).get(name)
+                if saved and saved[0] == sid:
+                    # Claude normally removes its record on close. Only a process seen alive overrules it.
+                    with contextlib.suppress(*NO_ANSWER, IndexError):
+                        _, pid, start = saved
+                        if (process := tree().get(pid)) and same_process(pid, process[2], start):
+                            return "working", sid, False
+                return ("gone" if session_file("claude", sid) else ""), sid, process_refused
+        if chat and chat.sid == sid and chat.how.startswith("its model"):
+            return "idle", sid, False  # repeated refusal in the current chat still allows pick-up
+        if kind == "codex":
+            return codex_activity(sid, tree())[0], sid, False
+        processes = tree()
+        status = "gone" if is_closed(about, processes) else claude_activity(name, about, processes)[0]
+        return status, sid, False
+    return "", sid, process_refused
 
 
-def chats_of(name: str) -> tuple[list[tuple[str, str]], bool]:
-    """The chats that had this name, the last one first: of the window that has it and of the one before it, after each /clear, too. Who has not
-    joined from inside its chat is known by its Herdr pane, or in Codex by the mail that it reads. Return whether its pane could not be asked."""
-    local, out = read_local("local.json"), []
+def pick_up_pane_status(name: str, pane: dict) -> str:
+    """Herdr can confirm a pane's activity even for programs whose chats the bus cannot read."""
+    if not pane.get("agent") or other_agent(name, pane):
+        return "gone"
+    status = pane.get("agent_status")
+    return status if status in ("working", "blocked", "idle", "done") else ""
+
+
+def chats_of(name: str, local: dict) -> tuple[list[tuple[str, str]], tuple[str, str] | None, str | None, bool]:
+    """Find readable chats and the current identity separately, even if the current log is missing."""
+    out = []
     pane_id = config()["agents"][name].get("pane")
     panes = herdr_agents() if pane_id else {}
     pane = (panes or {}).get(pane_id) or {}
-    shown = {"here": None if other_agent(name, pane) else (pane.get("agent_session") or {}).get("value"), "codex": hinted_chat(name)}
+    pane_chat = None if other_agent(name, pane) else (pane.get("agent_session") or {}).get("value")
+    pane_kind = {"claude": "here", "codex": "codex"}.get(pane.get("agent"))
+    hinted = hinted_chat(name)
+    in_pane = (pane_kind, pane_chat)
+    current = next(((kind, sid) for kind, sid in (
+        in_pane if pane.get("name") == name else (None, None),
+        ("here", local.get("here", {}).get(name)),
+        ("codex", hinted or local.get("codex", {}).get(name)),
+        in_pane,
+    ) if kind and isinstance(sid, str) and SESSION_ID.fullmatch(sid)), None)
     for kind in PROGRAMS:
-        for sid in (shown[kind], local.get(kind, {}).get(name), local.get("back", {}).get(name, {}).get("before")):
+        for sid in (hinted if kind == "codex" else None, pane_chat if kind == pane_kind else None, local.get(kind, {}).get(name),
+                    local.get("back", {}).get(name, {}).get("before")):
             with contextlib.suppress(*NO_ANSWER):
                 chats = window_of(sid) if kind == "here" and sid else [sid]
                 out += [(kind, chat) for chat in reversed(chats) if (kind, chat) not in out and session_file("claude" if kind == "here" else "codex", chat)]
-    return out, panes is None
+    pane_status = ("" if panes is None else pick_up_pane_status(name, pane)) if pane_id else None
+    return out, current, pane_status, panes is None
 
 
-def pick_up_chats(name: str, me: str, here: tuple[str, str], selected: str | None) -> tuple[Chat | None, Chat | None, bool]:
-    known, pane_unreachable = chats_of(name)
+def pick_up_chats(known: list[tuple[str, str]], name: str, me: str, here: tuple[str, str],
+                  selected: str | None) -> tuple[Chat | None, Chat | None]:
     chats = [(kind, sid) for kind, sid in known if sid not in here]
     if selected:
         chats = [each for each in chats if each[1] == selected] or sys.exit(f"{name} had no chat {selected} that can be read here")
@@ -4663,18 +4708,16 @@ def pick_up_chats(name: str, me: str, here: tuple[str, str], selected: str | Non
             other = Chat(kind, sid)
             break
         chat = Chat(kind, sid)
-    return chat, other, pane_unreachable
+    return chat, other
 
 
 def show_pick_up(name: str, chat: Chat | None, other: Chat | None, letters: list[dict], tasks: list[dict],
-                 all_words: bool, command: str, pane_unreachable: bool) -> str | None:
-    """Render the page and return live status. None means no chat or inaccessible pane is known."""
-    status = None
-    if chat is not None:
-        status = "idle" if chat.how.startswith("its model") else chat.status(name)  # whoever asks a silent model again and again does nothing
+                 all_words: bool, command: str, pane_unreachable: bool, status: str | None, current_sid: str) -> None:
+    """Render the chosen chat and the independently checked status."""
     if chat and chat.how:
         if status in ("working", "blocked"):
-            state = f"IS STILL AT WORK, its last sign is of {clock(chat.end)}"
+            state = (f"IS STILL AT WORK, its last sign is of {clock(chat.end)}" if chat.sid == current_sid
+                     else f"IS STILL AT WORK in its current session; showing earlier activity from {clock(chat.end)}")
         elif status == "":
             state = f"last activity {clock(chat.end)}, {chat.how}; whether it is still at work cannot be seen from here"
         else:
@@ -4683,8 +4726,6 @@ def show_pick_up(name: str, chat: Chat | None, other: Chat | None, letters: list
     else:
         chat = None
         if pane_unreachable:
-            if status is None:
-                status = ""
             print(f"{name}: Herdr cannot be reached from here, so its pane cannot be read. This is what the bus knows")
         else:
             print(f"{name}: its chat cannot be read: agent-bus reads those of Claude Code and Codex. This is what the bus knows")
@@ -4709,7 +4750,6 @@ def show_pick_up(name: str, chat: Chat | None, other: Chat | None, letters: list
         print("helpers that had not reported, they are gone with it:", *(f"  {clock(at)}  {told(what, 200)}" for at, what in chat.helpers[:8]), sep="\n")
     if other and other.how:
         print(f"{name} had another chat before this one, until {clock(other.end)}: {command} --chat {other.sid}")
-    return status
 
 
 def cmd_pick_up(args) -> None:
@@ -4720,20 +4760,29 @@ def cmd_pick_up(args) -> None:
         sys.exit(f"{name} is you")
     if args.take and me in ("", PERSON):
         sys.exit(f"--take is for an agent that has a name here: {this_command()} join NAME first")
-    chat, other, pane_unreachable = pick_up_chats(name, me, here, args.chat)
+    local = read_local("local.json")
+    known, current, pane_status, pane_unreachable = chats_of(name, local)
+    chat, other = pick_up_chats(known, name, me, here, args.chat)
     letters = sorted(letters_for({name}, False), key=lambda m: m["ts"], reverse=True)
     tasks = [t for t in board_load()["tasks"].values() if t["owner"] == name and is_live(t)]
     command = f"{this_command()} pick-up {shlex.quote(name)}" + (f" --me {shlex.quote(args.me)}" if args.me else "")
-    status = show_pick_up(name, chat, other, letters, tasks, args.words, command, pane_unreachable)
+    if current:
+        status, current_sid, process_refused = pick_up_status(name, current, local, chat)
+    else:
+        status, current_sid, process_refused = ("" if pane_status is None and known else pane_status), "", False
+    show_pick_up(name, chat, other, letters, tasks, args.words, command, pane_unreachable, status, current_sid)
     working = status in ("working", "blocked")
     if working:
         print(f"{name} is at work, so nothing is handed over, and it was not told")
         return
     if status == "":
-        outside = command + (" --take" if args.take else "") + (" --words" if args.words else "")
-        if args.chat:
-            outside += f" --chat {shlex.quote(args.chat)}"
-        print(f"{name}'s status cannot be confirmed, so nothing is handed over, and it was not told. {OUTSIDE} {outside}")
+        message = f"{name}'s status cannot be confirmed, so nothing is handed over, and it was not told."
+        if process_refused or pane_unreachable:
+            outside = command + (" --take" if args.take else "") + (" --words" if args.words else "")
+            if args.chat:
+                outside += f" --chat {shlex.quote(args.chat)}"
+            message += f" {OUTSIDE} {outside}"
+        print(message)
         return
     if me == PERSON:
         return
