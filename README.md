@@ -78,6 +78,14 @@ An agent that needs a decision asks for it and carries on with something else:
 agent-bus ask --to lead "keep the old export?"
 ```
 
+The builder hits its usage limit, or you close its window halfway through. Tell another agent "go on with what builder was
+doing". It runs this, and reads what you asked for, what is done and where it stopped
+([more on that](#pick-up-another-agents-work)):
+
+```sh
+agent-bus pick-up builder
+```
+
 And you see who is doing what without walking through your tabs:
 
 ```
